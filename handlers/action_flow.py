@@ -7,12 +7,13 @@ import time
 import uuid
 
 import config
-from pipeline import device_ctx, tts
+from pipeline import device_ctx, tts, usage_sessions, usage_turn
 from handlers.result_speech import speak_result
 from handlers.waiting import wait_for
 from services.visioncare_client import (
     VisionCareAPIError,
     call_service_api,
+    error_code,
     get_request_status,
 )
 from services.action_callbacks import action_callbacks
@@ -29,9 +30,9 @@ logger = logging.getLogger("blind_assist")
 # chạy tiếp. Mỗi câu ở đây nói một điều CỤ THỂ hơn câu chào: đang chờ ai, chờ
 # tới đâu rồi.
 _DEFAULT_PROGRESS = (
-    "Vẫn đang chờ điện thoại phản hồi.",
+    "Vẫn đang chờ điện thoại trả lời.",
     "Sắp xong rồi, bạn chờ thêm chút nữa.",
-    "Điện thoại chưa báo về, nhưng chưa có gì bất thường.",
+    "Điện thoại chưa trả lời, mình vẫn đang chờ.",
 )
 
 # Không nối được tới app server (mạng/hết giờ): chưa lệnh nào đi tới điện thoại. Nói đúng điều đó thay vì câu lỗi
@@ -39,7 +40,7 @@ _DEFAULT_PROGRESS = (
 NO_PHONE_CONNECTION = "Không kết nối được với điện thoại."
 
 # Sau mốc SLO mà điện thoại chưa báo: nói một lần rồi vẫn chờ kết quả thật (xem `run_action`).
-_STILL_WORKING = "Điện thoại vẫn đang thực hiện, tôi sẽ cập nhật khi có kết quả."
+_STILL_WORKING = "Điện thoại vẫn đang làm, có kết quả mình sẽ báo."
 
 # Câu cố định của module này, để `pipeline/phrases.py` dựng sẵn audio.
 STATIC_SPEECH: tuple[str, ...] = (*_DEFAULT_PROGRESS, NO_PHONE_CONNECTION, _STILL_WORKING)
@@ -150,19 +151,35 @@ def reset_state() -> None:
     _ACTIVE.clear()
 
 
+# Trạng thái đang chạy -> loại phiên thống kê (pipeline/usage_sessions.py): thời lượng nghe nhạc / dẫn đường.
+_SESSION_KIND = {"music_playing": "music", "navigating": "navigation"}
+
+
+def _usage_session(task: str, *, start: bool, reason: str = "user_off") -> None:
+    device, kind = device_ctx.current.get(), _SESSION_KIND.get(task)
+    if not device or kind is None:
+        return
+    if start:
+        usage_sessions.open_session(kind, device)
+    else:
+        usage_sessions.close_kind(device, kind, reason)
+
+
 def mark_active(task: str) -> None:
     """Đánh dấu tác vụ `task` ('music_playing' hoặc 'navigating') đang hoạt động duy nhất."""
     active = _active()
+    for other in [t for t in active if t != task]:
+        _usage_session(other, start=False, reason="replaced")  # điện thoại chỉ chạy một việc: việc mới thay việc cũ
     active.clear()
     active[task] = time.monotonic()
+    _usage_session(task, start=True)
 
 
 def mark_inactive(task: str | None = None) -> None:
     """Xóa tác vụ đang hoạt động."""
-    if task:
-        _active().pop(task, None)
-    else:
-        _active().clear()
+    for name in [task] if task else list(_active()):
+        if _active().pop(name, None) is not None:
+            _usage_session(name, start=False)
 
 
 def note_result(operation: str, data: dict | None) -> None:
@@ -182,7 +199,8 @@ def note_result(operation: str, data: dict | None) -> None:
         mark_active(started)
         logger.info("Bắt đầu: %s", started)
     ended = _ENDS.get(operation)
-    if ended and _active().pop(ended, None) is not None:
+    if ended and ended in _active():
+        mark_inactive(ended)
         logger.info("Kết thúc: %s", ended)
 
 
@@ -253,11 +271,16 @@ def run_action(
     request_payload = {**payload, "request_id": generated_request_id}
     device = device_ctx.current.get()
     per_device = device_ctx.per_device.get()  # callback chạy ở luồng khác: chụp lại để khôi phục
+    budget = result_timeout if result_timeout is not None else config.VISIONCARE_RESULT_TIMEOUT_SECONDS
+    # Thống kê: lượt chỉ chốt khi điện thoại báo kết quả thật. Đăng ký TRƯỚC khi gửi (callback có thể về trước
+    # khi `call_service_api` trả). Callback và lần hỏi trạng thái cùng đi qua `action_callbacks.resolve` -> một lần.
+    attempt = usage_turn.action_sent(wait_s=budget + config.USAGE_PLAYED_GRACE_S)
 
     def on_result(data: dict) -> None:
         # Callback tới từ luồng của app server: phải cập nhật đúng kính đã gọi.
         with device_ctx.use(device, per_device):
             note_result(operation, data)
+        usage_turn.phone_result(attempt, data)
 
     action_callbacks.register(
         generated_request_id,
@@ -273,15 +296,23 @@ def run_action(
         logger.info("%s requested, request_id=%s", operation, request_id)
     except VisionCareAPIError as exc:
         logger.error("%s error: %s", operation, exc)
+        if exc.connection:
+            usage_turn.action_done(attempt, "technical_error", "AB_UNREACHABLE")
+        else:
+            usage_turn.action_done(attempt, "failed", error_code(exc) or f"HTTP_{exc.status_code}")
         yield NO_PHONE_CONNECTION if exc.connection else failure
         return
     except Exception:
         logger.exception("%s unexpected error", operation)
+        usage_turn.action_done(attempt, "technical_error", "ACTION_ERROR")
         yield failure
         return
 
+    if request_id:
+        usage_turn.bind_request(attempt, request_id)
     yield _utterance(ack)
     if not request_id:
+        usage_turn.action_done(attempt, "technical_error", "NO_REQUEST_ID")  # không theo dõi được kết quả
         return
 
     # Một GET tức thời là recovery probe cho backend cũ/test; critical path sau
@@ -301,7 +332,6 @@ def run_action(
 
     # Không hủy action ở mốc SLO. Polling chỉ còn là recovery nền nếu callback
     # bị mất/restart; callback muộn vẫn cập nhật navigation_id/quote_id/state.
-    budget = result_timeout if result_timeout is not None else config.VISIONCARE_RESULT_TIMEOUT_SECONDS
 
     def reconcile_late() -> None:
         deadline = time.monotonic() + budget
@@ -324,4 +354,6 @@ def run_action(
     final = yield from wait_for(
         lambda: action_callbacks.wait(request_id, left), progress, tts.speaking_seconds(_STILL_WORKING),
     )
+    if final is None:
+        usage_turn.phone_result(attempt, None)  # hết ngân sách: kết quả muộn (nếu có) không đổi lượt đã chốt
     yield speak_result(operation, final)

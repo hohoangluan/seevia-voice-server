@@ -234,6 +234,35 @@ TTS_STYLE = get("TTS_STYLE", "tu_nhien")
 
 # VisionCare Host API configuration (app server running on localhost:8001)
 VISIONCARE_HOST_URL = get("VISIONCARE_HOST_URL", "http://127.0.0.1:8001")
+
+# ── Thống kê sử dụng (services/usage.py) ──
+# Sự kiện vận hành ghi spool trên đĩa rồi gửi lô sang AB bằng token RIÊNG (scope usage:write).
+# Token rỗng: vẫn ghi spool (không mất), chỉ chưa gửi.
+USAGE_ENABLED = get("USAGE_ENABLED", "1") == "1"
+USAGE_ENDPOINT = get("USAGE_ENDPOINT", VISIONCARE_HOST_URL.rstrip("/") + "/api/v1/usage/events")
+USAGE_API_TOKEN = get("USAGE_API_TOKEN", "")
+USAGE_SPOOL_DIR = get("USAGE_SPOOL_DIR", os.path.join(STORAGE_DIR, "usage"))
+USAGE_BATCH = int(get("USAGE_BATCH", "500"))
+# Trần byte một lô (AB từ chối thân > 2 MiB với 413): cắt lô sớm hơn khi sự kiện to.
+USAGE_BATCH_BYTES = int(get("USAGE_BATCH_BYTES", str(1024 * 1024)))
+# File spool cũ hơn số ngày này bị xoá dù chưa gửi (token trống / AB tắt lâu).
+USAGE_SPOOL_MAX_DAYS = int(get("USAGE_SPOOL_MAX_DAYS", "14"))
+USAGE_FLUSH_S = float(get("USAGE_FLUSH_S", "5"))
+# Chờ AB nhận một lô tối đa chừng này giây (lô 500 dồn lại sau khi AB tắt lâu: ~2 s, lúc DB tải nặng từng 12-20 s).
+USAGE_POST_TIMEOUT_S = float(get("USAGE_POST_TIMEOUT_S", "30"))
+# Tác vụ chờ người dùng (chụp lại, chọn người, xác nhận) quá hạn này không có lượt mới -> bỏ cuộc.
+USAGE_ABANDON_S = float(get("USAGE_ABANDON_S", "120"))
+# Cửa sổ ghép lượt vào tác vụ đang mở (tài liệu nghiệp vụ: <= 60 s ghép, 61 s không).
+USAGE_MERGE_WINDOW_S = float(get("USAGE_MERGE_WINDOW_S", "60"))
+# Lượt WS chờ khung `played` tối đa (độ dài audio + hạn này) rồi chốt `unconfirmed`.
+USAGE_PLAYED_GRACE_S = float(get("USAGE_PLAYED_GRACE_S", "10"))
+# Giữ nút ngắn hơn hạn này mà không có lời -> không tính là một lượt (dashboard: bỏ nhấn < 0,3 s).
+USAGE_MIN_PRESS_MS = int(get("USAGE_MIN_PRESS_MS", "300"))
+# Mỗi phiên (kết nối, cảnh báo, OCR live, nhạc, dẫn đường) đang mở báo AB còn sống sau mỗi chừng này giây.
+USAGE_HEARTBEAT_S = float(get("USAGE_HEARTBEAT_S", "60"))
+# Lượt làn D chờ điện thoại báo kết quả tối đa (đọc lại + cửa sổ huỷ + chờ AB) trước khi chốt RESULT_TIMEOUT.
+# Lưới an toàn khi lệnh không bao giờ chạy/không ai báo; đường thường do `run_action` chốt theo ngân sách của nó.
+USAGE_ACTION_WAIT_S = float(get("USAGE_ACTION_WAIT_S", "180"))
 VISIONCARE_CLIENT_TOKEN = get("VISIONCARE_CLIENT_TOKEN", "")
 VISIONCARE_DEVICE_ID = get("VISIONCARE_DEVICE_ID", "glasses-123")
 # `user_id` (public_user_id) chủ kính, gửi AB ở các lệnh gọi/nhắn/khẩn cấp (AB kiểm kính có gắn user này không).
@@ -527,6 +556,18 @@ INTENT_AUX = get("INTENT_AUX", "rules")
 INTENT_LLM_TIMEOUT_S = float(get("INTENT_LLM_TIMEOUT_S", "0.8"))
 # Trần chờ intent cuối (cả lượt dự phòng); quá trần thì luật từ khoá / làn chat.
 INTENT_DECIDE_TIMEOUT_S = float(get("INTENT_DECIDE_TIMEOUT_S", "1.5"))
+
+# ── Cứu lệnh STT nghe sai (pipeline/hearfix.py, V2) ──
+# Chỉ chạy khi bộ phân loại cho `chat`. Ngưỡng xác suất của mô hình gần âm: >= STRONG chạy luôn (lệnh không tác dụng phụ /
+# dừng-tắt) hoặc hỏi xác nhận (lệnh có tác dụng phụ); >= WEAK đọc lại điều nghe được kèm tối đa MAX_OPTIONS lựa chọn
+# (mỗi lựa chọn có xác suất >= OPTION_MIN). Số đo và cách chọn: docs/2026-10-21-ux-khiem-thi/report-V.md.
+HEARFIX_ENABLED = get("HEARFIX_ENABLED", "1") != "0"
+HEARFIX_STRONG = float(get("HEARFIX_STRONG", "0.7"))
+HEARFIX_WEAK = float(get("HEARFIX_WEAK", "0.55"))
+HEARFIX_OPTION_MIN = float(get("HEARFIX_OPTION_MIN", "0.12"))
+HEARFIX_MAX_OPTIONS = int(get("HEARFIX_MAX_OPTIONS", "3"))
+# Câu dài hơn thế (số từ) là lời nói thường, không phải lệnh bị nghe sai: không can thiệp (VietMed: câu y khoa 25-30 từ).
+HEARFIX_MAX_WORDS = int(get("HEARFIX_MAX_WORDS", "16"))
 
 # ── Gọi điện qua kính (docs/superpowers/specs/2026-10-19-glasses-calls-messages-design.md, §5.3) ──
 # Chuông tối đa (AB cũng dùng số này để đánh `missed`); hạn token media = chuông + CALL_TOKEN_GRACE_S.

@@ -6,6 +6,7 @@ Với `/process` thì `ctx.single_shot = True`: không có WebSocket nào để 
 """
 
 import asyncio
+import contextlib
 import logging
 import re
 from collections.abc import AsyncIterator, Callable
@@ -17,7 +18,8 @@ from lanes import general, ocr_live, phone
 from live import call_bridge, text_align
 from live.session import sessions
 from models import search
-from pipeline import device_ctx, image_quality, pending_action, speech
+from pipeline import device_ctx, hearfix, image_quality, intent_early, pending_action, speech, usage_sessions, usage_turn
+from services import usage
 from pipeline.image_buffer import image_buffer
 from pipeline.intent_early import Decision
 from pipeline.reply import Reply
@@ -151,9 +153,15 @@ async def _lane_a(ctx: TurnContext, d: Decision, text: str) -> Reply:
             return Reply(cues=["no_image"], intent=d.intent, lane="A")
         reason = await asyncio.to_thread(image_quality.reject_reason, d.intent, entry.jpeg)
         if reason is not None:
-            return Reply(speech=[reason], intent=d.intent, lane="A")
+            usage.signal("image_rejected", image_quality.reason_code(reason))
+            return Reply(speech=[reason], intent=d.intent, lane="A", outcome="rejected_image", keeps_open=True)
         image = await asyncio.to_thread(entry.llm_jpeg)
 
+    if d.intent == "chat":
+        # Thống kê tỷ lệ cần tra web: mẫu số = lượt chat đã tới bước quyết định này; chủ đề chỉ là nhãn.
+        usage.signal("needs_web_decided")
+        if d.needs_web:
+            usage.signal("needs_web", intent_early.web_topic(text))
     if d.intent == "chat" and d.needs_web:
         # Câu chạy trước (speculation) sinh khi chưa có kết quả tra -> không dùng.
         if ctx.spec_answer is not None:
@@ -165,11 +173,42 @@ async def _lane_a(ctx: TurnContext, d: Decision, text: str) -> Reply:
     if spec is not None and spec.key == (d.intent, text):
         ctx.spec_answer = None
         logger.info("làn A: dùng câu trả lời đã sinh song song với Clef")
-        return Reply(speech=_sync(ctx, spec.replay()), intent=d.intent, lane="A")
+        return Reply(speech=_sync(ctx, _judged(d.intent, spec.replay())), intent=d.intent, lane="A")
     if spec is not None:
         spec.cancel()
         ctx.spec_answer = None
-    return Reply(speech=_sync(ctx, general.answer(d.intent, text, image)), intent=d.intent, lane="A")
+    return Reply(speech=_sync(ctx, _judged(d.intent, general.answer(d.intent, text, image))), intent=d.intent, lane="A")
+
+
+def _judged(intent: str, agen: AsyncIterator[str]) -> AsyncIterator[str]:
+    """Lời đáp làn A có ảnh: chấm câu đầu ("không thấy" -> lượt `failed`, `usage_turn.judge`), nói nguyên văn.
+
+    Lấy mã lượt NGAY lúc route (lời đáp chạy sau, ở ngữ cảnh khác); `routed()` đã mở lượt trước khi câu đầu sinh ra.
+    """
+    attempt_id = usage.current_attempt.get()
+    if attempt_id is None or intent not in usage_turn.JUDGED_INTENTS:
+        return agen
+
+    async def run() -> AsyncIterator[str]:
+        head, judged = "", False
+        async with contextlib.aclosing(agen):  # bị cắt giữa chừng: đóng luôn stream Gemma như khi không bọc
+            async for piece in agen:
+                if not judged:
+                    head += piece
+                    if "\n" in head or len(head) > 200:
+                        judged = True
+                        _apply_verdict(attempt_id, intent, head)
+                yield piece
+        if not judged and head:
+            _apply_verdict(attempt_id, intent, head)
+
+    return run()
+
+
+def _apply_verdict(attempt_id: str, intent: str, head: str) -> None:
+    found = usage_turn.judge(intent, head)
+    if found is not None:
+        usage_turn.verdict(attempt_id, found[0], found[1], keeps_open=True)
 
 
 async def _web_answer(d: Decision, text: str) -> AsyncIterator[str]:
@@ -262,14 +301,24 @@ async def _money(ctx: TurnContext, jpeg: bytes) -> Reply:
     """Đọc tiền v2: đọc chặt 1 khung (ảnh buffer UXGA, τ MONEY_MIN_PROB). Chắc -> nói mệnh giá, trễ như cũ. Không chắc ->
     nói MỘT câu hướng dẫn (read_money.hint) và, có WS, mở phiên live `money_retry` đọc lại đúng một lần từ khung mới
     (lanes/ocr_live._money_retry). Phiên mang mode "ocr" để nav live được tạm nhường chỗ rồi dựng lại như mọi OCR live.
-    "Không có tiền" và lỗi mạng giữ câu cũ, không đọc lại."""
+    "Không có tiền" và lỗi mạng giữ câu cũ, không đọc lại.
+
+    Thống kê: `money_decided` mỗi lượt có kết quả nhận diện (mẫu số tỷ lệ uncertain), `money_uncertain` khi lần đọc
+    đầu dưới ngưỡng (mã câu hướng dẫn). Có đọc lại thì phiên live chốt lượt (`success` / `uncertain`)."""
     sentence, top = await ocr_live.read_money_frame(jpeg, config.MONEY_MIN_PROB)
-    if sentence != read_money.UNSURE or top is None:
+    if top is None:  # lỗi mạng/model: không có kết quả nhận diện
+        return Reply(speech=[sentence], intent="money", lane="B", outcome="technical_error", error_code="MODEL_ERROR")
+    usage.signal("money_decided")
+    if sentence == read_money.NO_MONEY:  # câu đã nhắc đưa tờ tiền ra trước kính: tác vụ còn mở chờ chụp lại
+        return Reply(speech=[sentence], intent="money", lane="B", outcome="failed", error_code="NO_MONEY",
+                     keeps_open=True)
+    if sentence != read_money.UNSURE:
         return Reply(speech=[sentence], intent="money", lane="B")
     line = read_money.hint(top, await asyncio.to_thread(read_money.blur_score, jpeg))
+    usage.signal("money_uncertain", read_money.HINT_CODES.get(line))
     logger.info("làn B tiền: chưa chắc (top=%s) -> %r%s", top, line, "" if not ctx.single_shot else " (không WS, không đọc lại)")
     if ctx.single_shot:  # /process: không có WS để lấy khung mới; người dùng tự bấm lại
-        return Reply(speech=[line], intent="money", lane="B")
+        return Reply(speech=[line], intent="money", lane="B", outcome="uncertain", keeps_open=True)
     session = ctx.prewarmer.session("ocr", {"mode": "money_retry"})
     return Reply(speech=[line], live="ocr", live_token=session.token, intent="money", lane="B")
 
@@ -296,7 +345,8 @@ def _trusted(d: Decision) -> bool:
 def _ask_back(ctx: TurnContext, d: Decision, params: dict, lane: str) -> Reply:
     phone.set_pending_confirm(ctx.device, d.intent, params)
     logger.info("làn D %s: hỏi lại (backend=%r conf=%.2f)", d.intent, d.backend, d.confidence)
-    return Reply(speech=[phone.ask_confirm(d.intent, params)], intent=d.intent, lane=lane, params=params)
+    return Reply(speech=[phone.ask_confirm(d.intent, params)], intent=d.intent, lane=lane, params=params,
+                 reprompt=["confirm"])
 
 
 def _session_deliver(device: str):
@@ -354,6 +404,7 @@ async def _lane_c(ctx: TurnContext, d: Decision, text: str, params: dict | None 
     if ctx.single_shot and d.intent == "alert_on":
         return Reply(speech=[NO_LIVE_MESSAGE], intent=d.intent, lane="C")
     if d.intent == "alert_off":
+        usage_sessions.close_kind(ctx.device, "alert_mode", "user_off")
         sessions.close_device(ctx.device, "nav")
         from live import device_session  # nhập muộn: device_session nhập pipeline
 
@@ -394,12 +445,13 @@ async def _lane_d(ctx: TurnContext, d: Decision, text: str, params: dict | None 
         # music_play tự hỏi bằng câu riêng (gợi ý ca sĩ), giữ nguyên hành vi cũ.
         phone.set_pending(ctx.device, intent)
         if intent in phone.ASK_TEXT:  # câu hỏi không có clip cue: đọc qua TTS (đã dựng sẵn)
-            return Reply(speech=[phone.ASK_TEXT[intent]], intent=intent, lane="D")
-        return Reply(cues=[phone.ASK_CUE[intent]], intent=intent, lane="D")
+            return Reply(speech=[phone.ASK_TEXT[intent]], intent=intent, lane="D", reprompt=["missing_slot"])
+        return Reply(cues=[phone.ASK_CUE[intent]], intent=intent, lane="D", reprompt=["missing_slot"])
     if intent in phone.EXTRA_SLOT and not params.get(phone.EXTRA_SLOT[intent]):
         # Có người nhận mà chưa có lời nhắn: hỏi lời nhắn (lượt sau nói thẳng nội dung).
         phone.set_pending_body(ctx.device, params[slot])
-        return Reply(speech=[phone.body_question(params[slot])], intent=intent, lane="D", params=params)
+        return Reply(speech=[phone.body_question(params[slot])], intent=intent, lane="D", params=params,
+                     reprompt=["missing_body"])
     if intent not in phone.CONFIRM_INTENTS:
         # music_stop / music_volume: không nguy hiểm, chạy ngay như cũ.
         return Reply(speech=phone.speech(intent, text, params), intent=intent, lane="D", params=params)
@@ -407,8 +459,47 @@ async def _lane_d(ctx: TurnContext, d: Decision, text: str, params: dict | None 
         return _ask_back(ctx, d, params, "D")
     fired = _fire_after_readback(ctx, intent, text, params)
     if fired is None:
-        return Reply(intent=intent, lane="D")
-    return Reply(speech=[fired[0]], intent=intent, lane="D", on_audio_start=fired[1], params=params)
+        return Reply(intent=intent, lane="D", outcome="cancelled", error_code="superseded")
+    return Reply(speech=[fired[0]], intent=intent, lane="D", on_audio_start=fired[1], params=params,
+                 awaits_action=True)
+
+
+async def _dispatch(ctx: TurnContext, d: Decision, text: str) -> Reply:
+    lane = d.lane
+    if lane == "A":
+        return await _lane_a(ctx, d, text)
+    if lane == "B":
+        return await _lane_b(ctx, d, text)
+    if lane == "C":
+        return await _lane_c(ctx, d, text)
+    return await _lane_d(ctx, d, text)
+
+
+async def _hearfix(ctx: TurnContext, text: str) -> Reply | None:
+    """Câu rơi vào `chat` mà nghe giống một lệnh bị STT nghe sai (V2, `pipeline/hearfix.py`).
+
+    Không bao giờ nói câu chung "Tôi chưa hiểu ý bạn": khớp mạnh thì chạy luôn (lệnh không tác dụng phụ / dừng-tắt) hoặc
+    hỏi xác nhận bằng đoán tốt nhất (lệnh có tác dụng phụ); khớp yếu thì đọc lại điều nghe được kèm vài lựa chọn.
+    """
+    sug = hearfix.suggest(text, ctx.device_state)
+    if sug is None:
+        return None
+    logger.info("hearfix: '%s' -> %s %s (%.2f)%s", text, sug.kind, sug.intent, sug.prob,
+                f" {sug.options}" if sug.kind == "options" else "")
+    ctx.cancel_speculation()
+    if sug.kind == "options":
+        return Reply(speech=[hearfix.options_question(text, sug.options)], intent="chat", lane="A",
+                     reprompt=["hearfix"])
+    if sug.kind == "act":
+        d = Decision(sug.intent, source="hearfix", backend="hearfix", confidence=sug.prob)
+        return await _dispatch(ctx, d, text)
+    try:
+        params = await phone.extract(sug.intent, text)
+    except Exception:  # noqa: BLE001 — trích lỗi thì hỏi chung ("Bạn muốn gọi điện phải không?")
+        params = {}
+    phone.set_pending_confirm(ctx.device, sug.intent, params)
+    return Reply(speech=[phone.ask_confirm(sug.intent, params)], intent=sug.intent, lane="D", params=params,
+                 reprompt=["hearfix"])
 
 
 async def route(ctx: TurnContext, d: Decision, text: str) -> Reply:
@@ -420,10 +511,11 @@ async def route(ctx: TurnContext, d: Decision, text: str) -> Reply:
     if (phone.is_bare_reply(text) and not phone.has_pending(ctx.device)
             and not ctx.device_state.get("ride_quote_pending")):
         ctx.cancel_speculation()
+        # Không phải một lần dùng (lệnh vừa huỷ đã được đếm ở lượt của nó).
         if pending_action.take_recent_cancel(ctx.device) and phone.is_no(text):
-            return Reply(speech=[CANCELLED_MESSAGE], intent="chat", lane="A")
+            return Reply(speech=[CANCELLED_MESSAGE], intent="chat", lane="A", counted=False)
         logger.info("lời đáp có/không không có câu hỏi chờ: '%s' -> không chạy lệnh", text)
-        return Reply(speech=[NO_QUESTION_MESSAGE], intent="chat", lane="A")
+        return Reply(speech=[NO_QUESTION_MESSAGE], intent="chat", lane="A", counted=False)
 
     # Lượt trước hỏi "... phải không?": câu này là có/không.
     confirm = phone.take_pending_confirm(ctx.device)
@@ -438,8 +530,8 @@ async def route(ctx: TurnContext, d: Decision, text: str) -> Reply:
         if phone.is_no(text):
             ctx.cancel_speculation()
             if intent in phone.STOP_QUESTIONS:
-                return Reply(speech=[KEEP_MESSAGE], intent=intent, lane=Decision(intent).lane)
-            return Reply(speech=["Đã huỷ."], intent=intent, lane="D")
+                return Reply(speech=[KEEP_MESSAGE], intent=intent, lane=Decision(intent).lane, outcome="cancelled")
+            return Reply(speech=["Đã huỷ."], intent=intent, lane="D", outcome="cancelled")
         # Câu khác: bỏ lệnh chờ, xử lý như lượt mới.
 
     # Lượt trước hỏi "Bạn muốn gọi ai: A hay B?": câu này chọn một người (khớp không rõ thì xử lý như lượt mới).
@@ -463,7 +555,7 @@ async def route(ctx: TurnContext, d: Decision, text: str) -> Reply:
             return await _lane_d(ctx, d, text, params)
         if phone.is_no(text):
             ctx.cancel_speculation()
-            return Reply(speech=["Đã huỷ."], intent=intent, lane="D")
+            return Reply(speech=["Đã huỷ."], intent=intent, lane="D", outcome="cancelled")
 
     if not d.intent:
         return Reply(cues=["system_busy"])
@@ -473,7 +565,7 @@ async def route(ctx: TurnContext, d: Decision, text: str) -> Reply:
     if body_for is not None:
         if phone.is_no(text):
             ctx.cancel_speculation()
-            return Reply(speech=["Đã huỷ."], intent="message_send", lane="D")
+            return Reply(speech=["Đã huỷ."], intent="message_send", lane="D", outcome="cancelled")
         if d.lane == "A":
             ctx.cancel_speculation()
             # Người dùng trả lời đúng câu vừa hỏi và sẽ nghe đọc lại -> tin cậy (không hỏi "phải không?" thêm lần nữa).
@@ -484,7 +576,7 @@ async def route(ctx: TurnContext, d: Decision, text: str) -> Reply:
     pending = phone.take_pending(ctx.device)
     if pending is not None and phone.is_no(text):
         ctx.cancel_speculation()
-        return Reply(speech=[CANCELLED_MESSAGE], intent=pending[0], lane="D")
+        return Reply(speech=[CANCELLED_MESSAGE], intent=pending[0], lane="D", outcome="cancelled")
     if pending is not None and (d.intent == pending[0] or d.lane == "A"):
         intent, slot = pending
         params = await _params(ctx, intent, text) if d.intent == intent else {}
@@ -506,14 +598,12 @@ async def route(ctx: TurnContext, d: Decision, text: str) -> Reply:
         ctx.cancel_speculation()
         phone.set_pending_confirm(ctx.device, stop, {})
         logger.info("'%s' không có động từ mà việc đó đang chạy: hỏi lại %s", text, stop)
-        return Reply(speech=[phone.ask_confirm(stop, {})], intent=stop, lane=Decision(stop).lane)
+        return Reply(speech=[phone.ask_confirm(stop, {})], intent=stop, lane=Decision(stop).lane, reprompt=["confirm"])
+    if d.intent == "chat" and not d.needs_web:
+        fixed = await _hearfix(ctx, text)
+        if fixed is not None:
+            return fixed
 
     lane = d.lane
     ctx.cancel_speculation(keep_answer=lane == "A", keep_params=lane in ("C", "D"))
-    if lane == "A":
-        return await _lane_a(ctx, d, text)
-    if lane == "B":
-        return await _lane_b(ctx, d, text)
-    if lane == "C":
-        return await _lane_c(ctx, d, text)
-    return await _lane_d(ctx, d, text)
+    return await _dispatch(ctx, d, text)

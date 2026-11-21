@@ -41,7 +41,7 @@ from live.call_bridge import calls
 from live.observers import ANY_DEVICE, observers
 from live.session import sessions
 from live.ws_adapter import LiveSocket
-from pipeline import adpcm, cues, device_ctx, guard, metrics, pending_action, speech
+from pipeline import adpcm, cues, device_ctx, guard, metrics, pending_action, speech, usage_sessions, usage_turn
 from pipeline import turn as turn_v2
 from pipeline.image_buffer import image_buffer
 from pipeline.reply import Reply
@@ -90,6 +90,8 @@ class _Turn:
         self.task: asyncio.Task | None = None
         self.cancelled_in_run = False
         self.glasses: dict = {}  # t_press_ms / t_release_ms từ turn_start / turn_end
+        self.attempt_id: str | None = None  # lượt thống kê (pipeline/usage_turn.py)
+        self.first_chunk_at: float | None = None  # lúc gửi khối audio đầu của lời đáp (monotonic)
 
     async def body(self):
         while True:
@@ -106,7 +108,10 @@ class DeviceSession:
         self.device = ""
         self.per_device = False  # xác thực bằng token riêng của kính (C0); chỉ khi đó mới gọi điện/nhắn tin
         self.cue_version = 0
+        self.firmware = ""  # `hello.fw` của kính, gắn vào sự kiện thống kê
         self.session_id = secrets.token_hex(6)
+        # Lượt đã gửi xong lời đáp, chờ kính báo `played` (turn id -> _Turn).
+        self._usage_playing: dict[str, _Turn] = {}
         self._send_lock = asyncio.Lock()
         self._turn: _Turn | None = None
         self._live_task: asyncio.Task | None = None
@@ -114,6 +119,10 @@ class DeviceSession:
         self._live_sock: LiveSocket | None = None
         self._shut = False
         self._replaced = False
+        # Thống kê phiên kết nối (pipeline/usage_sessions.py): mã phiên, chẩn đoán từ `hello`, lý do kết thúc.
+        self._usage_conn: str | None = None
+        self._hello_info: dict | None = None
+        self._usage_end = "closed"
         self._evloop = asyncio.get_running_loop()
         # MỘT kênh audio 0x02 có thứ tự: mỗi câu (lượt trả lời reply..reply_end, câu kết quả `result-<id>`,
         # câu của outbox nav live, cue đọc thay clip) giữ khoá này trọn câu rồi mới tới câu sau (FIFO).
@@ -274,6 +283,8 @@ class DeviceSession:
         _registry[self.device] = self
         if old is not None and old is not self:
             await old.replace()
+        self._usage_conn = usage_sessions.open_session(
+            "connection", self.device, firmware=usage_sessions.firmware_version(self.firmware), info=self._hello_info)
         device_ctx.current.set(self.device)  # task con thừa kế
         device_ctx.per_device.set(self.per_device)
         device_ctx.say.set(self._say_hook)  # thread TTS (copy context) báo từng câu vào TTS; không ai nghe thì bỏ
@@ -291,10 +302,15 @@ class DeviceSession:
             await self._loop()
         except (WebSocketDisconnect, RuntimeError):
             pass
+        except Exception:
+            self._usage_end = "error"
+            raise
         finally:
-            await self.shutdown("socket đóng")
-            if _registry.get(self.device) is self:
-                del _registry[self.device]
+            try:
+                await self.shutdown("socket đóng")
+            finally:  # bị huỷ giữa lúc shutdown vẫn phải rời registry (không thì kính nối lại gặp phiên ma)
+                if _registry.get(self.device) is self:
+                    del _registry[self.device]
 
     async def _hello(self) -> bool:
         try:
@@ -328,6 +344,9 @@ class DeviceSession:
             self.cue_version = int(hello.get("cue_version") or 0)
         except (TypeError, ValueError):
             self.cue_version = 0
+        fw = str(hello.get("fw", ""))[:40]
+        self.firmware = fw if fw.replace(".", "").replace("-", "").replace("_", "").replace("+", "").isalnum() else ""
+        self._hello_info = usage_sessions.device_info(hello)
         logger.info("v2 session %s: hello device=%s per_device=%s fw=%s accept=%s", self.session_id, device,
                     self.per_device, str(hello.get("fw", ""))[:32], str(hello.get("accept", ""))[:80])
         return True
@@ -340,6 +359,8 @@ class DeviceSession:
 
     async def replace(self) -> None:
         """Phiên mới của cùng kính: huỷ sạch việc dở của phiên này rồi đóng 4000."""
+        if self._evloop.is_closed():
+            return  # phiên ma: loop của nó đã đóng (chỉ có khi mỗi socket một loop, như TestClient)
         if asyncio.get_running_loop() is not self._evloop:
             # Chỉ xảy ra khi mỗi socket một event loop (TestClient); server thật dùng một loop.
             future = asyncio.run_coroutine_threadsafe(self._replace_here(), self._evloop)
@@ -358,6 +379,9 @@ class DeviceSession:
         if self._shut:
             return
         self._shut = True
+        end = "replaced" if self._replaced else self._usage_end
+        usage_sessions.close_session(self._usage_conn, end)
+        usage_sessions.connection_ended(self.device, end)
         call = calls.by_device(self.device)
         if call is not None and call.session is self:  # kính rớt/bị thay giữa cuộc gọi
             if call.emergency and call.state == call_bridge.RINGING_OUT:
@@ -394,6 +418,11 @@ class DeviceSession:
         self._nav_suspended = False
 
     # ---------- huỷ ----------
+    def _usage_cut_playing(self) -> None:
+        for waiting in self._usage_playing.values():
+            usage_turn.interrupted(waiting.attempt_id)
+        self._usage_playing.clear()
+
     async def _cancel_work(self, reason: str, keep_nav: bool = False, keep_results: bool = False) -> None:
         """Huỷ lượt + live đang chạy, rồi tăng thế hệ & huỷ lệnh chờ làn D.
 
@@ -416,7 +445,7 @@ class DeviceSession:
             tasks.extend(self._stop_live())
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
-        pending_action.begin_turn(self.device)
+        pending_action.begin_turn(self.device, reason)  # lý do -> thống kê phân biệt người dùng huỷ / bị ngắt
         logger.info("v2 session %s: huỷ (%s)", self.session_id, reason)
 
     def _stop_live(self) -> list[asyncio.Task]:
@@ -487,6 +516,7 @@ class DeviceSession:
                 msg = await asyncio.wait_for(self.ws.receive(), IDLE_TIMEOUT_S)
             except asyncio.TimeoutError:
                 logger.info("v2 session %s: idle quá %ds, đóng", self.session_id, IDLE_TIMEOUT_S)
+                self._usage_end = "timeout"
                 await self._close(1001)
                 return
             if msg["type"] == "websocket.disconnect":
@@ -523,6 +553,10 @@ class DeviceSession:
                 await self._cancel_work("kính huỷ", keep_nav=True)
         elif kind == "played":
             marks = metrics.glasses_marks(frame)
+            waiting = self._usage_playing.pop(str(frame.get("turn", "")), None)
+            if waiting is not None:  # `played` lặp / của lượt không đo: bỏ qua
+                usage_turn.played(waiting.attempt_id, waiting.first_chunk_at,
+                                  {**marks, "aborted": frame.get("aborted") is True})
             logger.info("v2 played: %s", {"turn": frame.get("turn"), **marks})
             # Dòng bổ sung (lượt đã ghi xong từ lâu); ghép với dòng chính theo turn id.
             metrics.record_turn({
@@ -581,6 +615,7 @@ class DeviceSession:
         if call is not None and call.state in (call_bridge.RINGING_OUT, call_bridge.ACTIVE):
             return  # đang gọi: nút = cúp (`call_hangup`), không mở lượt lệnh (spec §6)
         self._turn_idle.clear()  # TRƯỚC khi huỷ: việc dựng lại cảnh báo do huỷ OCR sinh ra sẽ chờ lượt này
+        self._usage_cut_playing()  # bấm nút giữa lúc kính còn đọc lời đáp trước
         await self._cancel_work("lượt mới", keep_nav=True)
         if self._shut:
             self._turn_idle.set()
@@ -593,6 +628,8 @@ class DeviceSession:
             return
         turn = _Turn(str(frame.get("turn", "")))
         turn.glasses["t_press_ms"] = frame.get("t_press_ms")
+        if self.firmware:
+            turn.glasses["fw"] = self.firmware
         self._turn = turn
         observers.text(self.device, {"t": "turn_start", "turn": turn.id})
         gen = pending_action.generation(self.device)
@@ -607,6 +644,7 @@ class DeviceSession:
                     transport="ws", glasses=turn.glasses,
                 )
                 reply, released = result.reply, result.released_at
+                turn.attempt_id = result.attempt_id
                 if self.debug or self._observed():
                     await self._send_trace(turn, result)
             except Exception:  # noqa: BLE001 - kính luôn phải nghe được gì đó
@@ -617,6 +655,7 @@ class DeviceSession:
             logger.info("v2 session turn %s: socket đứt (%r)", turn.id, exc)
         except asyncio.CancelledError:
             logger.info("v2 session turn %s: bị huỷ (trong run=%s)", turn.id, turn.cancelled_in_run)
+            usage_turn.interrupted(turn.attempt_id)  # bị cắt giữa lúc đang gửi lời đáp
             raise
         finally:
             # Task chưa xong ở đây: để vòng sau mới kiểm "kính rảnh" thì tin đang xếp hàng mới được đọc.
@@ -648,6 +687,7 @@ class DeviceSession:
             if has_audio else None,
         })
         _, body = await self._reply_audio(reply, cue_ok, RESPONSE_FORMAT, released)
+        audio_bytes = 0
         if body is not None:
             first = True
             # aclosing: bị huỷ/ngắt giữa câu thì generator được đóng NGAY trong task này, không để GC
@@ -657,11 +697,17 @@ class DeviceSession:
             ) as chunks:
                 async for chunk in chunks:
                     await self.send_bytes(protocol.audio(chunk))
+                    audio_bytes += len(chunk)
                     if first:
                         first = False
+                        turn.first_chunk_at = time.monotonic()
                         if reply.on_audio_start is not None:
                             reply.on_audio_start(0.0)  # câu đọc lại làn D: bắt đầu đếm cửa sổ huỷ
         await self.send_json({"t": "reply_end", "turn": turn.id})
+        if turn.attempt_id is not None:
+            # IMA ADPCM 4 bit mono: 2 mẫu / byte.
+            usage_turn.audio_sent(turn.attempt_id, turn.first_chunk_at, audio_bytes * 2 / adpcm.SAMPLE_RATE)
+            self._usage_playing[turn.id] = turn
 
     # ---------- kết quả hành động do server chủ động đẩy ----------
     def _enqueue_result(self, request_id: str, text: str) -> None:
@@ -783,6 +829,8 @@ class DeviceSession:
         sock = LiveSocket(self.send_text, self.send_bytes, speak_cues=self.cue_version < cues.CUE_VERSION,
                           audio_lock=self._audio_lock, debug=self.emit_debug)
         runner = ocr_live.run if live.mode == "ocr" else nav_live.run
+        if live.mode == "nav":  # bật lại / dựng lại sau OCR live: vẫn cùng phiên chế độ cảnh báo
+            usage_sessions.open_session("alert_mode", self.device)
         self._live_session, self._live_sock = live, sock
         # Chạy ở task riêng để vòng nhận (và turn_start/cancel) không bị chặn; task
         # `_run_turn` kết thúc ngay sau đây nên không tự huỷ chính live của mình.

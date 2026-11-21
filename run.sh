@@ -26,6 +26,16 @@ esac
 
 if fuser "$PORT/tcp" >/dev/null 2>&1; then echo "Cổng $PORT đang chạy rồi (./run.sh stop để tắt)"; exit 1; fi
 
+# Venv: ưu tiên bản local ~/.venvs-local/seevia; ~/.venvs/seevia là symlink sang NAS /workingspace_aiclub, chỉ dùng
+# được khi NAS đã mount. Chọn hẳn một venv: VENV=/đường/dẫn ./run.sh
+if [ -z "${VENV:-}" ]; then
+  for v in "$HOME/.venvs-local/seevia" "$HOME/.venvs/seevia"; do
+    [ -x "$v/bin/python" ] && { VENV=$v; break; }
+  done
+fi
+[ -n "${VENV:-}" ] && [ -x "$VENV/bin/python" ] || { echo "Không thấy venv seevia (~/.venvs-local/seevia hoặc ~/.venvs/seevia; đặt VENV=...)"; exit 1; }
+PY="$VENV/bin/python"
+
 # GPU trống nhất (cần ~2 GB); máy dùng chung nên không lùi về CPU.
 if [ -z "${GPU:-}" ]; then
   GPU=$(nvidia-smi --query-gpu=index,memory.free --format=csv,noheader,nounits | sort -t, -k2 -nr | head -1 | cut -d, -f1)
@@ -34,8 +44,8 @@ if [ -z "${GPU:-}" ]; then
 fi
 
 mkdir -p storage
-echo "Bật server trên GPU $GPU, cổng $PORT, log: $LOG"
-CUDA_VISIBLE_DEVICES=$GPU ONNX_DEVICE=cuda nohup ~/.venvs/seevia/bin/python -m uvicorn app:app \
+echo "Bật server trên GPU $GPU, cổng $PORT, venv $VENV, log: $LOG"
+CUDA_VISIBLE_DEVICES=$GPU ONNX_DEVICE=cuda nohup "$PY" -m uvicorn app:app \
   --host 127.0.0.1 --port "$PORT" --loop uvloop --http httptools --ws-max-size 2100000 > "$LOG" 2>&1 &
 pid=$!
 
@@ -51,11 +61,11 @@ echo "Server lộ ra ngoài qua tunnel — test xong nhớ ./run.sh stop"
 
 if [ "$WEB" = 1 ]; then
   fuser -k "$WEB_PORT/tcp" >/dev/null 2>&1 || true   # bật lại để luôn trỏ đúng server vừa bật
-  nohup ~/.venvs/seevia/bin/python demo-web/serve.py --lan --port "$WEB_PORT" \
+  nohup "$PY" demo-web/serve.py --lan --port "$WEB_PORT" \
     --upstream "http://127.0.0.1:$PORT" > "$WEB_LOG" 2>&1 &
   # Bản http chỉ nghe localhost cho VS Code forward cổng (localhost vẫn cho camera/micro, khỏi cảnh báo chứng chỉ).
   fuser -k "$WEB_LOCAL_PORT/tcp" >/dev/null 2>&1 || true
-  nohup ~/.venvs/seevia/bin/python demo-web/serve.py --port "$WEB_LOCAL_PORT" \
+  nohup "$PY" demo-web/serve.py --port "$WEB_LOCAL_PORT" \
     --upstream "http://127.0.0.1:$PORT" > "$WEB_LOG.local" 2>&1 &
   echo "Trang demo qua VS Code forward: http://localhost:$WEB_LOCAL_PORT"
   for _ in $(seq 1 20); do fuser "$WEB_PORT/tcp" >/dev/null 2>&1 && break; sleep 0.5; done

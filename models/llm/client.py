@@ -167,7 +167,55 @@ async def stream_chat(
                 raise LLMError(f"Gemma đứt giữa chừng: {exc!r}") from exc
             last_exc = exc
             _demote(base)
+    # Dự phòng (chỉ text trả lời người dùng): Gemma UIT hay trả 429 khi quá tải. Đường hỏi kèm
+    # logprobs (OCR đọc chữ số, cần biết model chắc đến đâu) KHÔNG lùi: model dự phòng không
+    # trả logprobs nên sẽ mất lớp chặn đọc sai.
+    if config.LLM_FALLBACK_BASE_URL and on_logprobs is None:
+        logger.warning("Gemma lỗi (%r), trả lời bằng dự phòng %s", last_exc, config.LLM_FALLBACK_MODEL)
+        try:
+            async for delta in _stream_fallback(messages, max_tokens or config.LLM_MAX_TOKENS):
+                yield delta
+            return
+        except asyncio.CancelledError:
+            raise
+        except (LLMError, httpx.HTTPError) as exc:
+            raise LLMError(f"Không gọi được Gemma ({last_exc!r}) lẫn dự phòng ({exc!r})") from exc
     raise LLMError(f"Không gọi được Gemma: {last_exc!r}")
+
+
+async def _stream_fallback(messages: list[dict], max_tokens: int) -> AsyncIterator[str]:
+    """Stream từ đường dự phòng (vd. 9router). Body tối giản: model suy luận không nhận
+    `temperature`/`chat_template_kwargs`; `reasoning_effort` thấp để chữ đầu tới sớm."""
+    body: dict = {"model": config.LLM_FALLBACK_MODEL, "messages": messages, "max_tokens": max_tokens,
+                  "stream": True}
+    if config.LLM_FALLBACK_REASONING:
+        body["reasoning_effort"] = config.LLM_FALLBACK_REASONING
+    headers = {"Authorization": f"Bearer {config.LLM_FALLBACK_API_KEY}"} if config.LLM_FALLBACK_API_KEY else {}
+    started = time.monotonic()
+    produced = False
+    async with _track_async(), _client.get().stream(
+        "POST", f"{config.LLM_FALLBACK_BASE_URL}/chat/completions", json=body, headers=headers,
+        timeout=httpx.Timeout(config.LLM_FALLBACK_TIMEOUT_S, connect=1.0),
+    ) as resp:
+        if resp.status_code != 200:
+            raise LLMError(f"dự phòng HTTP {resp.status_code}")
+        async for line in resp.aiter_lines():
+            if not line.startswith("data:"):
+                continue
+            data = line[5:].strip()
+            if data == "[DONE]":
+                break
+            try:
+                delta = json.loads(data)["choices"][0].get("delta", {}).get("content")
+            except (ValueError, KeyError, IndexError):
+                continue
+            if delta:
+                if not produced:
+                    logger.info("Dự phòng token đầu %.2fs (%s)", time.monotonic() - started, config.LLM_FALLBACK_MODEL)
+                produced = True
+                yield delta
+    if not produced:
+        raise LLMError("dự phòng không trả chữ nào")
 
 
 async def complete_raw(messages: list[dict], max_tokens: int | None = None, **extra) -> dict:

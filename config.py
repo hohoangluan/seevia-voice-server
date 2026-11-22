@@ -328,6 +328,14 @@ LLM_BASE_URLS = tuple(
     ).split(",") if u.strip()
 )
 LLM_API_KEY = get("LLM_API_KEY", get("AGENT_API_KEY", ""))
+# Dự phòng khi mọi đường Gemma lỗi (429/5xx/mất kết nối): chỉ cho câu trả lời stream (chat, hỏi ảnh,
+# mô tả); không cho phân loại/trích tham số/tiền/OCR chữ số. Rỗng = tắt. Đo 2026-11-21 qua 9router:
+# cx/gpt-6.1-sol + reasoning low chữ đầu p50 1,8 s (Gemma ~0,4-1 s), cx/gpt-6-luna 1,3 s.
+LLM_FALLBACK_BASE_URL = get("LLM_FALLBACK_BASE_URL", "").rstrip("/")
+LLM_FALLBACK_API_KEY = get("LLM_FALLBACK_API_KEY", "")
+LLM_FALLBACK_MODEL = get("LLM_FALLBACK_MODEL", "cx/gpt-6.1-sol")
+LLM_FALLBACK_REASONING = get("LLM_FALLBACK_REASONING", "low")
+LLM_FALLBACK_TIMEOUT_S = float(get("LLM_FALLBACK_TIMEOUT_S", "20"))
 LLM_MODEL = get("LLM_MODEL", get("AGENT_MODEL", "gemma-4-26b"))
 # llm.uit.edu.vn cần thêm cross-sign Sectigo E46 (docs/LLM_PROVIDER.md).
 LLM_CA_BUNDLE = get("LLM_CA_BUNDLE", os.path.join(_ROOT, "certs", "uit-ca-bundle.pem"))

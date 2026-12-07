@@ -444,6 +444,23 @@ test("V4: lịch sử dài giữ tối đa 160 thẻ và 40 câu liên tiếp c�
   assert.match(last.textContent, /Chỉ dẫn 99/);
 });
 
+test("V1–V3: giao diện có nhãn chế độ, tên nút và mô tả mức mic", () => {
+  const b = boot("client");
+  assert.equal(b.$("btn-settings").getAttribute("aria-label"), "Cài đặt");
+  b.run("uiRecording(true); renderLevel(0.1)");
+  assert.equal(b.$("meter").getAttribute("aria-valuenow"), "60");
+  assert.match(b.$("meter").getAttribute("aria-valuetext"), /60%.*đang nghe/i);
+  b.run("uiRecording(false)");
+  assert.equal(b.$("meter").getAttribute("aria-valuetext"), "Micro đang nghỉ");
+
+  const app = boot("app");
+  app.json({ t: "mode", obstacle: true });
+  assert.equal(app.document.querySelector('.mode[data-mode="obstacle"] .mode-state').textContent, "Bật");
+  assert.equal(app.document.querySelector('.mode[data-mode="ocr"] .mode-state').textContent, "Tắt");
+  assert.equal(app.$("hz-live").getAttribute("role"), "status");
+  assert.equal(app.$("capture-text").getAttribute("role"), "status");
+});
+
 test("U2: camera tắt trong lúc mã hoá làm hết trạng thái đang chụp", async () => {
   const b = boot("client");
   b.json({ t: "hello_ok", session: "s" });

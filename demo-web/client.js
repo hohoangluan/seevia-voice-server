@@ -624,13 +624,15 @@ const rec = {
 
 function uiRecording(on) {
   const b = $("ptt");
-  b.setAttribute("aria-pressed", String(on));
   const phase = currentCall?.state;
   const answer = phase === "ringing_in";
   const hangup = phase === "ringing_out" || phase === "active";
   $("ptt-text").textContent = answer ? "Nghe máy" : hangup ? "Cúp máy" : on ? "Đang nghe, thả để gửi" : "Giữ để nói";
   $("ptt-icon").setAttribute("href", answer || hangup ? "#i-phone" : "#i-mic");
-  $("ptt-hint").hidden = answer || hangup;
+  if (answer || hangup) b.removeAttribute("aria-pressed");
+  else b.setAttribute("aria-pressed", String(on));
+  $("ptt-hold-hint").hidden = answer || hangup;
+  $("ptt-call-hint").hidden = !(answer || hangup);
   renderCall();
   $("stage").dataset.rec = on ? "1" : "0";
   $("rec-badge").hidden = !on;
@@ -640,7 +642,10 @@ function uiRecording(on) {
     $("meter-fill").style.width = "0%";
     $("meter").setAttribute("aria-valuenow", "0");
     $("meter").setAttribute("aria-valuetext", "Micro đang nghỉ");
-    $("meter-state").textContent = media.mic ? "Micro sẵn sàng. Giữ nút Nói hoặc phím Space để nói." : "Micro đang tắt. Bấm “Bật micro” trước.";
+    const micState = inCall() ? (media.mic ? "Micro cuộc gọi đang bật." : "Micro cuộc gọi đang tắt.")
+      : media.mic ? "Micro sẵn sàng. Giữ nút Nói hoặc phím Space để nói." : "Micro đang tắt. Bấm “Bật micro” trước.";
+    $("meter-state").textContent = micState;
+    if (inCall()) $("meter").setAttribute("aria-valuetext", micState);
   }
 }
 
@@ -649,7 +654,10 @@ function renderLevel(level) {
   const pct = Math.round(Math.min(1, level * 6) * 100);
   $("meter-fill").style.width = `${pct}%`;
   $("meter").setAttribute("aria-valuenow", String(pct));
-  $("meter-state").textContent = pct < 4 ? "Đang nghe… chưa thấy tiếng nói, hãy nói to hơn hoặc lại gần micro." : pct > 92 ? "Tiếng quá to, có thể bị méo." : "Đang nghe bạn nói.";
+  const text = pct < 4 ? "Đang nghe… chưa thấy tiếng nói, hãy nói to hơn hoặc lại gần micro."
+    : pct > 92 ? "Tiếng quá to, có thể bị méo." : "Đang nghe bạn nói.";
+  $("meter").setAttribute("aria-valuetext", `${pct}% · ${text}`);
+  if ($("meter-state").textContent !== text) $("meter-state").textContent = text;
 }
 
 function tickRecording() {

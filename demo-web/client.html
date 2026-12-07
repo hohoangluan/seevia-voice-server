@@ -82,10 +82,13 @@
         <svg class="i i-lg" aria-hidden="true"><use id="ptt-icon" href="#i-mic"/></svg>
         <span id="ptt-text">Giữ để nói</span>
       </button>
-      <p class="ptt-hint" id="ptt-hint">hoặc giữ phím <kbd>Space</kbd> (thả để gửi)</p>
+      <p class="ptt-hint" id="ptt-hint">
+        <span id="ptt-hold-hint">hoặc giữ phím <kbd>Space</kbd> (thả để gửi)</span>
+        <span id="ptt-call-hint" hidden>hoặc nhấn phím <kbd>Space</kbd></span>
+      </p>
     </div>
 
-    <button class="btn btn-ghost" type="button" id="btn-settings"><svg class="i" aria-hidden="true"><use href="#i-sliders"/></svg><span>Cài đặt</span></button>
+    <button class="btn btn-ghost" type="button" id="btn-settings" aria-label="Cài đặt"><svg class="i" aria-hidden="true"><use href="#i-sliders"/></svg><span>Cài đặt</span></button>
   </footer>
 </div>
 

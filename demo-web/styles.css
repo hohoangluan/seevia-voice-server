@@ -161,20 +161,19 @@ kbd { border: 1px solid var(--line); border-radius: 6px; padding: 1px 6px; backg
 
 /* ---------------- thanh chế độ ---------------- */
 .modes-bar { display: grid; gap: 8px; margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--line-soft); }
-.modes-title { font-size: 12px; font-weight: 700; color: var(--muted); }
+.modes-title { font-size: 13px; font-weight: 700; color: var(--muted); }
 .modes { display: flex; flex-wrap: wrap; gap: 6px; }
 .mode {
   position: relative;
   display: inline-flex; align-items: center; gap: 6px; max-width: 100%;
   min-height: 30px; padding: 3px 9px; border-radius: 8px; border: 1px solid var(--line-soft);
-  color: var(--muted); font-weight: 500; font-size: 12px;
+  color: var(--muted); font-weight: 500; font-size: 13px;
   transition: background-color .2s var(--ease), color .2s var(--ease), border-color .2s var(--ease);
 }
 .mode .i { width: 15px; height: 15px; }
+.mode-state { font-weight: 700; }
 .mode small { font-size: inherit; font-weight: 500; }
 .mode-name { min-width: 0; overflow-wrap: anywhere; }
-.tick { display: none; stroke-width: 3; }
-.mode[data-on="1"] .tick { display: block; }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .mode[data-on="1"] { background: var(--panel-2); color: var(--accent); border-color: var(--line); font-weight: 700; }
 
@@ -207,7 +206,7 @@ kbd { border: 1px solid var(--line); border-radius: 6px; padding: 1px 6px; backg
 }
 .stage-empty p { max-width: 34ch; }
 .stage[data-frame="1"] .stage-empty { display: none; }
-.stage[data-stale="1"] canvas { filter: saturate(.55) brightness(.8); } /* hình cũ: kính đã ngừng gửi */
+.stage[data-stale="1"] canvas { filter: saturate(.55) brightness(.8); } /* làm dịu khung cũ hoặc khung không ghép được */
 
 .corner {
   position: absolute; z-index: 3;
@@ -276,7 +275,7 @@ kbd { border: 1px solid var(--line); border-radius: 6px; padding: 1px 6px; backg
 .lg-0 i { border-color: var(--lv-low-ink); }
 .lg-2 i { border-color: var(--lv-2-ink); border-style: dashed; }
 .lg-3 i { border-color: var(--lv-3-ink); border-width: 4px; }
-.lg-ocr i { border-color: var(--accent); background: rgba(14, 54, 168, .12); }
+.lg-ocr i { border-color: var(--cyan); background: var(--stage-bg); }
 
 /* ---------------- thẻ và các bước xử lý ---------------- */
 .card { background: var(--panel); border-radius: var(--r); border: 1px solid var(--line-soft); padding: var(--card-padding); min-width: 0; }
@@ -372,7 +371,7 @@ kbd { border: 1px solid var(--line); border-radius: 6px; padding: 1px 6px; backg
 
 .row { display: grid; grid-template-columns: minmax(0, 7.5rem) minmax(0, 1fr); gap: 8px; align-items: baseline; }
 .row[hidden] { display: none; }
-.row-label { font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+.row-label { font-size: 12px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
 .row-body { min-width: 0; overflow-wrap: anywhere; font-size: 15px; }
 .row-user .row-body { font-weight: 600; font-size: 16px; }
 .row-user .row-body.dim, .row-sv .row-body.dim { color: var(--muted); font-style: italic; font-weight: 400; }
@@ -395,7 +394,7 @@ kbd { border: 1px solid var(--line); border-radius: 6px; padding: 1px 6px; backg
 .thumbs { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
 .thumb { margin: 0; position: relative; }
 .thumb img { display: block; width: 168px; max-width: 100%; height: auto; aspect-ratio: 4 / 3; border-radius: 8px; border: 1px solid var(--line-soft); background: var(--stage-bg); }
-.thumb figcaption { position: absolute; left: 6px; bottom: 6px; padding: 1px 7px; border-radius: 6px; background: var(--scrim-strong); color: var(--ice); font-size: 11px; font-weight: 600; }
+.thumb figcaption { position: absolute; left: 6px; bottom: 6px; padding: 1px 7px; border-radius: 6px; background: var(--scrim-strong); color: var(--ice); font-size: 12px; font-weight: 600; }
 
 .jump {
   position: absolute; right: 12px; bottom: 8px; z-index: 2;
@@ -419,6 +418,7 @@ kbd { border: 1px solid var(--line); border-radius: 6px; padding: 1px 6px; backg
 /* ---------------- ô Điện thoại ---------------- */
 .ph-sub { font-size: 12px; color: var(--muted); }
 .call-card { margin-bottom: 8px; font-weight: 700; }
+.call-card[hidden] { display: none; }
 .call-card p { margin: 0; }
 .ph-tasks { display: grid; gap: 8px; max-height: 300px; overflow-y: auto; }
 .ph-empty { color: var(--muted); font-size: 14px; }
@@ -435,7 +435,6 @@ kbd { border: 1px solid var(--line); border-radius: 6px; padding: 1px 6px; backg
 .task-arg { font-size: 14px; overflow-wrap: anywhere; }
 .task-res { font-size: 13.5px; color: var(--text); overflow-wrap: anywhere; font-style: italic; }
 .task-meta { font-size: 12px; color: var(--muted); }
-.ph-live { font-size: 12px; font-weight: 600; color: var(--accent); }
 
 /* Ảnh thật từ điện thoại (adb): khung theo tỉ lệ 540x1170, thẻ tác vụ nằm dưới */
 .phone-img { display: block; width: min(100%, 185px); height: auto; aspect-ratio: 540 / 1170; object-fit: contain; margin: 0 auto 12px; border-radius: 10px; background: var(--stage-bg); }

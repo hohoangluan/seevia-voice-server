@@ -582,7 +582,7 @@ const history = (() => {
         if (t.result) body.append(h("span", "cmd-text quote", `“${t.result}”`));
         const r = row("cmd", "Điện thoại", body);
         if (g.cmdRow) g.cmdRow.replaceWith(r);
-        else (g.sv && g.sv.after(r)) || (g.intentRow || g.user).after(r);
+        else (g.sv || g.intentRow || g.user).after(r);
         g.cmdRow = r;
       });
     },
@@ -647,7 +647,6 @@ function taskCard(t) {
   card.dataset.state = t.state;
   if (t.args) card.append(h("p", "task-arg", t.args));
   if (t.result) card.append(h("p", "task-res", `“${t.result}”`));
-  if (t.live) card.append(h("p", "ph-live", t.live));
   const when = new Date(t.at).toLocaleTimeString("vi-VN", { hour12: false });
   card.append(h("p", "task-meta mono", `${when} · ${CMD_STATE[t.state]?.[1] || ""}`));
   return card;
@@ -722,7 +721,9 @@ function showMode(f) {
   for (const li of document.querySelectorAll("#modes .mode")) {
     const k = li.dataset.mode;
     li.dataset.on = on[k] ? "1" : "0";
-    li.querySelector(".sr").textContent = on[k] ? "đang bật" : "đang tắt";
+    const label = on[k] ? "Bật" : "Tắt";
+    const state = li.querySelector(".mode-state");
+    if (state.textContent !== label) state.textContent = label;
     if (k === "call") $("call-who").textContent = on.call ? ` · ${CALL_PHASE[f.call]}` : "";
   }
   const names = [...document.querySelectorAll('#modes .mode[data-on="1"] .mode-name')].map((e) => e.textContent.trim());
@@ -898,7 +899,8 @@ function renderSource() {
   $("stat-size").hidden = !pov.bmp;
   const el = $("stat-src");
   el.hidden = !pov.bmp && !pov.missing;
-  el.textContent = stale ? "Chưa có khung live mới từ server" : pov.src === "turn" ? "Ảnh kính gửi lúc bấm nút" : "Khung live server vừa xử lý";
+  const label = stale ? "Chưa có khung live mới từ server" : pov.src === "turn" ? "Ảnh kính gửi lúc bấm nút" : "Khung live server vừa xử lý";
+  if (el.textContent !== label) el.textContent = label;
 }
 
 function clearPov() {
@@ -919,6 +921,10 @@ const CUE_VI = {
   move_closer: ["Lại gần", "i-zoom-in"],
   move_away: ["Ra xa", "i-zoom-out"],
   hold_still: ["Giữ yên", "i-hand"],
+  ocr_start: ["Đưa chữ vào giữa khung", "i-text"],
+  received: ["Tín hiệu đã nhận lệnh", "i-check"],
+  nav_alert_on: ["Bật cảnh báo vật cản", "i-shield"],
+  nav_alert_off: ["Tắt cảnh báo vật cản", "i-shield"],
   ocr_no_text: ["Không thấy chữ", "i-eye"],
   ocr_nothing_to_reread: ["Chưa có gì để đọc lại", "i-eye"],
 };

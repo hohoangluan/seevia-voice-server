@@ -129,7 +129,11 @@ function readDom(html) {
     if (!voidTags.has(tag) && !raw.endsWith("/>")) stack.push(n);
   }
   root.documentElement = root.querySelector("html");
-  root.getElementById = (id) => root.querySelector("#" + id);
+  const ids = new Map(root.querySelectorAll("[id]").map((el) => [el.id, el]));
+  root.getElementById = (id) => {
+    const el = ids.get(id);
+    return el?.isConnected ? el : root.querySelector("#" + id);
+  };
   root.createElement = (tag) => new Node(tag);
   root.createElementNS = (_, tag) => new Node(tag);
   return root;

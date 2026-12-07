@@ -117,11 +117,11 @@
       <div class="modes-bar">
         <p class="modes-title" id="modes-title">Chế độ kính</p>
         <ul class="modes" id="modes" aria-labelledby="modes-title">
-          <li class="mode" data-mode="obstacle"><svg class="i" aria-hidden="true"><use href="#i-shield"/></svg><span class="mode-name">Tránh vật cản</span><svg class="i i-sm tick" aria-hidden="true"><use href="#i-check"/></svg><span class="sr">đang tắt</span></li>
-          <li class="mode" data-mode="ocr"><svg class="i" aria-hidden="true"><use href="#i-text"/></svg><span class="mode-name">Đọc chữ trực tiếp</span><svg class="i i-sm tick" aria-hidden="true"><use href="#i-check"/></svg><span class="sr">đang tắt</span></li>
-          <li class="mode" data-mode="nav"><svg class="i" aria-hidden="true"><use href="#i-route"/></svg><span class="mode-name">Chỉ đường</span><svg class="i i-sm tick" aria-hidden="true"><use href="#i-check"/></svg><span class="sr">đang tắt</span></li>
-          <li class="mode" data-mode="music"><svg class="i" aria-hidden="true"><use href="#i-music"/></svg><span class="mode-name">Nhạc</span><svg class="i i-sm tick" aria-hidden="true"><use href="#i-check"/></svg><span class="sr">đang tắt</span></li>
-          <li class="mode" data-mode="call"><svg class="i" aria-hidden="true"><use href="#i-phone"/></svg><span class="mode-name">Cuộc gọi<small id="call-who"></small></span><svg class="i i-sm tick" aria-hidden="true"><use href="#i-check"/></svg><span class="sr">đang tắt</span></li>
+          <li class="mode" data-mode="obstacle"><svg class="i" aria-hidden="true"><use href="#i-shield"/></svg><span class="mode-name">Tránh vật cản</span><span class="mode-state">Tắt</span></li>
+          <li class="mode" data-mode="ocr"><svg class="i" aria-hidden="true"><use href="#i-text"/></svg><span class="mode-name">Đọc chữ trực tiếp</span><span class="mode-state">Tắt</span></li>
+          <li class="mode" data-mode="nav"><svg class="i" aria-hidden="true"><use href="#i-route"/></svg><span class="mode-name">Chỉ đường</span><span class="mode-state">Tắt</span></li>
+          <li class="mode" data-mode="music"><svg class="i" aria-hidden="true"><use href="#i-music"/></svg><span class="mode-name">Nhạc</span><span class="mode-state">Tắt</span></li>
+          <li class="mode" data-mode="call"><svg class="i" aria-hidden="true"><use href="#i-phone"/></svg><span class="mode-name">Cuộc gọi<small id="call-who"></small></span><span class="mode-state">Tắt</span></li>
         </ul>
       </div>
       <p class="sr" id="modes-live" role="status"></p>
@@ -173,7 +173,7 @@
         <div class="task call-card" id="ph-call" hidden>
           <p id="ph-call-text" role="status"></p>
         </div>
-        <div class="ph-tasks" id="ph-tasks" role="log" aria-live="polite" aria-label="Tác vụ điện thoại đang làm"></div>
+        <div class="ph-tasks" id="ph-tasks" role="log" aria-live="polite" aria-label="Tác vụ và kết quả điện thoại"></div>
       </section>
     </div>
   </main>

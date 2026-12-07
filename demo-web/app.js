@@ -899,7 +899,9 @@ function renderSource() {
   $("stat-size").hidden = !pov.bmp;
   const el = $("stat-src");
   el.hidden = !pov.bmp && !pov.missing;
-  const label = stale ? "Chưa có khung live mới từ server" : pov.src === "turn" ? "Ảnh kính gửi lúc bấm nút" : "Khung live server vừa xử lý";
+  const label = stale ? "Chưa có khung live mới từ server"
+    : pov.src === "turn" ? "Ảnh kính gửi lúc bấm nút"
+    : pov.src === "capture" ? "Ảnh độ phân giải cao server đã nhận" : "Khung live server vừa xử lý";
   if (el.textContent !== label) el.textContent = label;
 }
 
@@ -939,6 +941,12 @@ const capture = {
     $("capture-status").hidden = false;
     $("capture-text").textContent = `Đang chờ ảnh nét${label}`;
     $("capture-time").textContent = fmtSec((performance.now() - this.since) / 1000);
+  },
+  received(f) {
+    this.since = null;
+    $("capture-status").hidden = false;
+    $("capture-text").textContent = `Server đã nhận ảnh ${f.capture_size.toUpperCase()} · ${f.w}×${f.h}`;
+    $("capture-time").textContent = fmtMs(f.capture_ms);
   },
   end() {
     if (this.since === null) return;
@@ -1028,12 +1036,19 @@ function onDet(f, bmp, alert) {
   if (!evidence.hazard || evidence.hazard.at <= alert.at) evidence.hazard = { url, at: alert.at, label: alert.label };
 }
 
+function isCapturedFrame(f) {
+  // Trước L6, capture:true là vừa yêu cầu chụp, kể cả khi có JPEG VGA đi kèm.
+  return f.capture === true && Object.hasOwn(CAPTURE_WIDTHS, f.capture_size) &&
+    Number.isFinite(f.capture_ms) && f.capture_ms >= 0 && f.w > 0 && f.h > 0;
+}
+
 function onOcr(f, bmp) {
   const ocr = bmp ? { w: f.w || 1, h: f.h || 1, boxes: Array.isArray(f.boxes) ? f.boxes : [] } : null;
-  paintFrame(bmp, { ocr });
+  const received = isCapturedFrame(f);
+  paintFrame(bmp, { ocr }, received ? "capture" : "live");
   if (f.capture) {
     const url = makeThumb(bmp, ocr ? paintOcr(ocr) : undefined);
-    if (url) evidence.ocr = { url, at: performance.now(), label: "Khung dùng để căn chữ" };
+    if (url) evidence.ocr = { url, at: performance.now(), label: received ? "Ảnh OCR server đã nhận" : "Khung dùng để căn chữ" };
   }
 }
 
@@ -1174,8 +1189,8 @@ function resetLiveFrames() {
   liveFrames = { busy: false, latest: null, evidence: null };
 }
 
-function paintFrame(bmp, overlays) {
-  if (bmp) setPov(bmp, "live", overlays);
+function paintFrame(bmp, overlays, source = "live") {
+  if (bmp) setPov(bmp, source, overlays);
   else setPov(null, "live", { det: null, ocr: null, missing: true });
 }
 
@@ -1187,7 +1202,7 @@ async function drainFrames(queue) {
       if (queue.latest === frame) queue.latest = null;
       if (queue.evidence === frame) queue.evidence = null;
       const bmp = frame.bytes ? await decodeJpeg(frame.bytes) : null;
-      if (queue !== liveFrames || frame.seq < newestPov) {
+      if (queue !== liveFrames || frame.seq < newestPov || (frame.f.t === "ocr" && frame.turn !== cur.id)) {
         bmp?.close?.();
         continue;
       }
@@ -1206,7 +1221,7 @@ async function drainFrames(queue) {
 }
 
 function enqueueFrame(f, bytes) {
-  const frame = { f, bytes, seq: ++pictureSeq, alert: f.t === "det" ? detHazard(f) : null };
+  const frame = { f, bytes, turn: cur.id, seq: ++pictureSeq, alert: f.t === "det" ? detHazard(f) : null };
   liveFrames.latest = frame;
   // Giữ thêm một khung có sự kiện nếu hình thường mới hơn tới lúc decoder bận.
   if (f.capture || f.sent) liveFrames.evidence = frame;
@@ -1397,9 +1412,10 @@ const session = {
       case "ocr": {
         if (f.t === "ocr") {
           if (f.cue) ocrChip(f.cue);
-          if (f.capture && capture.since === null) capture.start();
+          if (isCapturedFrame(f)) capture.received(f);
+          else if (f.capture && capture.since === null) capture.start();
         }
-        if (frame) stats.onResult();
+        if (frame && !isCapturedFrame(f)) stats.onResult();
         enqueueFrame(f, frame);
         break;
       }

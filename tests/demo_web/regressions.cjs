@@ -481,6 +481,31 @@ test("U2: camera tắt trong lúc mã hoá làm hết trạng thái đang chụp
   assert.equal(b.sent.some((f) => f.type === 4), false);
 });
 
+test("L6 mới: chỉ xác nhận ảnh nét khi VH gửi capture_size và capture_ms", async () => {
+  const b = boot("app");
+  b.json({ t: "capture", size: "xga" });
+  jpeg(b, 4, "can-chu");
+  b.json({ t: "ocr", w: 640, h: 480, boxes: [], capture: true });
+  await b.flush();
+  assert.match(text(b, "capture-text"), /Đang chờ ảnh nét XGA/);
+
+  jpeg(b, 4, "anh-moi", { w: 960, h: 720 });
+  b.json({ t: "ocr", w: 960, h: 720, boxes: [], capture: true, capture_size: "xga", capture_ms: 1170 });
+  await b.flush();
+  assert.match(text(b, "capture-text"), /Server đã nhận ảnh XGA.*960×720/);
+  assert.equal(text(b, "capture-time"), "1,2 s");
+  assert.match(text(b, "stat-src"), /Ảnh độ phân giải cao/);
+  assert.equal(text(b, "stat-size"), "960×720");
+  assert.match(b.run("evidence.ocr.label"), /Ảnh OCR server đã nhận/);
+  b.json({ t: "end" });
+  assert.match(text(b, "capture-text"), /đã nhận ảnh/);
+
+  const mid = boot("app");
+  mid.json({ t: "ocr", w: 1600, h: 1200, capture: true, capture_size: "uxga", capture_ms: 0 });
+  assert.match(text(mid, "capture-text"), /đã nhận ảnh UXGA.*1600×1200/);
+  assert.equal(text(mid, "stat-size"), "--");
+});
+
 test("U10: reply dựng được ngữ cảnh khi trace đã qua trước lúc mở bảng", () => {
   const b = boot("app");
   b.json({ t: "hello_ok", watch: "single", glasses: true });

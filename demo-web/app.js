@@ -559,7 +559,7 @@ const history = (() => {
 const wantsPhoto = (g) => g.lane === "B" || /ocr|read|describe|find|money|scene|space/i.test(g.intent || "");
 
 // ---------------------------------------------------------------------------
-// Ô "Điện thoại": ảnh thật (adb, tuỳ chọn) hoặc khung vẽ bằng HTML theo lệnh server gửi
+// Tác vụ điện thoại và màn hình thật nếu có luồng adb
 // ---------------------------------------------------------------------------
 
 function taskCard(t) {
@@ -578,23 +578,18 @@ function renderPhone() {
   const box = $("ph-tasks");
   box.replaceChildren();
   if (!tasks.list.length) {
-    box.append(h("p", "ph-empty", "Chưa có lệnh nào gửi điện thoại. Thử nói “Dẫn đường”, “Gọi cho mẹ” hoặc “Phát nhạc”."));
+    box.append(h("p", "ph-empty", "Chưa có lệnh nào gửi điện thoại."));
     return;
   }
   for (const t of [...tasks.list].reverse()) box.append(taskCard(t));
 }
-setInterval(() => { $("ph-clock").textContent = new Date().toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit", hour12: false }); }, 5000);
-$("ph-clock").textContent = new Date().toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit", hour12: false });
-
-/** Luồng màn hình thật: bật khi serve.py chạy với --phone-mirror và điện thoại nối adb. Lỗi/mất thì về khung vẽ. */
+/** Luồng màn hình thật: bật khi serve.py chạy với --phone-mirror và điện thoại nối adb. */
 const phoneMirror = (() => {
-  const img = $("phone-img"), root = $("phone"), tasksBox = $("ph-tasks");
+  const img = $("phone-img"), root = $("phone");
   let retry = 0, active = false, enabled = false;
   const place = (real) => {
     root.dataset.mirror = real ? "on" : "off";
-    $("ph-sub").textContent = real ? "màn hình thật (adb)" : "mô phỏng theo lệnh server gửi";
-    // Có ảnh thật: thẻ tác vụ nằm dưới khung. Không có: nằm trong màn hình vẽ.
-    if (real) $("phone-frame").after(tasksBox); else $("phone-screen").append(tasksBox);
+    $("ph-sub").textContent = real ? "Màn hình thật (adb)" : "Mô phỏng";
   };
   const off = () => {
     active = false;

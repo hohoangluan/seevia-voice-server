@@ -98,9 +98,9 @@ không bao giờ về (server nói câu lỗi/hết giờ). Hỏi đáp, tránh 
 
 ### Ô Điện thoại (D5)
 
-Bảng giám sát có cột "Điện thoại" bên phải (màn >= 1500 px; hẹp hơn thì thành thẻ trong cột hội thoại). Hai chế độ:
+Bảng giám sát hiển thị thẻ "Tác vụ điện thoại" bên dưới góc nhìn từ kính và lượt xử lý hiện tại. Hai chế độ:
 
-- **Không cáp (mặc định): khung điện thoại vẽ bằng HTML.** Hiện các tác vụ điện thoại đang/vừa làm: tên lệnh (Chỉ đường, Gọi điện,
+- **Không cáp (mặc định): danh sách tác vụ mô phỏng.** Hiện các tác vụ điện thoại đang/vừa làm: tên lệnh (Chỉ đường, Gọi điện,
   Nhắn tin, Gọi khẩn cấp, Tìm xe, Phát nhạc...), tham số chính (điểm đến, người nhận, bài hát), chip trạng thái (Đã gửi lệnh / Đang làm /
   Xong / Lỗi), câu kết quả, và trạng thái cuộc gọi từ `call_state`. Dữ liệu hoàn toàn từ `/v2/observe` (`trace` làn D, `reply_end`,
   `result-*`, `call_state`): không cần server sửa gì.
@@ -109,7 +109,7 @@ Bảng giám sát có cột "Điện thoại" bên phải (màn >= 1500 px; hẹ
   --bit-rate 2000000 -` | `ffmpeg -f h264 -i - -f mjpeg -q:v 6 -r 10 -`. Chỉ chạy khi có người xem (tab ẩn thì trang ngắt luồng),
   dừng khi không còn ai, tự chạy lại khi screenrecord hết 180 s, một đường ống dùng chung cho mọi người xem. **adb chỉ được gọi khi cổng
   adb server (mặc định `127.0.0.1:5037`, vd. SSH `RemoteForward`) đang LISTEN** (thử kết nối trước mỗi lần chạy); không có thì coi như không
-  có điện thoại: `/phone/stream.mjpg` trả 503 và ô Điện thoại về khung vẽ (trang thử lại sau 20 s). Không bao giờ để adb tự khởi động daemon
+  có điện thoại: `/phone/stream.mjpg` trả 503 và thẻ trở lại chế độ mô phỏng (trang thử lại sau 20 s). Không bao giờ để adb tự khởi động daemon
   cục bộ. Biến môi trường: `SEEVIA_ADB` (mặc định `~/android-sdk/platform-tools/adb`), `SEEVIA_FFMPEG`, `SEEVIA_ADB_PORT`, `SEEVIA_ADB_SERIAL`.
   **Ai mở được trang đều xem được màn hình điện thoại** (kể cả `--lan`): chỉ bật trong mạng demo. Kiểm tự động với adb giả (ffmpeg testsrc):
   `tests/test_demo_serve_proxy.py` và kịch bản `phone-mirror` của `e2e/browser_e2e.py`.

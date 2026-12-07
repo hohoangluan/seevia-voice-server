@@ -260,10 +260,10 @@ class _FakeAdbPort:
 
 @pytest.fixture
 def mirror_world(tmp_path, monkeypatch):
-    """(serve, port của trang, log lệnh adb, đóng/mở 'cổng adb 5037'). adb giả = script phát testsrc dạng h264."""
+    """(serve, port của trang, log lệnh adb, đóng/mở 'cổng adb 5037'). adb giả = 20 khung H.264 nhỏ để kiểm luồng, kể cả khi máy dùng chung bận."""
     log = tmp_path / "adb.log"
     adb = tmp_path / "adb"
-    adb.write_text(f'#!/bin/sh\necho "$@" >> {log}\nexec ffmpeg -v error -f lavfi -i testsrc=size=540x1170:rate=10 -t 2 -f h264 -\n')
+    adb.write_text(f'#!/bin/sh\necho "$@" >> {log}\nexec ffmpeg -nostdin -v error -f lavfi -i testsrc2=size=160x120:rate=10 -frames:v 20 -preset ultrafast -tune zerolatency -threads 1 -f h264 -\n')
     adb.chmod(0o755)
     listener = _FakeAdbPort()
     adb_port = listener.port
@@ -358,3 +358,17 @@ def test_phone_stream_is_shared_between_viewers(mirror_world):
     [t.join(30) for t in ts]
     assert len(results) == 2 and all(r[1] >= 8 for r in results)
     assert serve.Handler.mirror.runs <= 2  # một đường ống chung, không phải mỗi người một screenrecord
+
+
+def test_phone_mirror_keeps_jpeg_marker_split_across_pipe_reads(monkeypatch):
+    from unittest.mock import Mock
+
+    serve = _load_serve()
+    mirror = serve.PhoneMirror(adb="gia-adb", ffmpeg="gia-ffmpeg", port=1)
+    mirror._viewers = 1
+    jpeg = b"\xff\xd8khung\xff\xd9"
+    chunks = iter((b"rac\xff", jpeg[1:-1], jpeg[-1:], b""))
+    monkeypatch.setattr(serve.subprocess, "Popen", Mock(side_effect=[Mock(), Mock()]))
+    monkeypatch.setattr(serve.os, "read", lambda *_: next(chunks))
+    assert mirror._pump_once() == 1
+    assert mirror._frame == jpeg

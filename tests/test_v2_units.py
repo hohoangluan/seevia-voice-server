@@ -275,6 +275,7 @@ def test_classifier_prefers_gemma_and_falls_back_to_clef(monkeypatch):
         return clef.ClefResult("nav_stop", 0.9)
 
     monkeypatch.setattr(intent_classifier.clef, "classify", clef_ok)
+    monkeypatch.setattr(config, "INTENT_BACKEND", "auto")
     monkeypatch.setattr(config, "INTENT_FORMAT", "json")
     monkeypatch.setattr(llm, "generate_json", gemma_ok)
     assert asyncio.run(intent_classifier.classify("tắt đi", {"music_playing": True})).intent == "music_stop"
@@ -282,6 +283,10 @@ def test_classifier_prefers_gemma_and_falls_back_to_clef(monkeypatch):
     assert asyncio.run(intent_classifier.classify("tắt đi")).intent == "nav_stop"
     monkeypatch.setattr(config, "INTENT_BACKEND", "gemma")
     assert asyncio.run(intent_classifier.classify("tắt đi")) is None
+    monkeypatch.setattr(config, "INTENT_BACKEND", "clef")
+    monkeypatch.setattr(llm, "generate_json", gemma_ok)
+    result = asyncio.run(intent_classifier.classify("tắt đi"))
+    assert (result.intent, result.source) == ("nav_stop", "clef")
 
 
 def test_reread_goes_to_lane_a():

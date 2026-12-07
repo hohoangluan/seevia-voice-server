@@ -87,6 +87,52 @@ Lưu ý:
 - `confidence` thấp nghĩa là xác suất dàn trải (ví dụ `severity` ở trên chỉ 0,11); đừng tin `score`/`choice` khi confidence thấp.
 - Lỗi `required properties at '/' are 'model,state,questions'` xuất hiện cả khi sai cấu trúc `questions` (ví dụ mảng, hay thiếu `type`/`instructions`), không chỉ khi thiếu trường.
 
+## Nhánh phụ (Gemini) — dự phòng và chọn theo mục đích
+
+Gemma vẫn là nhánh chính. Nhánh phụ (OpenAI-compatible, `models/llm/client.py` `_Branch("alt")`) dùng cho:
+- **Dự phòng:** nhánh được chọn hỏng TRƯỚC chữ đầu (mọi đường lỗi, 429/5xx, hết giờ kết nối) → thử nhánh kia, chỉ với
+  mục đích trong `LLM_FALLBACK_PURPOSES` (mặc định `answer,ocr,extract,other`). Đã ra chữ rồi mà đứt → lỗi như cũ.
+- **Ép theo mục đích:** `LLM_ROUTE="answer=alt,extract=alt"`. Mục đích: `answer classify extract money ocr stt_pick
+  prewarm other` (đặt bằng `llm_usage.purpose(...)` ở chỗ gọi).
+
+| Biến | Mặc định | Ý nghĩa |
+|---|---|---|
+| `LLM_ALT_BASE_URLS` | rỗng (= tắt) | Đường nhánh phụ, phẩy ngăn cách. 9router: `http://localhost:20128/v1` |
+| `LLM_ALT_API_KEY` | rỗng | Khoá Bearer |
+| `LLM_ALT_MODEL` | `ag/gemini-3.5-flash-lite` | Model nhánh phụ |
+| `LLM_ALT_CONNECT_TIMEOUT_S` | `2.0` | Bắt tay TCP |
+| `LLM_ALT_LOGPROBS` / `LLM_ALT_SCHEMA` | `0` / `0` | Đường có trả logprobs / tôn trọng `response_format` json_schema |
+| `LLM_ALT_SERVICE_TIER` | rỗng | Gửi `service_tier` (vd. `priority`) cho nhánh phụ. 9router `cx/gpt-6.1-terra` trích tham số p50 1,48 -> 1,22 s (08/12). Rỗng = không gửi |
+| `LLM_ROUTE` | rỗng | Ép mục đích sang `alt` |
+| `LLM_FALLBACK` / `LLM_FALLBACK_PURPOSES` | `1` / `answer,ocr,extract,other` | Dự phòng |
+
+Body gửi nhánh phụ bỏ `chat_template_kwargs`, `structured_outputs` (chỉ vLLM hiểu), bỏ `logprobs`/`response_format`
+khi đường không hỗ trợ; giữ `stream_options`. `prewarm` chỉ gửi Gemma (`prewarm=alt` → bỏ hẳn). Mỗi nhánh thử ghi một
+`llm_call` (`provider` theo URL, `model` của nhánh): một lần dự phòng = `uit/error` + `9router/ok`.
+
+**Khi không có xác suất (9router):** `generate_choice` nhận nhãn dạng chữ, chuẩn hoá (nháy, dấu câu, hoa thường) và
+bắt buộc nằm trong tập, xác suất `None`. Từ 27/11 `_body_for` biến `structured_outputs.choice` thành câu dặn "Chỉ trả đúng
+tên MỘT nhãn trong: …" ở cuối tin user và nâng `max_tokens` lên ≥ 24: gửi y Gemma thì Gemini 3.x Flash-Lite chỉ đúng
+31 % (mở đầu "Dựa vào…", "```json"), có câu dặn 96–97 % (`evaluations/reports/llm_router_cost.md`).
+**Đọc tiền** (`money=alt`) chạy được trên nhánh không logprobs: `read_money.ALT_TAIL` cho model trả
+`<nhãn> | <độ chắc 0-100>`, chỉ nói mệnh giá khi độ chắc ≥ `MONEY_ALT_MIN_CONF` (99). Đo Gemini 3.1 Flash-Lite
+(`evaluations/bench/money_safe.py`): sai 1,4 % test / 0 % dev, đúng ~50 % (Gemma choice: sai 2,7 %, đúng 66 %).
+OCR qua nhánh không logprobs: có chữ số là luôn kèm câu cảnh báo chữ số (`lanes/ocr_live.py`). Phân loại vẫn chịu
+trần `INTENT_LLM_TIMEOUT_S` (0,8 s): quá giờ → Clef. **Khi cho Gemini làm chính phải nâng trần này** (Gemini phân loại
+p50 0,86 s, p90 1,2 s qua 9router — giữ 0,8 s thì khoảng nửa số lượt rơi về Clef).
+
+**Số đo 2026-11-22 (9router, câu ngắn):**
+
+| Model | Chữ đầu p50 | Thinking | logprobs / JSON enum |
+|---|---|---|---|
+| Gemma UIT | 0,3–1 s | tắt | có / có |
+| `ag/gemini-3.5-flash-lite` | **1,25 s** (1,22–1,28) | 0 | không / bỏ qua |
+| `ag/gemini-3.8-flash` (low/medium/mặc định) | 4,9–5,4 s | 260–425 token, không tắt được (MINIMAL → 400) | không / bỏ qua |
+| `cx/gpt-6.1-sol` | 1,6 s | 0 | không / bỏ qua |
+
+`ag/gemini-3.5-flash` trả "no longer available"; `3.6/3.7-flash`, `4-carbon` 404. Qua 9router mỗi lời gọi bị cộng
+~2.000 token prompt ẩn (Antigravity) — số token vào phồng so với AI Studio thật. 9router chỉ để thử nghiệm.
+
 ## Biến môi trường
 
 | Biến | Dùng cho |

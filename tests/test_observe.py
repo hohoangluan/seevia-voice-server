@@ -3,6 +3,7 @@
 import json
 import time
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app import app
@@ -11,7 +12,7 @@ from live.observers import observers
 from tests.conftest import TEST_DEVICE_TOKEN
 from tests.test_debug_frames import DEBUG_FRAMES
 from tests.test_device_tokens import TOK_A, TOK_B, per_device_tokens  # noqa: F401 (fixture)
-from tests.test_v2_api import _gemma, _jpeg, world  # noqa: F401 (fixture)
+from tests.test_v2_api import _adpcm_chunks, _gemma, _jpeg, world  # noqa: F401 (fixture)
 from tests.test_v2_session import _chat, _hello, _send_turn, _sync
 
 client = TestClient(app)
@@ -180,6 +181,51 @@ def test_nav_det_comes_with_the_exact_jpeg_it_was_computed_on(world, monkeypatch
                 if t == "pong":
                     break
         assert "det" not in got and "hazard" in got
+
+
+@pytest.mark.parametrize("one_shot", [True, False])
+def test_observer_sees_requested_and_received_ocr_capture(world, monkeypatch, one_shot):  # noqa: F811
+    import config
+    from lanes import ocr_live
+    from live import text_align
+
+    monkeypatch.setattr(config, "OCR_ACCEPT_BUFFER", one_shot)
+    monkeypatch.setattr(config, "LIVE_MAX_FPS", 0)  # test gửi ngay JPEG sau khi nhận lệnh chụp
+    monkeypatch.setattr(ocr_live, "capture_size_for", lambda *args: "svga")
+    monkeypatch.setattr(text_align.Aligner, "step_gray", lambda *args: text_align.Action("capture"))
+    monkeypatch.setattr(text_align, "plan_jpeg",
+                        lambda jpeg: text_align.ReadPlan("capture", size="xga", boxes=((0, 0, 30, 30),)))
+    rec, labels, _ = world
+    rec.text = "Đọc giúp tôi"
+    labels[rec.text.lower()] = _gemma("ocr")
+    turn_image, capture_image = _jpeg(640, 480), _jpeg(1000, 750)
+    with client.websocket_connect("/v2/observe") as obs, client.websocket_connect("/v2/session") as glasses:
+        _observe_hello(obs, device="obs-ocr-capture")
+        _hello_ok(obs)
+        _hello(glasses, device="obs-ocr-capture")  # kính thật không khai debug
+        glasses.receive_text()
+        glasses.send_text('{"t":"turn_start","turn":"ocr","t_press_ms":0}')
+        glasses.send_bytes(b"\x01" + turn_image)
+        for chunk in _adpcm_chunks():
+            glasses.send_bytes(b"\x03" + chunk)
+        glasses.send_text('{"t":"turn_end","turn":"ocr","t_release_ms":0}')
+        if not one_shot:
+            _read(glasses, lambda f: f["t"] == "cam")
+            glasses.send_bytes(b"\x04" + _jpeg(640, 480, text_lines=True))
+        sent = _read(glasses, lambda f: f["t"] == "capture")
+        size = "xga" if one_shot else "svga"
+        assert sent[-1] == ("json", {"t": "capture", "size": size})
+        glasses.send_bytes(b"\x04" + capture_image)
+
+        seen = _read(obs, lambda f: f["t"] == "end")
+        request = seen.index(("json", {"t": "capture", "size": size}))
+        received = next(i for i, (k, v) in enumerate(seen) if k == "json" and v["t"] == "ocr" and v["capture"])
+        event = seen[received][1]
+        assert request < received
+        assert seen[received - 1] == ("bin", b"\x04" + capture_image)
+        assert (event["capture_size"], event["w"], event["h"]) == (size, 1000, 750)
+        assert isinstance(event["capture_ms"], int) and event["capture_ms"] >= 0
+        assert all(k != "json" or v["t"] != "ocr" for k, v in _read(glasses, lambda f: f["t"] == "end"))
 
 
 def test_observer_registry_is_cleaned_up(world):  # noqa: F811

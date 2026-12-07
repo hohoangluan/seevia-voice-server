@@ -170,11 +170,12 @@ def spoken(jpeg: bytes, mode: str, device: str) -> AsyncIterator[str]:
     return general.short_first_sentence(read_image(jpeg, mode, device))
 
 
-def _width(jpeg: bytes) -> int:
+def _jpeg_size(jpeg: bytes) -> tuple[int, int]:
     try:
-        return Image.open(io.BytesIO(jpeg)).size[0]
+        with Image.open(io.BytesIO(jpeg)) as image:
+            return image.size
     except Exception:  # noqa: BLE001
-        return 0
+        return 0, 0
 
 
 class _Mailbox:
@@ -296,7 +297,8 @@ def capture_size_for(boxes, gray_w: int, gray_h: int, native_w: int) -> str:
     return "svga" if plan.kind == "read" else text_align.CAPTURE_SIZES[-1][0]
 
 
-async def _wait_frame(box: _Mailbox, session: LiveSession, min_width: int, timeout: float) -> bytes | None:
+async def _wait_frame(box: _Mailbox, session: LiveSession, min_width: int,
+                      timeout: float) -> tuple[bytes, int, int] | None:
     """Khung ĐẦU TIÊN rộng >= `min_width` trong `timeout` giây; None nếu hết giờ / phiên đóng."""
     deadline = time.monotonic() + timeout
     while not box.closed and not session.closed.is_set():
@@ -304,9 +306,17 @@ async def _wait_frame(box: _Mailbox, session: LiveSession, min_width: int, timeo
         if left <= 0:
             return None
         frame = await box.take(min(0.5, left))
-        if frame is not None and _width(frame) >= min_width:
-            return frame
+        if frame is not None:
+            w, h = _jpeg_size(frame)
+            if w >= min_width:
+                return frame, w, h
     return None
+
+
+def _debug_capture(debug, frame: bytes, size: str, w: int, h: int, elapsed: float) -> None:
+    if debug is not None:
+        debug({"t": "ocr", "w": w, "h": h, "boxes": [], "cue": None, "capture": True,
+               "capture_size": size, "capture_ms": max(0, round(elapsed * 1000)), protocol.DEBUG_JPEG: frame})
 
 
 async def _capture_once(ws: WebSocket, box: _Mailbox, session: LiveSession, size: str, settle_s: float = 0.0) -> bytes | None:
@@ -316,14 +326,16 @@ async def _capture_once(ws: WebSocket, box: _Mailbox, session: LiveSession, size
     if settle_s > 0:  # ảnh lượt mờ: nhắn giữ yên TRƯỚC, chờ tay yên rồi mới chụp
         await ws.send_text(protocol.cue("hold_still"))
         await asyncio.sleep(settle_s)
-        await ws.send_text(protocol.capture(size))
-    else:
-        await ws.send_text(protocol.capture(size))
+    capture_started = time.monotonic()
+    await ws.send_text(protocol.capture(size))
+    if settle_s <= 0:
         await ws.send_text(protocol.cue("hold_still"))
-    frame = await _wait_frame(box, session, int(_SIZE_W.get(size, 1600) * 0.9), config.OCR_CAPTURE_WAIT_S)
-    if frame is None:
+    captured = await _wait_frame(box, session, int(_SIZE_W.get(size, 1600) * 0.9), config.OCR_CAPTURE_WAIT_S)
+    if captured is None:
         logger.info("OCR capture %s: không có ảnh trong %.0fs, dùng ảnh lượt", size, config.OCR_CAPTURE_WAIT_S)
         return None
+    frame, w, h = captured
+    _debug_capture(getattr(ws, "debug", None), frame, size, w, h, box.taken_at - capture_started)
     plan = await asyncio.to_thread(text_align.plan_jpeg, frame)
     if not plan.boxes:
         logger.info("OCR capture %s: ảnh mới không thấy chữ, dùng ảnh lượt", size)
@@ -368,6 +380,7 @@ async def run(ws: WebSocket, session: LiveSession) -> None:
             return
         await ws.send_text(protocol.cam("vga", 5))
         capture_sent = False
+        capture_started = 0.0
         capture_deadline = 0.0
         hi_res: bytes | None = None
         seen_text = False       # đã có khung nào thấy chữ chưa (hết trần mà chưa thấy thì xin UXGA cũng vô ích)
@@ -382,14 +395,18 @@ async def run(ws: WebSocket, session: LiveSession) -> None:
                     break
                 capture_sent, capture_deadline = True, now + 3.0 + config.OCR_CAPTURE_WAIT_S
                 min_width = int(_SIZE_W[last_size] * 0.9)
+                capture_started = time.monotonic()
                 await ws.send_text(protocol.capture(last_size))
             if capture_sent and now >= capture_deadline:
                 break
             frame = await box.take(0.5)
             if frame is None:
                 continue
-            if _width(frame) >= min_width:
+            w, h = _jpeg_size(frame)
+            if w >= min_width:
                 hi_res = frame
+                if capture_sent:
+                    _debug_capture(debug, frame, last_size, w, h, box.taken_at - capture_started)
                 break
             if capture_sent:
                 continue
@@ -407,7 +424,7 @@ async def run(ws: WebSocket, session: LiveSession) -> None:
                 debug({"t": "ocr", "w": gray.shape[1], "h": gray.shape[0],
                        "boxes": [[int(v) for v in b] for b in boxes],
                        "cue": action.cue if action is not None and action.kind == "cue" else None,
-                       "capture": action is not None and action.kind == "capture",
+                       "capture": False,
                        protocol.DEBUG_JPEG: frame})
             if action is None:
                 continue
@@ -416,7 +433,8 @@ async def run(ws: WebSocket, session: LiveSession) -> None:
             else:
                 logger.info("OCR live: khung đạt sau %.1fs, chụp %s", time.monotonic() - started, last_size)
                 outcome["align_ms"] = int((time.monotonic() - started) * 1000)
-                capture_sent, capture_deadline = True, time.monotonic() + 3.0 + config.OCR_CAPTURE_WAIT_S
+                capture_started = time.monotonic()
+                capture_sent, capture_deadline = True, capture_started + 3.0 + config.OCR_CAPTURE_WAIT_S
                 min_width = int(_SIZE_W[last_size] * 0.9)
                 await ws.send_text(protocol.capture(last_size))
 

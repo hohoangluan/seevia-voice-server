@@ -36,6 +36,7 @@ from collections.abc import Awaitable, Callable
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
 import config
+from lanes import phone
 from live import call_bridge, messages, protocol
 from live.call_bridge import calls
 from live.observers import ANY_DEVICE, observers
@@ -232,7 +233,6 @@ class DeviceSession:
 
     async def _send_trace(self, turn: _Turn, result) -> None:
         """Khung `trace` của lượt, gửi TRƯỚC `reply`."""
-        from lanes import phone
 
         try:
             reply = result.reply
@@ -382,17 +382,17 @@ class DeviceSession:
         end = "replaced" if self._replaced else self._usage_end
         usage_sessions.close_session(self._usage_conn, end)
         usage_sessions.connection_ended(self.device, end)
+        observers.text(self.device, self._glasses_frame(False))
+        for task in [*self._debug_tasks, *self._status_tasks, self._debug_pump, self._unread_task]:
+            if task is not None:
+                task.cancel()
         call = calls.by_device(self.device)
+        await self._cancel_work(reason)
         if call is not None and call.session is self:  # kính rớt/bị thay giữa cuộc gọi
             if call.emergency and call.state == call_bridge.RINGING_OUT:
                 call.detach_glasses()  # chuỗi khẩn cấp còn chuông: KHÔNG dừng (Ruling C4); phiên mới gắn lại ở `run`
             else:  # cúp, báo AB, đóng đầu app
                 await call.hangup("glasses_disconnect", by="glasses")
-        observers.text(self.device, self._glasses_frame(False))
-        for task in [*self._debug_tasks, *self._status_tasks, self._debug_pump, self._unread_task]:
-            if task is not None:
-                task.cancel()
-        await self._cancel_work(reason)
 
     # ---------- báo đổi chế độ ----------
     def _announce(self, text: str) -> None:
@@ -423,13 +423,17 @@ class DeviceSession:
             usage_turn.interrupted(waiting.attempt_id)
         self._usage_playing.clear()
 
-    async def _cancel_work(self, reason: str, keep_nav: bool = False, keep_results: bool = False) -> None:
-        """Huỷ lượt + live đang chạy, rồi tăng thế hệ & huỷ lệnh chờ làn D.
+    async def _cancel_work(self, reason: str, keep_nav: bool = False, keep_results: bool = False,
+                           keep_questions: bool = False) -> None:
+        """Huỷ lệnh chờ làn D, lượt và live đang chạy.
 
         `keep_nav`: lượt mới/`cancel` của nút bấm KHÔNG được tắt cảnh báo vật cản — người
         khiếm thị hỏi gì đó giữa lúc dẫn đường vẫn phải được cảnh báo. Nav chỉ dừng khi
         nav_stop, đóng socket hoặc phiên bị thay. OCR live thì vẫn bị lượt mới huỷ.
         """
+        pending_action.begin_turn(self.device, reason)  # huỷ đồng hồ trước khi chờ task dừng
+        if not keep_questions:
+            phone.clear_pending(self.device)
         tasks = []
         if not keep_results:
             self._results.clear()  # bấm nút/huỷ/ngắt: người dùng đã chuyển sang việc khác, bỏ câu kết quả chưa đọc
@@ -445,7 +449,6 @@ class DeviceSession:
             tasks.extend(self._stop_live())
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
-        pending_action.begin_turn(self.device, reason)  # lý do -> thống kê phân biệt người dùng huỷ / bị ngắt
         logger.info("v2 session %s: huỷ (%s)", self.session_id, reason)
 
     def _stop_live(self) -> list[asyncio.Task]:
@@ -616,7 +619,7 @@ class DeviceSession:
             return  # đang gọi: nút = cúp (`call_hangup`), không mở lượt lệnh (spec §6)
         self._turn_idle.clear()  # TRƯỚC khi huỷ: việc dựng lại cảnh báo do huỷ OCR sinh ra sẽ chờ lượt này
         self._usage_cut_playing()  # bấm nút giữa lúc kính còn đọc lời đáp trước
-        await self._cancel_work("lượt mới", keep_nav=True)
+        await self._cancel_work("lượt mới", keep_nav=True, keep_questions=True)
         if self._shut:
             self._turn_idle.set()
             return

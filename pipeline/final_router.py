@@ -124,6 +124,10 @@ _BARE_FEATURE = {
     "music_play": ("music_playing", "music_stop", re.compile(r"(?:nhạc|bài hát)")),
 }
 _BARE_NOISE = re.compile(r"[^\w\s]|\b(?:xin|làm ơn|hãy|đi|nhé|nha|ạ|giúp tôi|cho tôi|giùm tôi)\b")
+_CHAT_REQUEST = re.compile(
+    r"^\s*(?:(?:hãy|xin|làm ơn)\s+)?(?:kể (?:cho (?:tôi|mình) |giúp (?:tôi|mình) )?"
+    r"(?:một (?:câu )?)?(?:chuyện|câu chuyện)|giải thích|so sánh|trò chuyện)\b", re.IGNORECASE,
+)
 
 
 def _dropped_stop(ctx: TurnContext, d: Decision, text: str) -> str | None:
@@ -561,13 +565,19 @@ async def route(ctx: TurnContext, d: Decision, text: str) -> Reply:
     if not d.intent:
         return Reply(cues=["system_busy"])
 
+    # Làn A gồm cả lời đáp tự do lẫn yêu cầu mới rõ nghĩa. Đừng biến lời yêu cầu thành lời nhắn/điểm đến.
+    slot_reply = False
+    if d.lane == "A" and not d.needs_web and phone.has_pending(ctx.device):
+        rule = intent_early.keyword_rule(text)
+        slot_reply = not _CHAT_REQUEST.match(text) and (rule is None or Decision(*rule).lane == "A")
+
     # Lượt trước hỏi "Bạn muốn nhắn gì cho mẹ?": câu này (không phải lệnh khác) là lời nhắn; vẫn đọc lại + cửa sổ huỷ.
     body_for = phone.take_pending_body(ctx.device)
     if body_for is not None:
         if phone.is_no(text):
             ctx.cancel_speculation()
             return Reply(speech=["Đã huỷ."], intent="message_send", lane="D", outcome="cancelled")
-        if d.lane == "A":
+        if slot_reply:
             ctx.cancel_speculation()
             # Người dùng trả lời đúng câu vừa hỏi và sẽ nghe đọc lại -> tin cậy (không hỏi "phải không?" thêm lần nữa).
             d = Decision("message_send", source="confirmed", backend="gemma", confidence=1.0)
@@ -578,7 +588,7 @@ async def route(ctx: TurnContext, d: Decision, text: str) -> Reply:
     if pending is not None and phone.is_no(text):
         ctx.cancel_speculation()
         return Reply(speech=[CANCELLED_MESSAGE], intent=pending[0], lane="D", outcome="cancelled")
-    if pending is not None and (d.intent == pending[0] or d.lane == "A"):
+    if pending is not None and (d.intent == pending[0] or slot_reply):
         intent, slot = pending
         params = await _params(ctx, intent, text) if d.intent == intent else {}
         params.setdefault(slot, phone._clean(text))

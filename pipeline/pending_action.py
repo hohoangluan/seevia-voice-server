@@ -37,9 +37,12 @@ def begin_turn(device: str, reason: str = "lượt mới") -> int:
     with _lock:
         _generation[device] = _generation.get(device, 0) + 1
         gen = _generation[device]
-    if cancel(device, reason):
-        with _lock:
+        action = _pending.pop(device, None)
+        if action is not None:
+            _cancel_locked(action, reason)
             _cancelled_by_turn[device] = time.monotonic()
+    if action is not None:
+        usage_turn.action_cancelled(action.usage_attempt, reason)
     return gen
 
 

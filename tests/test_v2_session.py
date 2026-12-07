@@ -159,6 +159,52 @@ def test_new_session_replaces_old(world, cancelled_turns):  # noqa: F811
     assert fired == []
 
 
+@pytest.mark.parametrize("transition", ["cancel", "disconnect", "replace", "new-command"])
+@pytest.mark.parametrize("command, intent", [
+    ("Kể cho tôi một câu chuyện cười ngắn", "chat"),
+    ("Tắt cảnh báo vật cản", "alert_off"),
+])
+def test_message_body_does_not_consume_new_command(world, transition, command, intent):  # noqa: F811
+    from lanes import phone
+
+    rec, labels, calls = world
+    device = f"ws-body-{transition}-{intent}"
+    rec.text = "Nhắn tin cho mẹ"
+    labels[rec.text.lower()] = _gemma("message_send")
+    with client.websocket_connect("/v2/session") as ws:
+        _hello(ws, device)
+        ws.receive_text()
+        _send_turn(ws, "ask-body")
+        _recv_until_end(ws, "ask-body")
+        assert phone.pending_question(device) == "Bạn muốn nhắn gì cho mẹ?"
+        rec.text = command
+        labels[command.lower()] = _gemma(intent)
+        if transition == "cancel":
+            ws.send_text('{"t":"cancel"}')
+            _sync(ws)
+            assert not phone.has_pending(device)
+        if transition in ("cancel", "new-command"):
+            _send_turn(ws, "next")
+            reply, _, _ = _recv_until_end(ws, "next")
+            if intent == "alert_off":
+                assert "nav_alert_off" in reply["cues"]
+            else:
+                assert calls["llm"]
+        if transition == "replace":
+            with client.websocket_connect("/v2/session") as new:
+                _hello(new, device)
+                new.receive_text()
+                assert not phone.has_pending(device)
+    if transition in ("cancel", "disconnect"):
+        with client.websocket_connect("/v2/session") as new:
+            _hello(new, device)
+            new.receive_text()
+            assert not phone.has_pending(device)
+            _send_turn(new, "reconnected")
+            _recv_until_end(new, "reconnected")
+    assert not calls["actions"]
+
+
 def test_nav_live_survives_new_chat_turn(world):  # noqa: F811
     from live.session import sessions
 

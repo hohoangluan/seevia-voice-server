@@ -499,6 +499,13 @@ _BODY: dict[str, tuple[str, float]] = {}  # device -> (người nhận, lúc h�
 _BODY_TTL_S = 60.0
 
 
+def clear_pending(device: str) -> None:
+    """Bỏ mọi câu hỏi chờ của kính khi huỷ hoặc kết thúc phiên."""
+    with _PENDING_LOCK:
+        for questions in (_PENDING, _CONFIRM, _CHOICE, _OFFER, _BODY):
+            questions.pop(device, None)
+
+
 def body_question(name: str) -> str:
     return f"Bạn muốn nhắn gì cho {name}?"
 

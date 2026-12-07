@@ -182,6 +182,35 @@ def test_keyword_rules(text, expected):
     assert keyword_rule(text) == expected
 
 
+@pytest.mark.parametrize("text, wrong, wanted", [
+    ("Tôi quên trả lời tin nhắn của bạn hồi trưa", "message_send", "chat"),
+    ("Sáng nay tôi đã nhắn cho bố rồi", "message_send", "chat"),
+    ("Tôi không muốn gửi tin nhắn", "message_send", "chat"),
+    ("Đừng gọi cho mẹ", "contact_call", "chat"),
+    ("Nhạc jazz khác nhạc blues chỗ nào", "music_play", "chat"),
+    ("Bật cảnh báo vật cản là gì", "alert_on", "chat"),
+    ("Đặt chuyến tới thư viện", "nav_start", "ride_quote"),
+    ("Đặt chuyến tới khoa cấp cứu", "emergency_call", "ride_quote"),
+])
+def test_final_intent_respects_context_and_explicit_ride(text, wrong, wanted, monkeypatch):
+    from models.clef import ClefResult
+    from pipeline import final_router
+
+    async def classify(*args):
+        return ClefResult(wrong, 0.99, source="gemma")
+
+    monkeypatch.setattr(intent_early.classifier, "classify", classify)
+    assert intent_early.keyword_rule(text)[0] == wanted
+    result = asyncio.run(intent_early.EarlyIntent().decide(text))
+    assert result.intent == wanted
+    if wanted == "ride_quote":
+        assert not result.confidence_known
+    else:
+        ctx = final_router.TurnContext("test-context", "t", None, None)
+        reply = asyncio.run(final_router.route(ctx, result, text))
+        assert reply.intent == "chat" and reply.live is None and not reply.cues
+
+
 def _clef_available(monkeypatch, fn):
     monkeypatch.setattr(intent_early.classifier, "available", lambda: True)
     monkeypatch.setattr(intent_early.classifier, "classify", fn)

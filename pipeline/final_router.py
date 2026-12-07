@@ -576,9 +576,10 @@ async def route(ctx: TurnContext, d: Decision, text: str) -> Reply:
             return Reply(speech=["Đã huỷ."], intent=intent, lane="D", outcome="cancelled")
         # Câu khác: bỏ lệnh chờ, xử lý như lượt mới.
 
-    alert = await _route_alert(ctx, d, text)
-    if alert is not None:
-        return alert
+    if d.source != "keyword-chat":
+        alert = await _route_alert(ctx, d, text)
+        if alert is not None:
+            return alert
 
     # Lượt trước hỏi "Bạn muốn gọi ai: A hay B?": câu này chọn một người (khớp không rõ thì xử lý như lượt mới).
     choice = phone.take_pending_choice_full(ctx.device)
@@ -651,7 +652,7 @@ async def route(ctx: TurnContext, d: Decision, text: str) -> Reply:
         phone.set_pending_confirm(ctx.device, stop, {})
         logger.info("'%s' không có động từ mà việc đó đang chạy: hỏi lại %s", text, stop)
         return Reply(speech=[phone.ask_confirm(stop, {})], intent=stop, lane=Decision(stop).lane, reprompt=["confirm"])
-    if d.intent == "chat" and not d.needs_web:
+    if d.intent == "chat" and not d.needs_web and d.source != "keyword-chat":
         fixed = await _hearfix(ctx, text)
         if fixed is not None:
             return fixed

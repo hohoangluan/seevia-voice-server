@@ -30,10 +30,26 @@ LANE = {
     "ride_confirm": "D", "music_play": "D", "music_stop": "D", "music_volume": "D",
 }
 
+# Chỉ bắt lời kể/phủ định khi dấu hiệu ngữ cảnh đứng trước hành động, không bắt trong nội dung lời nhắn.
+_NON_COMMAND = (
+    r"^(?:(?:hôm qua|hồi bé|sáng nay|chiều nay|tối qua) )?(?:tôi |mình |em |con )?"
+    r"(?:đã |vừa |từng |quên |chưa |không |chẳng |đừng )"
+    r"(?:(?:muốn|định|thể|biết|cần) )?"
+    r"(?:trả lời (?:tin nhắn|lời nhắn)|nhắn (?:tin|cho)|gửi (?:tin|lời nhắn)|gọi (?:điện|cho)|"
+    r"đặt (?:xe|chuyến)|(?:bật|tắt|phát|mở|nghe) (?:nhạc|cảnh báo)|(?:dẫn|chỉ) đường)"
+    r"|^nhạc [\w ]{1,60} (?:khác|so với)|^so sánh (?:nhạc|bài hát)"
+    r"|^(?:bật|tắt|mở) (?:chức năng |chế độ )?cảnh báo(?: vật cản)? "
+    r"(?:là gì|nghĩa là gì|để làm gì|hoạt động (?:ra sao|thế nào))"
+)
+_RIDE_TRIP = r"^(?:hãy |xin |làm ơn )?đặt chuyến (?:đi|tới|đến|xe)"
+_EXPLICIT_RIDE_TRIP = re.compile(_RIDE_TRIP + r"\b")
+
 # Luật từ khoá, cụ thể đứng trước chung. (regex, intent, ocr_mode)
 _RULES: tuple[tuple[re.Pattern, str, str], ...] = tuple(
     (re.compile(rf"(?<!\w)(?:{pattern})(?!\w)"), intent, mode)
     for pattern, intent, mode in (
+        (_NON_COMMAND, "chat", ""),
+        (_RIDE_TRIP, "ride_quote", ""),
         (r"cấp cứu|khẩn cấp|cứu tôi|cứu với|sos", "emergency_call", ""),
         # STT hay nghe "tắt" thành "tắc/tất/tát" (cùng âm không dấu thanh): vẫn là tắt, không phải bật.
         (r"(?:tắt|tắc|tất|tát|ngắt|huỷ|hủy|dừng|ngừng|thôi)(?: chức năng)? cảnh báo|ngừng nhắc vật cản|"
@@ -41,13 +57,13 @@ _RULES: tuple[tuple[re.Pattern, str, str], ...] = tuple(
         # STT hay nghe "vật cản" thành "bất cản/vất cản/bậc cản" và làm rơi chữ "bật": vẫn là bật chế độ, không phải
         # hỏi hazard (luật `vật cản` ở dưới dẫn sang hazard). Đứng sau alert_off nên "tắt cảnh báo bất cản" vẫn là tắt.
         (r"bật cảnh báo|mở cảnh báo|(?:bật |mở )?cảnh báo (?:vật|bất|vất|bậc) cản", "alert_on", ""),
+        (r"xác nhận đặt|huỷ chuyến|hủy chuyến|đồng ý chuyến", "ride_confirm", ""),
         (r"dừng chỉ đường|tắt chỉ đường|dừng dẫn đường|tắt dẫn đường", "nav_stop", ""),
         (r"dẫn đường|chỉ đường|dẫn tôi|đưa tôi tới|đưa tôi đến|tìm đường|^(?:hãy )?đi (?:tới|đến)", "nav_start", ""),
         (r"tắt nhạc|dừng nhạc|ngừng nhạc|dừng nghe nhạc|ngừng nghe nhạc", "music_stop", ""),
         (r"âm lượng|to lên|nhỏ lại|vặn to|vặn nhỏ", "music_volume", ""),
         (r"nghe nhạc|phát nhạc|mở nhạc|bài hát|mở bài", "music_play", ""),
         (r"đặt xe|gọi xe|grab|taxi", "ride_quote", ""),
-        (r"xác nhận đặt|huỷ chuyến|hủy chuyến|đồng ý chuyến", "ride_confirm", ""),
         # Tin nhắn đứng TRƯỚC "gọi cho" và "đọc" (ocr): "đọc tin nhắn" không được thành ocr, "gửi tin nhắn cho mẹ"
         # chứa "nhắn cho". `message_read` đứng trước `message_send` vì "đọc tin nhắn cho tôi" cũng chứa "nhắn cho".
         (r"đọc (?:tin nhắn|lời nhắn)|(?:có|xem|nghe|kiểm tra) (?:tin nhắn|lời nhắn)|"
@@ -139,7 +155,7 @@ class Decision:
 
 
 def keyword_rule(text: str) -> tuple[str, str] | None:
-    lowered = (text or "").lower()
+    lowered = (text or "").strip().lower()
     for pattern, intent, mode in _RULES:
         if pattern.search(lowered):
             return intent, mode or "read"
@@ -204,6 +220,10 @@ class EarlyIntent:
         if not text.strip():
             return Decision("", source="no_speech")
 
+        rule = keyword_rule(text)
+        if rule is not None and rule[0] == "chat":
+            return Decision("chat", needs_web=needs_web_rule(text), source="keyword-chat")
+
         task = self._classified.get(text)
         source = "model-cache" if task is not None else "model"
         if task is not None and task.done() and not task.cancelled() and task.exception() is None \
@@ -212,9 +232,12 @@ class EarlyIntent:
         else:
             result, source = await self._hedged(text, task)
 
-        rule = keyword_rule(text)
         if result is not None and result.confidence >= config.CLEF_MIN_CONFIDENCE:
             intent, mode = result.intent, result.ocr_mode
+            if intent != "ride_quote" and _EXPLICIT_RIDE_TRIP.search(text.strip().lower()):
+                # Model chấm nhãn khác: đưa vào đúng câu hỏi đặt xe, không mượn điểm nhãn cũ để chạy lệnh.
+                return Decision("ride_quote", source="keyword-corrected", confidence_known=False,
+                                seconds=time.monotonic() - started)
             # Luật từ khoá chắc hơn model ở chế độ OCR ("tóm tắt", "đọc lại" nói thẳng ra).
             if result.intent == "ocr" and rule is not None and rule[0] == "ocr":
                 mode = rule[1]

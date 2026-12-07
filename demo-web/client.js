@@ -9,7 +9,8 @@
 // `cam`/`capture`. Mọi chữ hiển thị đi qua textContent, không innerHTML.
 
 import { TARGET_RATE, StreamDownsampler, streamingWavHeader, rms } from "./wav.js";
-import { decodeBlocks, BLOCK_ALIGN, SAMPLE_RATE } from "./adpcm.js";
+import { updateCall, callText } from "./call-ui.js";
+import { AdpcmEncoder, decodeBlocks, BLOCK_ALIGN, SAMPLE_RATE } from "./adpcm.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -134,6 +135,7 @@ async function enableMic() {
 
 function disableMic() {
   rec.abort();
+  callMic = null;
   media.src?.disconnect();
   media.src = null;
   media.mic?.getTracks().forEach((t) => t.stop());
@@ -150,7 +152,7 @@ async function buildAudioGraph() {
     await ctx.audioWorklet.addModule(url);
     URL.revokeObjectURL(url);
     media.node = new AudioWorkletNode(ctx, "capture");
-    media.node.port.onmessage = (e) => rec.active && rec.onSamples(e.data);
+    media.node.port.onmessage = (e) => routeMic(e.data);
     const mute = ctx.createGain();
     mute.gain.value = 0; // worklet chỉ chạy khi nối vào đồ thị; gain 0 để khỏi nghe lại tiếng mình
     media.node.connect(mute).connect(ctx.destination);
@@ -197,7 +199,7 @@ const speaker = (() => {
   const live = new Set();
   const PREROLL = 0.2; // như firmware: dựng đệm 0,2 s trước khi phát khối đầu
   return {
-    push(bytes) {
+    push(bytes, inCall = false) {
       const ctx = audioCtx();
       if (ctx.state === "suspended") ctx.resume().catch(() => {});
       let data = bytes;
@@ -212,7 +214,7 @@ const speaker = (() => {
       src.buffer = buf;
       src.connect(ctx.destination);
       const now = ctx.currentTime;
-      if (next < now + 0.02) next = now + PREROLL; // hết hàng đợi: câu mới, dựng lại đệm
+      if (next < now) next = now + (inCall ? 0.02 : PREROLL); // hết hàng đợi: câu mới, dựng lại đệm
       src.start(next);
       next += buf.duration;
       live.add(src);
@@ -283,11 +285,11 @@ const liveTx = {
     el.textContent = media.cam ? `đang gửi live ${this.label} · ${fmtNum(fps)} fps` : "server cần hình live nhưng camera đang tắt";
   },
   async tick() {
-    if (this.busy || !session.open || session.ws.bufferedAmount > 256 * 1024) return;
+    if (inCall() || this.busy || !session.open || session.ws.bufferedAmount > 256 * 1024) return;
     this.busy = true;
     try {
       const img = await grabJpeg(this.w, this.q, FRAME_MAX_BYTES);
-      if (img && this.timer && session.open) {
+      if (img && this.timer && session.open && !inCall()) {
         session.sendFrame(0x04, await img.blob.arrayBuffer());
         this.sent.push(performance.now());
       }
@@ -322,6 +324,50 @@ function setConn(state, text) {
   $("banner").hidden = state !== "down";
   $("banner-text").textContent = state === "down" ? text : "";
   if (state !== "ok") setStatus(text);
+}
+
+let currentCall = null;
+let callMic = null;
+const inCall = () => currentCall?.state === "active";
+
+function routeMic(samples) {
+  if (inCall() && session.ready && media.mic && media.graphReady) {
+    callMic ??= { ds: new StreamDownsampler(media.rate), encoder: new AdpcmEncoder() };
+    const blocks = callMic.encoder.push(callMic.ds.push(samples));
+    if (blocks.length) session.sendFrame(0x05, blocks);
+  } else if (rec.active) {
+    rec.onSamples(samples);
+  }
+}
+
+function renderCall() {
+  const label = currentCall && callText(currentCall);
+  const detail = label && inCall() && (!media.mic || !media.graphReady) ? `${label} · Micro đang tắt` : label;
+  if ($("call-status").textContent !== (detail || "")) $("call-status").textContent = detail || "";
+  $("call-status").hidden = !label;
+}
+
+function showCall(frame) {
+  const next = updateCall(currentCall, frame);
+  if (next === currentCall) return;
+  if (next.state !== currentCall?.state) {
+    speaker.stop();
+    callMic = null;
+    rec.abort();
+    held = false;
+    cur.id = null;
+    cur.releaseAt = 0;
+  }
+  currentCall = next;
+  uiRecording(false);
+  if (next.state === "ended") setStatus("Sẵn sàng.");
+  else setStatus(inCall() ? "Âm thanh đang ở kênh cuộc gọi." : "Đang chờ kết nối cuộc gọi.");
+}
+
+function resetCall() {
+  currentCall = null;
+  callMic = null;
+  uiRecording(false);
 }
 
 const cur = { id: null, releaseAt: 0 };
@@ -365,6 +411,7 @@ const session = {
     const ws = this.ws;
     this.ws = null;
     this.ready = false;
+    resetCall();
     try { ws?.close(1000); } catch { /* đã đóng */ }
   },
 
@@ -374,6 +421,7 @@ const session = {
     this.ws = null;
     liveTx.stop();
     rec.abort();
+    resetCall();
     if (this.stopped) return;
     if (code === 4401) return setConn("down", "Token sai hoặc thiếu. Mở Cài đặt để nhập token");
     if (code === 4400) return setConn("down", "Server từ chối khung hello (lỗi giao thức)");
@@ -403,7 +451,7 @@ const session = {
       cur.releaseAt = 0;
       setStatus("Kính đang trả lời, bạn nghe được qua loa của thiết bị này…");
     }
-    speaker.push(buf.subarray(1));
+    speaker.push(buf.subarray(1), inCall());
     if (media.ctx?.state === "suspended") setNote("Chạm vào trang một lần để bật âm thanh.");
   },
 
@@ -426,6 +474,7 @@ const session = {
       case "reply_end":
         if (f.turn === cur.id) setStatus("Sẵn sàng.");
         break;
+      case "call_state": showCall(f); break;
       case "hazard": speaker.beep(f.level, f.dir); break; // kính thật phát clip cục bộ; trang tự bíp
       case "cam": liveTx.start(f); break;
       case "capture": liveTx.capture(f.size); break;
@@ -479,7 +528,13 @@ const rec = {
 function uiRecording(on) {
   const b = $("ptt");
   b.setAttribute("aria-pressed", String(on));
-  $("ptt-text").textContent = on ? "Đang nghe, thả để gửi" : "Giữ để nói";
+  const phase = currentCall?.state;
+  const answer = phase === "ringing_in";
+  const hangup = phase === "ringing_out" || phase === "active";
+  $("ptt-text").textContent = answer ? "Nghe máy" : hangup ? "Cúp máy" : on ? "Đang nghe, thả để gửi" : "Giữ để nói";
+  $("ptt-icon").setAttribute("href", answer || hangup ? "#i-phone" : "#i-mic");
+  $("ptt-hint").hidden = answer || hangup;
+  renderCall();
   $("stage").dataset.rec = on ? "1" : "0";
   $("rec-badge").hidden = !on;
   $("meter-box").dataset.active = on ? "1" : "0";
@@ -518,9 +573,14 @@ async function pressStart() {
   setNote("");
   audioCtx().resume().catch(() => {});
   if (!session.ready) return setNote("Chưa kết nối server. Kiểm tra Cài đặt."), (held = false);
+  const phase = currentCall?.state;
+  if (phase === "ringing_in" || phase === "ringing_out" || phase === "active") {
+    session.sendJson({ t: phase === "ringing_in" ? "call_answer" : "call_hangup", call: currentCall.call });
+    return;
+  }
   if (!media.mic || !media.graphReady) return setNote("Bật micro trước khi nói."), (held = false);
   await audioCtx().resume().catch(() => {});
-  if (!held) return; // đã nhả nút trong lúc chờ
+  if (!held || !session.ready || !media.mic) return; // đã nhả nút hoặc đổi phiên trong lúc chờ
 
   speaker.stop(); // bấm = dừng mọi thứ đang phát
   const id = `w${Date.now().toString(36)}${(turnSeq++).toString(36)}`;
@@ -576,6 +636,13 @@ ptt.addEventListener("pointerdown", (e) => {
   pressStart();
 });
 for (const ev of ["pointerup", "pointercancel", "lostpointercapture"]) ptt.addEventListener(ev, pressEnd);
+ptt.addEventListener("click", (e) => {
+  // Click tổng hợp của trình đọc màn hình có thể không có pointerdown/keydown.
+  if (e.detail === 0 && currentCall && currentCall.state !== "ended") {
+    pressStart();
+    pressEnd();
+  }
+});
 ptt.addEventListener("contextmenu", (e) => e.preventDefault());
 window.addEventListener("blur", pressEnd);
 

@@ -193,7 +193,7 @@ function boot(kind) {
     },
   });
   const run = (js) => vm.runInContext(js, ctx);
-  for (const f of ["adpcm", ...(kind === "client" ? ["wav"] : []), kind]) {
+  for (const f of ["adpcm", "call-ui", ...(kind === "client" ? ["wav"] : []), kind]) {
     const js = fs.readFileSync(path.join(dir, f + ".js"), "utf8");
     vm.runInContext(js.replace(/^import .*;\r?\n/gm, "").replace(/^export /gm, ""), ctx, { filename: f + ".js" });
   }

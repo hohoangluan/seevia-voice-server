@@ -10,6 +10,7 @@
 // Hợp đồng ở docs/FIRMWARE_ENDPOINTS.md (mục "Xem"). Khung `det`/`ocr` luôn đi ngay sau JPEG nó được tính trên,
 // nên box vẽ đúng lên đúng khung dù server xử lý chậm hơn kính gửi.
 
+import { CALL_PHASE, updateCall, callText } from "./call-ui.js";
 import { decodeBlocks, BLOCK_ALIGN, SAMPLE_RATE } from "./adpcm.js";
 
 const $ = (id) => document.getElementById(id);
@@ -342,23 +343,7 @@ const tasks = (() => {
         if (open(t) || t.state === "wait") setState(t, "late");
       }
     },
-    callState(f) {
-      const t = [...list].reverse().find((x) => x.intent === "contact_call" || x.intent === "call" || x.intent === "emergency_call");
-      if (!t) return;
-      const peer = f.peer ? ` · ${f.peer}` : "";
-      if (f.state === "ended") {
-        clearTimeout(t.timer);
-        const failed = f.reason && /fail|reject|busy|timeout|error|declin/i.test(f.reason);
-        t.state = failed ? "error" : "done";
-        t.result = failed ? `Cuộc gọi không thành (${f.reason})` : t.result || "Cuộc gọi đã kết thúc";
-        t.live = failed ? "" : "Cuộc gọi đã kết thúc";
-      } else if (f.state) {
-        clearTimeout(t.timer);
-        t.state = f.state === "active" ? "done" : "doing";
-        t.live = f.state === "active" ? `Đang trong cuộc gọi${peer}` : `Đang đổ chuông${peer}`;
-      }
-      emit(t);
-    },
+
   };
 })();
 
@@ -678,13 +663,26 @@ renderPhone();
 // ---------------------------------------------------------------------------
 
 let lastModes = null;
+let modeFrame = {};
+let currentCall = null;
+
+function showCall(f) {
+  const next = updateCall(currentCall, f);
+  if (next === currentCall) return;
+  currentCall = next;
+  $("ph-call").hidden = false;
+  $("ph-call-text").textContent = callText(next);
+  showMode({ ...modeFrame, call: next.state });
+}
+
 function showMode(f) {
-  const on = { obstacle: !!f.obstacle, ocr: !!f.ocr, nav: !!f.navigating, music: !!f.music, call: !!f.call };
+  modeFrame = f;
+  const on = { obstacle: !!f.obstacle, ocr: !!f.ocr, nav: !!f.navigating, music: !!f.music, call: Object.hasOwn(CALL_PHASE, f.call) };
   for (const li of document.querySelectorAll("#modes .mode")) {
     const k = li.dataset.mode;
     li.dataset.on = on[k] ? "1" : "0";
     li.querySelector(".sr").textContent = on[k] ? "đang bật" : "đang tắt";
-    if (k === "call") $("call-who").textContent = typeof f.call === "string" && f.call ? ` · ${f.call}` : "";
+    if (k === "call") $("call-who").textContent = on.call ? ` · ${CALL_PHASE[f.call]}` : "";
   }
   const names = [...document.querySelectorAll('#modes .mode[data-on="1"] .mode-name')].map((e) => e.textContent.trim());
   const sig = names.join("|");
@@ -694,6 +692,9 @@ function showMode(f) {
   }
 }
 function resetMode() {
+  currentCall = null;
+  $("ph-call").hidden = true;
+  $("ph-call-text").textContent = "";
   showMode({});
 }
 
@@ -1211,7 +1212,7 @@ const session = {
       case "mode": showMode(f); break;
       case "cam": stats.cmd = `${f.size || "?"} · ${f.fps || "?"} fps`; stats.render(); break;
       case "end": capture.end(); stats.cmd = ""; stats.render(); break;
-      case "call_state": tasks.callState(f); break;
+      case "call_state": showCall(f); break;
       case "capture": capture.start(typeof f.size === "string" ? f.size : ""); break;
       case "cue": if (f.id) ocrChip(f.id); break;
       case "reply": tasks.link(f); break;

@@ -75,3 +75,54 @@ test("U4/L7: ghép kết quả theo mã yêu cầu và giữ nguyên các câu c
   end("cancel");
   assert.match(task("Gọi điện").textContent, /Đã huỷ/);
 });
+
+test("U3/L8: nghe, cúp và gửi mic cuộc gọi theo id mới nhất", async () => {
+  const b = boot("client");
+  b.json({ t: "hello_ok", session: "s" });
+  b.json({ t: "call_state", call: "in", peer: "Mẹ", state: "ringing_in" });
+  assert.equal(text(b, "ptt-text"), "Nghe máy");
+  await b.run("pressStart(); pressEnd()");
+  assert.deepEqual(b.sent.at(-1), { t: "call_answer", call: "in" });
+  b.json({ t: "call_state", call: "in", state: "ended", reason: "missed" });
+  assert.match(text(b, "call-status"), /Mẹ.*Cuộc gọi nhỡ/);
+
+  b.json({ t: "call_state", call: "local-1", peer: "Bố", state: "ringing_out" });
+  await b.run("pressStart(); pressEnd()");
+  assert.deepEqual(b.sent.at(-1), { t: "call_hangup", call: "local-1" });
+  b.bin({ binary: 2, bytes: 256 });
+  b.json({ t: "call_state", call: "ab-2", peer: "Bố", state: "active" });
+  assert.equal(b.sounds.stops, 1);
+  b.json({ t: "call_state", call: "local-1", state: "ended", reason: "app_hangup" });
+  assert.equal(text(b, "ptt-text"), "Cúp máy");
+  b.run("media.mic = {}; media.graphReady = true; routeMic(new Float32Array(1515).fill(0.25))");
+  assert.equal(b.sent.at(-1).type, 5);
+  assert.equal(b.sent.at(-1).bytes, 256);
+  b.bin({ binary: 2, bytes: 256 });
+  assert.ok(b.sounds.starts.at(-1) - b.now.ms / 1000 <= 0.025);
+  await b.run("pressStart(); pressEnd()");
+  assert.deepEqual(b.sent.at(-1), { t: "call_hangup", call: "ab-2" });
+  b.json({ t: "call_state", call: "ab-2", state: "ended", reason: "glasses_hangup" });
+  assert.equal(text(b, "ptt-text"), "Giữ để nói");
+  const n = b.sent.length;
+  b.run("routeMic(new Float32Array(1515))");
+  assert.equal(b.sent.length, n);
+  assert.equal(b.sent.some((f) => f.t === "turn_start" || f.type === 3), false);
+});
+
+test("U3: cuộc gọi đứng riêng và cuộc gọi nhỡ không biến thành Xong", () => {
+  const b = boot("app");
+  b.json({ t: "turn_start", turn: "other" });
+  b.json({ t: "trace", turn: "other", lane: "D", intent: "contact_call" });
+  const task = b.$("ph-tasks").firstElementChild;
+  b.json({ t: "call_state", call: "local-xyz", peer: "Mẹ", state: "ringing_in" });
+  assert.match(text(b, "ph-call"), /Mẹ.*Cuộc gọi đến/);
+  assert.match(text(b, "call-who"), /Cuộc gọi đến/);
+  b.json({ t: "call_state", call: "local-xyz", state: "ended", reason: "missed" });
+  assert.match(text(b, "ph-call"), /Mẹ.*Cuộc gọi nhỡ/);
+  b.json({ t: "call_state", call: "local-2", peer: "Bố", state: "ringing_out" });
+  b.json({ t: "call_state", call: "real", state: "active" });
+  b.json({ t: "call_state", call: "local-xyz", state: "ended", reason: "missed" });
+  assert.match(text(b, "ph-call"), /Bố.*Đang gọi/);
+  assert.equal(b.$("ph-tasks").firstElementChild, task);
+  assert.doesNotMatch(text(b, "ph-call"), /Xong/);
+});

@@ -54,3 +54,54 @@ export function decodeBlocks(bytes, blockAlign = BLOCK_ALIGN) {
   }
   return out;
 }
+
+// Mỗi khối tự giải mã được. Giữ chỉ số bước giữa các khối như encoder của kính.
+export class AdpcmEncoder {
+  constructor() {
+    this.samples = new Int16Array(SAMPLES_PER_BLOCK);
+    this.count = 0;
+    this.index = 0;
+  }
+
+  push(pcm, final = false) {
+    const total = this.count + pcm.length;
+    const blocks = final ? Math.ceil(total / SAMPLES_PER_BLOCK) : Math.floor(total / SAMPLES_PER_BLOCK);
+    const bytes = new Uint8Array(blocks * BLOCK_ALIGN);
+    let block = 0;
+    for (let start = 0; start < pcm.length;) {
+      const take = Math.min(pcm.length - start, SAMPLES_PER_BLOCK - this.count);
+      this.samples.set(pcm.subarray(start, start + take), this.count);
+      this.count += take;
+      start += take;
+      if (this.count === SAMPLES_PER_BLOCK) this.write(bytes, block++ * BLOCK_ALIGN);
+    }
+    if (final && this.count) {
+      this.samples.fill(0, this.count);
+      this.write(bytes, block * BLOCK_ALIGN);
+    }
+    return bytes;
+  }
+
+  write(bytes, offset) {
+    let pred = this.samples[0], idx = this.index;
+    bytes[offset] = pred & 255;
+    bytes[offset + 1] = (pred >> 8) & 255;
+    bytes[offset + 2] = idx;
+    for (let i = 1; i < SAMPLES_PER_BLOCK; i++) {
+      const step = STEP[idx];
+      let delta = this.samples[i] - pred;
+      let code = delta < 0 ? 8 : 0;
+      delta = Math.abs(delta);
+      let diff = step >> 3;
+      if (delta >= step) { code |= 4; delta -= step; diff += step; }
+      if (delta >= step >> 1) { code |= 2; delta -= step >> 1; diff += step >> 1; }
+      if (delta >= step >> 2) { code |= 1; diff += step >> 2; }
+      pred += code & 8 ? -diff : diff;
+      pred = Math.min(32767, Math.max(-32768, pred));
+      idx = Math.min(88, Math.max(0, idx + INDEX[code]));
+      bytes[offset + 4 + ((i - 1) >> 1)] |= code << (((i - 1) & 1) * 4);
+    }
+    this.index = idx;
+    this.count = 0;
+  }
+}

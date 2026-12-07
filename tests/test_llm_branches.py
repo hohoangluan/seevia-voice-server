@@ -90,6 +90,17 @@ def test_alt_body_drops_vllm_keys(monkeypatch, alt):
     assert body["stream_options"] == {"include_usage": True}
 
 
+def test_alt_body_service_tier(monkeypatch, alt):
+    """`LLM_ALT_SERVICE_TIER` chỉ vào body nhánh phụ (9router cx/ priority: ~1,6 -> ~1,1 s); rỗng = không gửi."""
+    primary, branch = client._branches()
+    msgs = [client.user_message("hi")]
+    monkeypatch.setattr(client.config, "LLM_ALT_SERVICE_TIER", "priority")
+    assert client._body_for(branch, msgs, 10, False)["service_tier"] == "priority"
+    assert "service_tier" not in client._body_for(primary, msgs, 10, False)
+    monkeypatch.setattr(client.config, "LLM_ALT_SERVICE_TIER", "")
+    assert "service_tier" not in client._body_for(branch, msgs, 10, False)
+
+
 def test_primary_body_unchanged(alt):
     primary, _ = client._branches()
     msgs = [client.user_message("hi")]

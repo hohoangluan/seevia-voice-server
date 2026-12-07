@@ -102,6 +102,7 @@ Gemma vẫn là nhánh chính. Nhánh phụ (OpenAI-compatible, `models/llm/clie
 | `LLM_ALT_MODEL` | `ag/gemini-3.5-flash-lite` | Model nhánh phụ |
 | `LLM_ALT_CONNECT_TIMEOUT_S` | `2.0` | Bắt tay TCP |
 | `LLM_ALT_LOGPROBS` / `LLM_ALT_SCHEMA` | `0` / `0` | Đường có trả logprobs / tôn trọng `response_format` json_schema |
+| `LLM_ALT_SERVICE_TIER` | rỗng | Gửi `service_tier` (vd. `priority`) cho nhánh phụ. 9router `cx/gpt-6.1-terra` trích tham số p50 1,48 -> 1,22 s (08/12). Rỗng = không gửi |
 | `LLM_ROUTE` | rỗng | Ép mục đích sang `alt` |
 | `LLM_FALLBACK` / `LLM_FALLBACK_PURPOSES` | `1` / `answer,ocr,extract,other` | Dự phòng |
 

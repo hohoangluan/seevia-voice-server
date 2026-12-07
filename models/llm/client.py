@@ -220,6 +220,8 @@ def _body_for(branch: _Branch, messages: list[dict], max_tokens: int, stream: bo
         body.pop("top_logprobs", None)
     if not config.LLM_ALT_SCHEMA:
         body.pop("response_format", None)
+    if config.LLM_ALT_SERVICE_TIER:
+        body["service_tier"] = config.LLM_ALT_SERVICE_TIER
     return body
 
 

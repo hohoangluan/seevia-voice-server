@@ -1,7 +1,7 @@
 const fs = require("node:fs");
 const vm = require("node:vm");
 const path = require("node:path");
-const dir = path.join(__dirname, "..", "..", "demo-web");
+const dir = process.env.DEMO_WEB_DIR || path.join(__dirname, "..", "..", "demo-web");
 
 class Node {
   constructor(tag = "#text", value = "") {
@@ -140,7 +140,16 @@ function boot(kind) {
   const picks = new Map([...css.matchAll(/(--[\w-]+):\s*([^;]+);/g)].map((m) => [m[1], m[2]]));
   const timers = new Map();
   const sounds = { starts: [], stops: 0, beeps: 0 };
-  const decode = { started: 0, closed: 0, input: { id: "mock", w: 640, h: 480 }, deferred: [] };
+  const decode = { started: 0, closed: 0, deferred: [] };
+  const jpegs = [];
+  class FixtureBlob extends Blob {
+    constructor(parts, options) {
+      super(parts, options);
+      if (options?.type === "image/jpeg" && parts[0].length === 4) {
+        this.jpeg = jpegs[new DataView(parts[0].buffer, parts[0].byteOffset, 4).getUint32(0)];
+      }
+    }
+  }
   const sent = [];
   const now = { ms: 1 };
   let number = 0;
@@ -179,13 +188,13 @@ function boot(kind) {
     document, window: { AudioContext: Audio, addEventListener() {} }, location: { protocol: "http:", host: "example.invalid" },
     getComputedStyle: () => ({ getPropertyValue: (k) => picks.get(k) ?? "" }),
     localStorage: { getItem: () => null, setItem() {} },
-    performance: { now: () => now.ms }, Date: DateStub, WebSocket: WS, Blob, console,
+    performance: { now: () => now.ms }, Date: DateStub, WebSocket: WS, Blob: FixtureBlob, console,
     ResizeObserver: class { observe() {} }, fetch: () => new Promise(() => {}),
     requestAnimationFrame: (fn) => schedule(fn, 16), cancelAnimationFrame: (id) => timers.delete(id),
     setTimeout: schedule, clearTimeout: (id) => timers.delete(id),
     setInterval: (fn, wait) => schedule(fn, wait, true), clearInterval: (id) => timers.delete(id),
-    createImageBitmap() {
-      const meta = decode.input;
+    createImageBitmap(blob) {
+      const meta = blob.jpeg || { id: "mock", w: 640, h: 480 };
       decode.started++;
       const bitmap = { id: meta.id, width: meta.w, height: meta.h, close() { decode.closed++; } };
       if (meta.fail) return Promise.reject(Error("Bad JPEG"));
@@ -202,10 +211,13 @@ function boot(kind) {
   const $ = (id) => document.getElementById(id);
   const json = (f) => run("session.ws").onmessage({ data: JSON.stringify(f) });
   const bin = (f, extra = {}) => {
-    const size = f.binary === 2 ? f.bytes : 1;
+    const size = f.binary === 2 ? f.bytes : 4;
     const type = new Uint8Array(size + 1);
     type[0] = f.binary;
-    decode.input = { id: f.sha || "mock", w: f.size?.[0] || 640, h: f.size?.[1] || 480, ...extra };
+    if (f.binary !== 2) {
+      new DataView(type.buffer).setUint32(1, jpegs.length);
+      jpegs.push({ id: f.sha || "mock", w: f.size?.[0] || 640, h: f.size?.[1] || 480, ...extra });
+    }
     run("session.ws").onmessage({ data: type.buffer });
   };
   const flush = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };

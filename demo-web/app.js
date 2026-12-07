@@ -734,11 +734,14 @@ setInterval(() => stats.render(), 500);
 // ---------------------------------------------------------------------------
 
 // `det`/`ocr` đi cùng khung JPEG nó được tính trên nên box gắn với khung chứ không có hạn dùng riêng.
-const pov = { bmp: null, src: "", at: 0, det: null, ocr: null };
+const pov = { bmp: null, src: "", at: 0, det: null, ocr: null, missing: false };
 const overlay = $("overlay");
 let dpr = 1;
 
-const decodeJpeg = (bytes) => createImageBitmap(new Blob([bytes], { type: "image/jpeg" })).catch(() => null);
+async function decodeJpeg(bytes) {
+  try { return await createImageBitmap(new Blob([bytes], { type: "image/jpeg" })); }
+  catch { return null; }
+}
 
 function sizeOverlay() {
   dpr = window.devicePixelRatio || 1;
@@ -829,6 +832,7 @@ function setPov(bmp, src, extra = {}) {
     pov.src = src;
     pov.at = performance.now();
     pov.det = pov.ocr = null;
+    pov.missing = false;
     $("stage").dataset.frame = "1";
     $("stat-size").textContent = `${bmp.width}×${bmp.height}`;
   }
@@ -838,17 +842,17 @@ function setPov(bmp, src, extra = {}) {
 }
 
 function renderSource() {
-  const stale = !!pov.bmp && pov.src === "live" && performance.now() - pov.at > STALE_MS;
+  const stale = pov.missing || !!pov.bmp && pov.src === "live" && performance.now() - pov.at > STALE_MS;
   $("stage").dataset.stale = stale ? "1" : "0";
   $("stat-size").hidden = !pov.bmp;
   const el = $("stat-src");
-  el.hidden = !pov.bmp;
-  el.textContent = stale ? "Khung cuối, kính đã ngừng gửi" : pov.src === "turn" ? "Ảnh kính gửi lúc bấm nút" : "Khung live server vừa xử lý";
+  el.hidden = !pov.bmp && !pov.missing;
+  el.textContent = stale ? "Chưa có khung live mới từ server" : pov.src === "turn" ? "Ảnh kính gửi lúc bấm nút" : "Khung live server vừa xử lý";
 }
 
 function clearPov() {
   pov.bmp?.close?.();
-  Object.assign(pov, { bmp: null, src: "", at: 0, det: null, ocr: null });
+  Object.assign(pov, { bmp: null, src: "", at: 0, det: null, ocr: null, missing: false });
   $("stage").dataset.frame = "0";
   $("stat-size").textContent = "--";
   drawOverlay();
@@ -922,7 +926,8 @@ function ocrChip(cue) {
 
 function onDet(f, bmp) {
   stats.onResult();
-  setPov(bmp, "live", { det: { boxes: Array.isArray(f.boxes) ? f.boxes : [] } });
+  const det = bmp ? { boxes: Array.isArray(f.boxes) ? f.boxes : [] } : null;
+  paintFrame(bmp, { det });
   if (f.sent && f.hazard) {
     const { level, dir, kind } = f.hazard;
     retrigger($("ring"), `go${Math.min(3, Math.max(1, level))}`, 1500);
@@ -934,7 +939,7 @@ function onDet(f, bmp) {
       $("hz-text").textContent = `Mức ${level} · ${kind} ${DIR_VI[dir] || ""}`.trim();
     });
     speaker.beep(level, dir);
-    const url = makeThumb(pov.bmp, paintDet(pov.det?.boxes || []));
+    const url = makeThumb(bmp, paintDet(det?.boxes || []));
     if (url) evidence.hazard = { url, at: performance.now(), label: `Cảnh báo mức ${level} · ${kind} ${DIR_VI[dir] || ""}`.trim() };
     hazardLog(f.hazard, url);
   }
@@ -957,10 +962,10 @@ function hazardLog({ level, dir, kind }, thumb) {
 
 function onOcr(f, bmp) {
   stats.onResult();
-  setPov(bmp, "live", { ocr: { w: f.w || 1, h: f.h || 1, boxes: Array.isArray(f.boxes) ? f.boxes : [] } });
-  if (f.cue) ocrChip(f.cue);
+  const ocr = bmp ? { w: f.w || 1, h: f.h || 1, boxes: Array.isArray(f.boxes) ? f.boxes : [] } : null;
+  paintFrame(bmp, { ocr });
   if (f.capture) {
-    const url = makeThumb(bmp, bmp && pov.ocr ? paintOcr(pov.ocr) : undefined);
+    const url = makeThumb(bmp, ocr ? paintOcr(ocr) : undefined);
     if (url) evidence.ocr = { url, at: performance.now(), label: "Khung dùng để căn chữ" };
   }
 }
@@ -1026,6 +1031,10 @@ function listening(on) {
 }
 
 function resetGlassesState() {
+  pictureSession++;
+  resetLiveFrames();
+  clearPov();
+  evidence.ocr = evidence.hazard = null;
   listening(false);
   capture.clear();
   tasks.detach();
@@ -1047,8 +1056,53 @@ function wsUrl() {
   return `${scheme}://${location.host}${b.startsWith("/") ? b : `/${b}`}${tail}`;
 }
 
-let pendingFrame = null; // JPEG 0x04 đang giải mã: JSON det/ocr ngay sau nó là của khung này
-let frameChain = Promise.resolve(); // det/ocr xử lý lần lượt theo đúng thứ tự tới
+let pendingFrame = null; // JPEG và det/ocr đi liền nhau trong một gói observer.
+let pictureSeq = 0, pictureSession = 0, newestPov = 0;
+let liveFrames = { busy: false, latest: null, evidence: null };
+
+function resetLiveFrames() {
+  pendingFrame = null;
+  liveFrames = { busy: false, latest: null, evidence: null };
+}
+
+function paintFrame(bmp, overlays) {
+  if (bmp) setPov(bmp, "live", overlays);
+  else setPov(null, "live", { det: null, ocr: null, missing: true });
+}
+
+async function drainFrames(queue) {
+  queue.busy = true;
+  try {
+    while (queue === liveFrames && (queue.latest || queue.evidence)) {
+      const frame = queue.evidence || queue.latest;
+      if (queue.latest === frame) queue.latest = null;
+      if (queue.evidence === frame) queue.evidence = null;
+      const bmp = frame.bytes ? await decodeJpeg(frame.bytes) : null;
+      if (queue !== liveFrames || frame.seq < newestPov) {
+        bmp?.close?.();
+        continue;
+      }
+      newestPov = frame.seq;
+      try {
+        if (frame.f.t === "det") onDet(frame.f, bmp);
+        else onOcr(frame.f, bmp);
+      } catch (err) {
+        if (bmp && pov.bmp !== bmp) bmp.close();
+        console.warn("Không thể vẽ khung live", err);
+      }
+    }
+  } finally {
+    queue.busy = false;
+  }
+}
+
+function enqueueFrame(f, bytes) {
+  const frame = { f, bytes, seq: ++pictureSeq };
+  liveFrames.latest = frame;
+  // Giữ thêm một khung có sự kiện nếu hình thường mới hơn tới lúc decoder bận.
+  if (f.capture || f.sent) liveFrames.evidence = frame;
+  if (!liveFrames.busy) void drainFrames(liveFrames);
+}
 
 const session = {
   ws: null, ready: false, retry: 0, retryTimer: null, pingTimer: null, stopped: false,
@@ -1073,7 +1127,11 @@ const session = {
       if (device) hello.device = device;
       ws.send(JSON.stringify(hello));
     };
-    ws.onmessage = (e) => (typeof e.data === "string" ? this.onText(e.data) : this.onBinary(new Uint8Array(e.data)));
+    ws.onmessage = (e) => {
+      if (this.ws !== ws) return;
+      if (typeof e.data === "string") this.onText(e.data);
+      else this.onBinary(new Uint8Array(e.data));
+    };
     ws.onclose = (e) => {
       if (this.ws !== ws) return;
       this.onClose(e.code);
@@ -1087,6 +1145,8 @@ const session = {
     const ws = this.ws;
     this.ws = null;
     this.ready = false;
+    setGlasses(false);
+    resetGlassesState();
     try { ws?.close(1000); } catch { /* đã đóng */ }
   },
 
@@ -1110,17 +1170,28 @@ const session = {
   },
 
   onBinary(buf) {
+    pendingFrame = null;
     if (buf.length < 2) return;
     switch (buf[0]) {
-      case 0x01: // ảnh kính gửi lúc bấm nút
+      case 0x01: { // Giữ id ngay lúc nhận vì giải mã có thể kéo dài qua lượt sau.
+        const id = cur.id, deviceSession = pictureSession, seq = ++pictureSeq;
         decodeJpeg(buf.subarray(1)).then((bmp) => {
           if (!bmp) return;
-          setPov(bmp, "turn");
-          history.photo(cur.id, makeThumb(bmp));
-        });
+          if (deviceSession !== pictureSession) { bmp.close(); return; }
+          try {
+            history.photo(id, makeThumb(bmp));
+            if (seq >= newestPov && id === cur.id) {
+              newestPov = seq;
+              setPov(bmp, "turn");
+            }
+          } finally {
+            if (pov.bmp !== bmp) bmp.close();
+          }
+        }).catch((err) => console.warn("Không thể vẽ ảnh lượt", err));
         break;
-      case 0x04: // khung live server vừa xử lý; JSON det/ocr của nó đến ngay sau
-        pendingFrame = decodeJpeg(buf.subarray(1));
+      }
+      case 0x04:
+        pendingFrame = buf.subarray(1);
         break;
       case 0x02: // tiếng server trả về kính
         if (!cur.firstAudio && cur.releaseAt) {
@@ -1141,7 +1212,9 @@ const session = {
 
   onText(raw) {
     let f;
-    try { f = JSON.parse(raw); } catch { return; }
+    try { f = JSON.parse(raw); } catch { pendingFrame = null; return; }
+    const frame = pendingFrame;
+    pendingFrame = null;
     switch (f.t) {
       case "hello_ok":
         this.ready = true;
@@ -1200,18 +1273,22 @@ const session = {
         break;
       case "det":
       case "ocr": {
-        if (f.t === "ocr" && f.capture && capture.since === null) capture.start();
-        const frame = pendingFrame;
-        pendingFrame = null;
-        frameChain = frameChain.then(async () => {
-          const bmp = frame ? await frame : null;
-          if (f.t === "det") onDet(f, bmp); else onOcr(f, bmp);
-        });
+        if (f.t === "ocr") {
+          if (f.cue) ocrChip(f.cue);
+          if (f.capture && capture.since === null) capture.start();
+        }
+        enqueueFrame(f, frame);
         break;
       }
       case "mode": showMode(f); break;
       case "cam": stats.cmd = `${f.size || "?"} · ${f.fps || "?"} fps`; stats.render(); break;
-      case "end": capture.end(); stats.cmd = ""; stats.render(); break;
+      case "end":
+        resetLiveFrames();
+        if (pov.src === "live") paintFrame(null, {});
+        capture.end();
+        stats.cmd = "";
+        stats.render();
+        break;
       case "call_state": showCall(f); break;
       case "capture": capture.start(typeof f.size === "string" ? f.size : ""); break;
       case "cue": if (f.id) ocrChip(f.id); break;

@@ -158,3 +158,59 @@ test("U11: 25 giây mic dùng các khối ADPCM trọn vẹn trong ngân sách f
   b.run("pressEnd()");
   assert.deepEqual(b.sent.slice(n).map((f) => f.t), ["turn_start", "turn_end"]);
 });
+
+test("U5: ảnh lượt giải mã ngược thứ tự chỉ về đúng lượt và không kéo lùi POV", async () => {
+  const b = boot("app");
+  for (const [id, defer] of [["a", true], ["b", false]]) {
+    b.json({ t: "turn_start", turn: id });
+    jpeg(b, 1, id, { defer });
+    b.json({ t: "trace", turn: id, transcript: id, intent: "describe", lane: "A" });
+  }
+  await b.flush();
+  b.decode.deferred.shift()();
+  await b.flush();
+  assert.equal(b.$("overlay").ctx.drawn, "b");
+  const thumbs = b.$("history").querySelectorAll(".thumb img");
+  assert.deepEqual(thumbs.map((el) => el.src.split(",").at(-1)), ["a", "b"]);
+  assert.equal(b.decode.closed, 1);
+});
+
+test("U5/V4: backlog live có giới hạn, khung thiếu/hỏng không ghép box và phiên cũ không vẽ", async () => {
+  const b = boot("app");
+  b.json({ t: "hello_ok", glasses: true });
+  const det = { t: "det", w: 640, h: 480, boxes: [{ box: [0.2, 0.3, 0.4, 0.5] }] };
+  jpeg(b, 4, "blocked", { defer: true });
+  b.json(det);
+  for (let i = 0; i < 1000; i++) {
+    jpeg(b, 4, "image-" + i);
+    b.json(det);
+  }
+  await b.flush();
+  assert.equal(b.decode.started, 1);
+  b.decode.deferred.shift()();
+  await b.flush();
+  assert.equal(b.decode.started, 2);
+  assert.equal(b.decode.closed, 1);
+  assert.equal(b.$("overlay").ctx.drawn, "image-999");
+
+  const ocr = { t: "ocr", w: 320, h: 240, boxes: [[2, 4, 10, 12]] };
+  jpeg(b, 4, "broken", { fail: true });
+  b.json(ocr);
+  await b.flush();
+  assert.ok(b.run("!pov.det && !pov.ocr"));
+  assert.match(text(b, "stat-src"), /khung live mới/);
+  jpeg(b, 4, "unpaired");
+  b.json({ t: "pong" });
+  b.json(ocr);
+  await b.flush();
+  assert.ok(b.run("!pov.ocr"));
+  const n = b.decode.closed;
+  jpeg(b, 4, "old-session", { defer: true });
+  b.json(det);
+  b.json({ t: "glasses", online: false, device: "demo", session: "gone" });
+  b.decode.deferred.shift()();
+  await b.flush();
+  assert.ok(b.decode.closed > n);
+  assert.notEqual(b.$("overlay").ctx.drawn, "old-session");
+  assert.ok(b.run("!pov.det && !pov.ocr"));
+});

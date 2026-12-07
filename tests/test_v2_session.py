@@ -205,6 +205,36 @@ def test_message_body_does_not_consume_new_command(world, transition, command, i
     assert not calls["actions"]
 
 
+def test_alert_cues_follow_final_transcript_despite_early_guess(world, monkeypatch):  # noqa: F811
+    from pipeline import turn as turn_v2
+
+    async def opposite_partial(transcriber, early, stop, *args):
+        early.on_partial("Tắt cảnh báo" if not early.device_state.get("alerting") else "Bật cảnh báo")
+        await stop.wait()
+
+    monkeypatch.setattr(turn_v2, "_partial_loop", opposite_partial)
+    rec, labels, _ = world
+    rec.text = "Bật cảnh báo vật cản"
+    labels[rec.text.lower()] = _gemma("alert_off")
+    with client.websocket_connect("/v2/session") as ws:
+        _hello(ws, "ws-alert-final")
+        ws.receive_text()
+        _send_turn(ws, "on")
+        reply, _, _ = _recv_until_end(ws, "on")
+        assert reply["cues"] == ["nav_alert_on"]
+        assert json.loads(ws.receive_text())["t"] == "cam"
+        rec.text = "Tắt cảnh báo vật cản"
+        labels[rec.text.lower()] = _gemma("alert_on")
+        _send_turn(ws, "off")
+        # end của nav có thể tới trước reply hoặc sau, tuỳ lịch task.
+        frames = []
+        while not (any(f["t"] == "end" for f in frames) and any(f["t"] == "reply_end" for f in frames)):
+            frames.append(json.loads(ws.receive_text()))
+            if frames[-1]["t"] == "reply":
+                assert frames[-1]["cues"] == ["nav_alert_off"]
+        assert not any(f["t"] == "cam" for f in frames)
+
+
 def test_nav_live_survives_new_chat_turn(world):  # noqa: F811
     from live.session import sessions
 

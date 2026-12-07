@@ -328,6 +328,8 @@ def ask_confirm(intent: str, params: dict) -> str:
     if intent == "nav_start":
         dest = params.get("destination")
         return f"Chỉ đường tới {dest} phải không?" if dest else hearfix.generic_confirm(intent)
+    if intent == "alert_on":
+        return ALERT_ON_QUESTION
     if intent in STOP_QUESTIONS:
         return STOP_QUESTIONS[intent]
     raise KeyError(intent)
@@ -341,6 +343,7 @@ STOP_QUESTIONS = {
     "nav_stop": "Bạn muốn dừng dẫn đường phải không?",
     "music_stop": "Bạn muốn tắt nhạc phải không?",
 }
+ALERT_ON_QUESTION = "Bạn muốn bật cảnh báo phải không?"
 
 
 _CONFIRM: dict[str, tuple[str, dict, float]] = {}  # device -> (intent, params, lúc hỏi)

@@ -55,15 +55,34 @@ def test_bare_alert_word_while_alerting_asks_instead_of_rearming(text):
     assert phone.has_pending(DEV)
 
 
-def test_bare_alert_word_while_off_turns_it_on_with_a_cue():
+def test_bare_alert_word_while_off_asks_before_turning_it_on():
     reply = _route("Cảnh báo", "alert_on", {"alerting": False})
-    assert reply.live == "nav" and reply.cues == ["nav_alert_on"]
+    assert list(reply.speech) == ["Bạn muốn bật cảnh báo phải không?"]
+    assert reply.live is None and not reply.cues
+    assert phone.has_pending(DEV)
+    confirmed = _route("Có", "chat", {"alerting": False})
+    assert confirmed.live == "nav" and confirmed.cues == ["nav_alert_on"]
 
 
-@pytest.mark.parametrize("text", ["Bật cảnh báo vật cản", "Bất cảnh báo vật cản", "Mở cảnh báo"])
+@pytest.mark.parametrize("text", ["Bật cảnh báo vật cản", "Mở cảnh báo"])
 def test_explicit_alert_on_is_never_second_guessed(text):
     reply = _route(text, "alert_on", {"alerting": True})
     assert reply.live == "nav" and reply.cues == ["nav_alert_on"]
+
+
+@pytest.mark.parametrize("text, model_intent", [
+    ("Cảnh báo vật cản", "hazard"),
+    ("Cảnh báo vật cản", "alert_off"),
+    ("Mất cảnh báo vật cản", "alert_off"),
+    ("Bất cảnh báo vật cản", "alert_on"),
+    ("Bật cảnh báo rồi tắt cảnh báo", "alert_off"),
+])
+def test_ambiguous_final_asks_while_alerting(text, model_intent, monkeypatch):
+    monkeypatch.setattr(final_router.sessions, "close_device",
+                        lambda *args: pytest.fail("Chưa xác nhận tắt cảnh báo"))
+    reply = _route(text, model_intent, {"alerting": True})
+    assert list(reply.speech) == ["Bạn muốn tắt cảnh báo phải không?"]
+    assert reply.live is None and not reply.cues
 
 
 def test_yes_after_the_question_turns_the_alert_off(monkeypatch):

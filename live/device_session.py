@@ -624,7 +624,7 @@ class DeviceSession:
             self._turn_idle.set()
             return
         # Sau huỷ: chỉ còn nav (OCR live đã dừng) nên `alerting` đúng nghĩa cảnh báo vật cản.
-        state = {**device_state(), "alerting": sessions.active(self.device) is not None}
+        state = {**device_state(), "alerting": self._nav_suspended or sessions.active(self.device) is not None}
         if not guard.limiters()[0].allow(self.device):
             self._turn_idle.set()
             await self.error("rate_limited")

@@ -110,20 +110,28 @@ NO_QUESTION_MESSAGE = "Mình chưa hỏi gì cả. Bạn cần mình giúp gì?"
 CANCELLED_MESSAGE = "Đã huỷ."
 KEEP_MESSAGE = "Vẫn giữ nguyên."
 STATIC_SPEECH: tuple[str, ...] = (
-    NO_LIVE_MESSAGE, NO_QUESTION_MESSAGE, CANCELLED_MESSAGE, KEEP_MESSAGE, *phone.STOP_QUESTIONS.values(),
+    NO_LIVE_MESSAGE, NO_QUESTION_MESSAGE, CANCELLED_MESSAGE, KEEP_MESSAGE, phone.ALERT_ON_QUESTION,
+    *phone.STOP_QUESTIONS.values(),
     *read_money.STATIC_SPEECH,
 )
 
-# Cả câu chỉ là tên chức năng, không có động từ bật/tắt/dừng: STT hay làm rơi từ đầu câu ("Tắt cảnh báo" ->
-# "Cảnh báo"). `intent` bộ phân loại đoán (alert_on / nav_start / music_play) là việc ĐANG chạy -> không chạy lại
-# im lặng, hỏi xem có phải muốn dừng không. Khoá: (intent đoán, khoá trạng thái kính) -> intent dừng.
+# Cả câu chỉ là tên chức năng đang chạy, thiếu động từ: hỏi xem có phải muốn dừng không.
 _BARE_FEATURE = {
-    "alert_on": ("alerting", "alert_off",
-                 re.compile(r"cảnh báo(?: (?:vật|bất|vất|bậc|chướng) ?(?:cản|ngại(?: vật)?))?")),
     "nav_start": ("navigating", "nav_stop", re.compile(r"(?:dẫn đường|chỉ đường)")),
     "music_play": ("music_playing", "music_stop", re.compile(r"(?:nhạc|bài hát)")),
 }
 _BARE_NOISE = re.compile(r"[^\w\s]|\b(?:xin|làm ơn|hãy|đi|nhé|nha|ạ|giúp tôi|cho tôi|giùm tôi)\b")
+_ALERTS = {"alert_on", "alert_off"}
+_BARE_ALERT = re.compile(r"(?:(?:mất|bất) )?cảnh báo(?: (?:vật|bất|vất|bậc) cản| chướng ngại(?: vật)?)?")
+_ALERT_ON = re.compile(
+    r"\b(?:(?:bật|mở|nhận|kích hoạt) (?:chức năng |chế độ )?cảnh báo|"
+    r"theo dõi đường và báo chỗ vướng|(?:vật chắn đường thì nhắc))\b",
+)
+_ALERT_OFF = re.compile(
+    r"\b(?:(?:tắt|tắc|tất|tát|ngắt|huỷ|hủy|dừng|ngừng|thôi) (?:chức năng |chế độ )?cảnh báo|"
+    r"ngừng nhắc vật cản|(?:thôi )?đừng (?:báo|nhắc) (?:vật cản|chướng ngại|nữa))\b",
+)
+_STOP_WITHOUT_OBJECT = re.compile(r"(?:tắt|dừng|ngừng)(?: (?:lại|ngay))?")
 _CHAT_REQUEST = re.compile(
     r"^\s*(?:(?:hãy|xin|làm ơn)\s+)?(?:kể (?:cho (?:tôi|mình) |giúp (?:tôi|mình) )?"
     r"(?:một (?:câu )?)?(?:chuyện|câu chuyện)|giải thích|so sánh|trò chuyện)\b", re.IGNORECASE,
@@ -137,6 +145,31 @@ def _dropped_stop(ctx: TurnContext, d: Decision, text: str) -> str | None:
         return None
     words = " ".join(_BARE_NOISE.sub(" ", (text or "").lower()).split())
     return rule[1] if rule[2].fullmatch(words) else None
+
+
+async def _route_alert(ctx: TurnContext, d: Decision, text: str) -> Reply | None:
+    lowered = text.lower()
+    if d.intent not in _ALERTS and not any(phrase in lowered for phrase in ("cảnh báo", "vật cản", "chướng ngại")):
+        return None
+    words = " ".join(_BARE_NOISE.sub(" ", lowered).split())
+    on, off = _ALERT_ON.search(words), _ALERT_OFF.search(words)
+    ambiguous = (d.intent in _ALERTS or _BARE_ALERT.fullmatch(words) is not None
+                 or (on is not None and off is not None and min(on.start(), off.start()) == 0))
+    clear_on = on is not None and on.start() == 0 and off is None
+    clear_off = off is not None and off.start() == 0 and on is None
+    alerting = ctx.device_state.get("alerting")
+    if d.intent == "alert_off" and alerting and _STOP_WITHOUT_OBJECT.fullmatch(words):
+        clear_off = not (ctx.device_state.get("music_playing") or ctx.device_state.get("navigating"))
+    if not (clear_on or clear_off or ambiguous):
+        return None
+    ctx.cancel_speculation()
+    phone.clear_pending(ctx.device)
+    if clear_on or clear_off:
+        # Chỉ chốt chiều theo bản ghi cuối, đoán trên partial chỉ dùng để làm nóng tài nguyên.
+        return await _lane_c(ctx, Decision("alert_on" if clear_on else "alert_off"), text)
+    intent = "alert_off" if alerting else "alert_on"
+    phone.set_pending_confirm(ctx.device, intent, {})
+    return Reply(speech=[phone.ask_confirm(intent, {})], intent=intent, lane="C", reprompt=["confirm"])
 
 
 def _sync(ctx: TurnContext, agen: AsyncIterator[str]):
@@ -497,6 +530,8 @@ async def _hearfix(ctx: TurnContext, text: str) -> Reply | None:
                      reprompt=["hearfix"])
     if sug.kind == "act":
         d = Decision(sug.intent, source="hearfix", backend="hearfix", confidence=sug.prob)
+        if sug.intent in _ALERTS:
+            return await _route_alert(ctx, d, text)
         return await _dispatch(ctx, d, text)
     try:
         params = await phone.extract(sug.intent, text)
@@ -529,15 +564,21 @@ async def route(ctx: TurnContext, d: Decision, text: str) -> Reply:
         if phone.is_yes(text):
             ctx.cancel_speculation()
             d = Decision(intent, source="confirmed", backend="gemma", confidence=1.0)
+            if intent in _ALERTS:
+                return await _lane_c(ctx, d, text)
             if intent in phone.STOP_QUESTIONS:
-                return await (_lane_c if d.lane == "C" else _lane_d)(ctx, d, text)
+                return await _lane_d(ctx, d, text)
             return await _lane_d(ctx, d, text, params)
         if phone.is_no(text):
             ctx.cancel_speculation()
-            if intent in phone.STOP_QUESTIONS:
+            if intent in phone.STOP_QUESTIONS or intent in _ALERTS:
                 return Reply(speech=[KEEP_MESSAGE], intent=intent, lane=Decision(intent).lane, outcome="cancelled")
             return Reply(speech=["Đã huỷ."], intent=intent, lane="D", outcome="cancelled")
         # Câu khác: bỏ lệnh chờ, xử lý như lượt mới.
+
+    alert = await _route_alert(ctx, d, text)
+    if alert is not None:
+        return alert
 
     # Lượt trước hỏi "Bạn muốn gọi ai: A hay B?": câu này chọn một người (khớp không rõ thì xử lý như lượt mới).
     choice = phone.take_pending_choice_full(ctx.device)

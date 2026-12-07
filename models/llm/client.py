@@ -198,19 +198,56 @@ def _plan(purpose: str) -> list[_Branch]:
     if alt is None or purpose == "prewarm":  # prewarm = nạp KV cache của vLLM: chỉ có nghĩa với Gemma
         return [primary]
     to_alt = _routes().get(purpose) == "alt"
-    if purpose == "money" and not config.LLM_ALT_LOGPROBS:
-        to_alt = False  # không xác suất = không chốt được mệnh giá, còn có thể nói nhầm "không thấy tờ tiền"
+    # Đọc tiền trên nhánh phụ không cần logprobs nữa (2026-11-27): read_money cho model tự chấm độ chắc, chỉ nói khi
+    # ≥ MONEY_ALT_MIN_CONF (đo Gemini 3.1 Flash-Lite: sai 1,4 % test / 0 % dev, Gemma choice 2,7 %).
     first, other = (alt, primary) if to_alt else (primary, alt)
     if config.LLM_FALLBACK and purpose in config.LLM_FALLBACK_PURPOSES:
         return [first, other]
     return [first]
 
 
-def _body_for(branch: _Branch, messages: list[dict], max_tokens: int, stream: bool, **extra) -> dict:
-    """Body cho nhánh. Gemma: `_body` nguyên vẹn. Nhánh phụ: bỏ khoá chỉ vLLM hiểu, bỏ logprobs/schema khi đường
-    không hỗ trợ (9router: gửi cũng bị lờ, chỉ thêm rủi ro lỗi)."""
+# Nhánh phụ không ép được tập nhãn: dặn bằng lời. Đo 26-27/11 (gold_test 149 câu): gửi y Gemma ("Trả nhãn.", 8 token)
+# Gemini 3.x Flash-Lite chỉ đúng 31-32 % (mở đầu "Dựa vào…", "```json", "<label>"), GPT 3 %; dặn dưới đây: 96-97 %.
+_ALT_CHOICE_TAIL = "\nChỉ trả đúng tên MỘT nhãn trong: {labels}. Không giải thích, không JSON, không dấu nháy."
+_ALT_TAIL_MIN_TOKENS = 24
+
+
+def _with_tail(messages: list[dict], tail: str) -> list[dict]:
+    """Bản sao `messages` với `tail` nối vào cuối phần chữ của tin user cuối (ảnh giữ nguyên chỗ)."""
+    out = list(messages)
+    for i in range(len(out) - 1, -1, -1):
+        msg = out[i]
+        if msg.get("role") != "user":
+            continue
+        content = msg.get("content")
+        if isinstance(content, str):
+            out[i] = {**msg, "content": content + tail}
+        elif isinstance(content, list):
+            parts = list(content)
+            for j in range(len(parts) - 1, -1, -1):
+                if parts[j].get("type") == "text":
+                    parts[j] = {**parts[j], "text": parts[j].get("text", "") + tail}
+                    break
+            else:
+                parts.append({"type": "text", "text": tail.lstrip()})
+            out[i] = {**msg, "content": parts}
+        return out
+    return out + [{"role": "user", "content": tail.lstrip()}]
+
+
+def _body_for(branch: _Branch, messages: list[dict], max_tokens: int, stream: bool, alt_tail: str | None = None,
+              **extra) -> dict:
+    """Body cho nhánh. Gemma: `_body` nguyên vẹn (`alt_tail` bỏ qua). Nhánh phụ: bỏ khoá chỉ vLLM hiểu, bỏ
+    logprobs/schema khi đường không hỗ trợ (9router: gửi cũng bị lờ, chỉ thêm rủi ro lỗi); tập nhãn của
+    `structured_outputs.choice` thành câu dặn (hoặc `alt_tail` riêng của nơi gọi, vd. đọc tiền kèm độ chắc)."""
     if not branch.is_alt:
         return _body(messages, max_tokens, stream, **extra)
+    choices = (extra.get("structured_outputs") or {}).get("choice")
+    tail = alt_tail if alt_tail is not None else (
+        _ALT_CHOICE_TAIL.format(labels=", ".join(choices)) if choices else None)
+    if tail:
+        messages = _with_tail(messages, tail)
+        max_tokens = max(max_tokens, _ALT_TAIL_MIN_TOKENS)
     body = _body(messages, max_tokens, stream, **extra)
     body["model"] = branch.model
     for key in _VLLM_ONLY:

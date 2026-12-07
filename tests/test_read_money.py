@@ -99,3 +99,49 @@ def test_read_choice_network_error_says_unsure(monkeypatch):
 def test_choices_cover_every_denomination_once():
     assert len(read_money.CHOICES) == len(set(read_money.CHOICES)) == len(read_money.DENOMS) + 2
     assert read_money.LABELS["500 nghìn đồng"] == 500000 and read_money.LABELS["200 đồng"] == 200
+
+
+# ── Nhánh phụ không logprobs: nhãn + độ chắc tự chấm (2026-11-27) ────────────────────────────
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("50 nghìn đồng | 100", ("50 nghìn đồng", 100)),
+    ("Hai trăm đồng | 99", ("200 đồng", 99)),
+    ('"500 nghìn đồng" | 95', ("500 nghìn đồng", 95)),
+    ("50.000 đồng | 100", ("50 nghìn đồng", 100)),
+    ("một trăm nghìn đồng|99", ("100 nghìn đồng", 99)),
+    ("không có tiền | 100", ("không có tiền", 100)),
+    ("Không thấy rõ tiền, vui lòng chụp lại.", ("không rõ", None)),
+    ("không rõ | 40", ("không rõ", 40)),
+    ("Dựa vào hình ảnh", (None, None)),
+    ("300 nghìn đồng | 100", (None, 100)),
+])
+def test_parse_alt(text, expected):
+    assert read_money.parse_alt(text) == expected
+
+
+def _alt_reply(monkeypatch, content):
+    async def fake(messages, max_tokens=None, **extra):
+        assert extra["alt_tail"] == read_money.ALT_TAIL
+        return {"message": {"content": content}, "_branch": "alt"}
+    monkeypatch.setattr(llm, "complete_raw", fake)
+
+
+@pytest.mark.parametrize("content, said", [
+    ("50 nghìn đồng | 100", "50 nghìn đồng"),
+    ("50 nghìn đồng | 99", "50 nghìn đồng"),
+    ("50 nghìn đồng | 98", read_money.UNSURE),    # dưới MONEY_ALT_MIN_CONF: không nói mệnh giá
+    ("50 nghìn đồng", read_money.UNSURE),         # thiếu độ chắc = không chắc
+    ("không có tiền | 100", read_money.NO_MONEY),
+])
+def test_alt_branch_speaks_only_when_self_sure(monkeypatch, content, said):
+    monkeypatch.setattr(config, "MONEY_ALT_MIN_CONF", 99)
+    _alt_reply(monkeypatch, content)
+    label, prob = asyncio.run(read_money.choose([]))
+    assert read_money.say(label, prob, config.MONEY_MIN_PROB) == said
+
+
+def test_alt_branch_unparsed_raises(monkeypatch):
+    _alt_reply(monkeypatch, "Dựa vào hình ảnh, đây là")
+    with pytest.raises(llm.LLMError):
+        asyncio.run(read_money.choose([]))

@@ -278,10 +278,32 @@ def test_prewarm_never_falls_back_to_alt(monkeypatch, alt, calls):
     assert seen == ["llm.uit.edu.vn"]
 
 
-def test_money_stays_on_gemma_without_alt_logprobs(monkeypatch, alt):
-    """Không có xác suất thì đọc tiền không chốt được mệnh giá và có thể nói nhầm "không thấy tờ tiền":
-    route money=alt chỉ có hiệu lực khi nhánh phụ trả logprobs."""
+def test_money_routes_to_alt_without_logprobs(monkeypatch, alt):
+    """Từ 27/11 đọc tiền trên nhánh phụ dùng độ chắc tự chấm (read_money.ALT_TAIL), không cần logprobs."""
     monkeypatch.setattr(client.config, "LLM_ROUTE", "money=alt")
-    assert _names(client._plan("money")) == ["primary"]
+    assert _names(client._plan("money")) == ["alt"]
     monkeypatch.setattr(client.config, "LLM_ALT_LOGPROBS", True)
     assert _names(client._plan("money")) == ["alt"]
+
+
+def test_alt_choice_becomes_instruction(alt):
+    """Nhánh phụ không ép tập nhãn: tập nhãn thành câu dặn ở cuối tin user, đủ token cho nhãn dài."""
+    _, branch = client._branches()
+    body = client._body_for(branch, [client.user_message("Phân loại. Trả nhãn.")], 8, False,
+                            structured_outputs={"choice": ["ocr", "message_send"]})
+    text = body["messages"][-1]["content"]
+    assert text.startswith("Phân loại. Trả nhãn.\nChỉ trả đúng tên MỘT nhãn trong: ocr, message_send.")
+    assert body["max_tokens"] == client._ALT_TAIL_MIN_TOKENS
+    img = client.user_message("Đọc tiền.", b"\xff\xd8jpeg")
+    body = client._body_for(branch, [img], 12, False, alt_tail=" | ĐUÔI", structured_outputs={"choice": ["a"]})
+    parts = body["messages"][-1]["content"]
+    assert parts[0]["type"] == "image_url" and parts[-1]["text"] == "Đọc tiền. | ĐUÔI"
+    assert img["content"][-1]["text"] == "Đọc tiền."  # không sửa message gốc
+
+
+def test_primary_ignores_alt_tail(alt):
+    primary, _ = client._branches()
+    msgs = [client.user_message("hi")]
+    body = client._body_for(primary, msgs, 10, False, alt_tail=" | x", structured_outputs={"choice": ["a"]})
+    assert body == client._body(msgs, 10, False, structured_outputs={"choice": ["a"]})
+    assert "alt_tail" not in body

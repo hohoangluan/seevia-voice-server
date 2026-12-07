@@ -1,6 +1,8 @@
 import asyncio
 import logging
 import math
+import re
+import unicodedata
 from collections.abc import AsyncIterator, Iterator
 
 import config
@@ -63,24 +65,78 @@ NO_MONEY = "Không thấy tờ tiền nào. Bạn đưa tờ tiền ra trước 
 UNSURE = "Chưa đọc rõ mệnh giá. Bạn lật mặt có số to về phía kính và giữ yên tay."
 
 
+# Nhánh phụ (Gemini qua 9router/API không có logprobs): model chọn nhãn VÀ tự chấm độ chắc 0-100; chỉ coi là chắc khi
+# >= MONEY_ALT_MIN_CONF. Đo 27/11 (evaluations/bench/money_safe.py, vnd_kaggle): Gemini 3.1 Flash-Lite chọn nhãn không lọc
+# sai 15 %; tự chắc >= 99: đúng 52 %, sai 1,4 % (test 360 ảnh) / đúng 46 %, sai 0 % (dev 180 ảnh). Hỏi 3 lần lấy khớp: sai 7,5 %.
+ALT_TAIL = (
+    "\n\nChỉ trả ĐÚNG MỘT dòng dạng: <nhãn> | <độ chắc 0-100>\n"
+    f"<nhãn> phải là một trong: {', '.join(chr(34) + c + chr(34) for c in CHOICES)}.\n"
+    "Độ chắc là bạn chắc bao nhiêu phần trăm rằng nhãn đúng; thấy mờ, bị che hoặc phân vân giữa hai mệnh giá "
+    "(vd. 5 nghìn và 50 nghìn) thì cho độ chắc thấp hoặc chọn \"không rõ\". Không giải thích."
+)
+_ONES = {"một": 1, "hai": 2, "năm": 5, "mười": 10, "hai mươi": 20, "năm mươi": 50, "một trăm": 100, "hai trăm": 200,
+         "năm trăm": 500}
+_SPOKEN = re.compile(r"^(một trăm|hai trăm|năm trăm|hai mươi|năm mươi|một|hai|năm|mười|\d[\d.,]*)\s*(nghìn|ngàn|k)?\s*(đồng)?")
+
+
+def parse_alt(text: str) -> tuple[str | None, int | None]:
+    """(nhãn trong CHOICES hoặc None, độ chắc hoặc None) từ "<nhãn> | <độ chắc>". Model hay viết mệnh giá bằng chữ
+    ("Hai trăm đồng") hoặc số có dấu chấm ("50.000 đồng") dù đã dặn: quy về số rồi về nhãn; không nhận ra -> None."""
+    head, _, rest = unicodedata.normalize("NFC", text).strip().strip("\"'`*. ").lower().partition("|")
+    head = head.strip().strip("\"'`*. ")
+    m = re.search(r"\d{1,3}", rest)
+    conf = int(m.group(0)) if m else None
+    if head in CHOICES:
+        return head, conf
+    if head.startswith(UNSURE_LABEL) or re.match(r"không (thấy|đọc|nhìn)( được)? rõ", head):
+        return UNSURE_LABEL, conf
+    if head.startswith(NO_MONEY_LABEL) or re.match(r"không (thấy|có)\b.*tiền", head):
+        return NO_MONEY_LABEL, conf
+    sm = _SPOKEN.match(head)
+    if not sm or not (sm.group(2) or sm.group(3)):
+        return None, conf
+    word = sm.group(1)
+    if word[0].isdigit():
+        value = int(re.sub(r"[.,]", "", word))
+    else:
+        value = _ONES[word]
+    if sm.group(2):
+        value *= 1000
+    return (speak(value) if value in DENOMS else None), conf
+
+
 async def choose_raw(messages: list[dict], top_logprobs: int = 1) -> tuple[str, dict]:
-    """(nhãn, choice gốc của server) — một lượt Gemma structured choice có logprobs."""
+    """(nhãn, choice gốc của server) — một lượt structured choice có logprobs (Gemma). Nhánh phụ: nhãn + tự chấm độ
+    chắc, `choice["_self_prob"]` = 1.0 khi độ chắc >= MONEY_ALT_MIN_CONF, ngược lại 0.0 (không bao giờ đủ ngưỡng)."""
     with llm_usage.purpose("money"):
         choice = await llm.complete_raw(
-            messages, max_tokens=12, temperature=0.0,
+            messages, max_tokens=12, temperature=0.0, alt_tail=ALT_TAIL,
             logprobs=True, top_logprobs=top_logprobs, structured_outputs={"choice": CHOICES},
         )
     text = (choice["message"].get("content") or "").strip()
+    if choice.get("_branch") == "alt":
+        label, conf = parse_alt(text)
+        if label is None:
+            raise llm.LLMError(f"{config.LLM_ALT_MODEL} không trả đúng nhãn: {text[:40]!r}")
+        sure = conf is not None and conf >= config.MONEY_ALT_MIN_CONF
+        return label, {**choice, "logprobs": None, "_self_prob": 1.0 if sure else 0.0}
     if text not in CHOICES:
         raise llm.LLMError(f"Gemma không trả đúng nhãn: {text[:40]!r}")
     return text, choice
+
+
+def label_prob(choice: dict, text: str) -> float | None:
+    """Xác suất nhãn: tự chấm của nhánh phụ (đã quy 1.0/0.0) hoặc xác suất thô từ logprobs của Gemma."""
+    if "_self_prob" in choice:
+        return choice["_self_prob"]
+    return prefix_prob(choice, len(text))
 
 
 async def choose(messages: list[dict]) -> tuple[str, float | None]:
     """(nhãn, xác suất nhãn THÔ của server). Đã thử chuẩn hoá lại trên 13 nhãn hợp lệ (dev 2026-10-21):
     1 khung nói sai gấp đôi (3,6 -> 7,3 %) vì nhãn sai cũng "chắc" lên, 3 khung không lợi — giữ xác suất thô."""
     text, choice = await choose_raw(messages)
-    return text, prefix_prob(choice, len(text))
+    return text, label_prob(choice, text)
 
 
 # ── Đọc tiền v2 (2026-10-21): top-2 nhãn + câu hướng dẫn khi không chắc ───────────────────────
@@ -132,7 +188,7 @@ def top_labels(choice: dict, text: str) -> list[tuple[str, float | None]]:
     nhãn không tính). Thiếu logprobs (hoặc không tính được xác suất) -> chỉ top-1 với xác suất None, để `hint` vẫn thấy "không rõ"; không có nhánh nào hợp lệ -> chỉ top-1.
     """
     items = (choice.get("logprobs") or {}).get("content")
-    p1 = prefix_prob(choice, len(text))
+    p1 = label_prob(choice, text)
     if not items or p1 is None:
         return [(text, p1)]
     top, best = [(text, p1)], None
@@ -167,7 +223,7 @@ def hint(top: list[tuple[str, float]], sharpness: float | None) -> str:
 async def choose_ranked(messages: list[dict]) -> tuple[str, float | None, list[tuple[str, float | None]]]:
     """Như `choose` (cùng nhãn, cùng xác suất thô) kèm top-2 nhãn để chọn câu hướng dẫn."""
     text, choice = await choose_raw(messages, top_logprobs=_TOP_LOGPROBS)
-    return text, prefix_prob(choice, len(text)), top_labels(choice, text)
+    return text, label_prob(choice, text), top_labels(choice, text)
 
 
 async def read_ranked(image: bytes, min_prob: float) -> tuple[str, list[tuple[str, float]] | None]:

@@ -111,11 +111,15 @@ khi đường không hỗ trợ; giữ `stream_options`. `prewarm` chỉ gửi G
 `llm_call` (`provider` theo URL, `model` của nhánh): một lần dự phòng = `uit/error` + `9router/ok`.
 
 **Khi không có xác suất (9router):** `generate_choice` nhận nhãn dạng chữ, chuẩn hoá (nháy, dấu câu, hoa thường) và
-bắt buộc nằm trong tập, xác suất `None`. `money=alt` **chỉ có hiệu lực khi `LLM_ALT_LOGPROBS=1`** (không xác suất thì
-không chốt được mệnh giá, và nhãn "không có tiền" không xác suất sẽ nói nhầm "Không thấy tờ tiền nào"); khi bật, ngưỡng
-`MONEY_MIN_PROB` (0,999, đo trên Gemma) phải đo lại cho Gemini (`evaluations/bench/money_vnd.py`). OCR qua nhánh không
-logprobs: có chữ số là luôn kèm câu cảnh báo chữ số (`lanes/ocr_live.py`). Phân loại vẫn chịu
-trần `INTENT_LLM_TIMEOUT_S` (0,8 s): quá giờ → Clef.
+bắt buộc nằm trong tập, xác suất `None`. Từ 27/11 `_body_for` biến `structured_outputs.choice` thành câu dặn "Chỉ trả đúng
+tên MỘT nhãn trong: …" ở cuối tin user và nâng `max_tokens` lên ≥ 24: gửi y Gemma thì Gemini 3.x Flash-Lite chỉ đúng
+31 % (mở đầu "Dựa vào…", "```json"), có câu dặn 96–97 % (`evaluations/reports/llm_router_cost.md`).
+**Đọc tiền** (`money=alt`) chạy được trên nhánh không logprobs: `read_money.ALT_TAIL` cho model trả
+`<nhãn> | <độ chắc 0-100>`, chỉ nói mệnh giá khi độ chắc ≥ `MONEY_ALT_MIN_CONF` (99). Đo Gemini 3.1 Flash-Lite
+(`evaluations/bench/money_safe.py`): sai 1,4 % test / 0 % dev, đúng ~50 % (Gemma choice: sai 2,7 %, đúng 66 %).
+OCR qua nhánh không logprobs: có chữ số là luôn kèm câu cảnh báo chữ số (`lanes/ocr_live.py`). Phân loại vẫn chịu
+trần `INTENT_LLM_TIMEOUT_S` (0,8 s): quá giờ → Clef. **Khi cho Gemini làm chính phải nâng trần này** (Gemini phân loại
+p50 0,86 s, p90 1,2 s qua 9router — giữ 0,8 s thì khoảng nửa số lượt rơi về Clef).
 
 **Số đo 2026-11-22 (9router, câu ngắn):**
 

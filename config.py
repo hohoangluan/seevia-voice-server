@@ -389,6 +389,9 @@ MONEY_RETRY_TIMEOUT_S = float(get("MONEY_RETRY_TIMEOUT_S", "3.0"))
 MONEY_BLUR_HINT = float(get("MONEY_BLUR_HINT", "341.4"))
 # Khi có >= 2 khung (kính chụp liên tiếp): ngưỡng cho khung "chắc" trong read_money.combine.
 MONEY_MULTI_MIN_PROB = float(get("MONEY_MULTI_MIN_PROB", "0.98"))
+# Nhánh LLM phụ (không logprobs): model tự chấm độ chắc 0-100, chỉ nói mệnh giá khi >= ngưỡng này (đo 27/11 Gemini 3.1
+# Flash-Lite, evaluations/bench/money_safe.py: 99 -> sai 1,4 % test / 0 % dev; 95 -> sai 5-6 %).
+MONEY_ALT_MIN_CONF = int(get("MONEY_ALT_MIN_CONF", "99"))
 # Làn B đọc chữ: chữ số nào có xác suất token dưới ngưỡng thì nói thêm câu cảnh báo "chưa chắc" (0 = tắt).
 OCR_DIGIT_HEDGE_PROB = float(get("OCR_DIGIT_HEDGE_PROB", "0.9"))
 

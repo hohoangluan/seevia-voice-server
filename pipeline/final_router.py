@@ -586,7 +586,9 @@ async def route(ctx: TurnContext, d: Decision, text: str) -> Reply:
     if choice is not None:
         intent, candidates, keep = choice
         picked = phone.match_choice(candidates, text)
-        if picked is not None:
+        # Trong một yêu cầu mới có thể tình cờ nhắc tên đang chờ, vd. "Đừng gọi cho mẹ".
+        rule = intent_early.keyword_rule(text)
+        if picked is not None and (rule is None or rule[0] == intent) and not _CHAT_REQUEST.match(text):
             ctx.cancel_speculation()
             # Người dùng tự chọn trong danh sách vừa đọc -> tin cậy; vẫn đọc lại + cửa sổ huỷ như mọi cuộc gọi.
             d = Decision(intent, source="confirmed", backend="gemma", confidence=1.0)
@@ -630,7 +632,7 @@ async def route(ctx: TurnContext, d: Decision, text: str) -> Reply:
     if pending is not None and phone.is_no(text):
         ctx.cancel_speculation()
         return Reply(speech=[CANCELLED_MESSAGE], intent=pending[0], lane="D", outcome="cancelled")
-    if pending is not None and (d.intent == pending[0] or slot_reply):
+    if pending is not None and (d.intent == pending[0] or (slot_reply and d.source != "keyword-chat")):
         intent, slot = pending
         params = await _params(ctx, intent, text) if d.intent == intent else {}
         params.setdefault(slot, phone._clean(text))

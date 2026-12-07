@@ -220,6 +220,37 @@ def test_final_intent_uses_find_for_a_visible_shape_even_if_model_says_ask(monke
     assert got.intent == "find"
 
 
+@pytest.mark.parametrize("text, intent, waiting", [
+    ("Đừng gọi cho mẹ", "chat", "contact"),
+    ("Kể cho tôi chuyện về mẹ", "chat", "contact"),
+    ("Mở nhạc về mẹ", "music_play", "contact"),
+    ("Sáng nay tôi đã nhắn cho bố rồi", "chat", "destination"),
+])
+def test_new_request_does_not_fill_a_pending_contact_or_destination(monkeypatch, text, intent, waiting):
+    from pipeline import final_router, reply
+
+    async def classify(*args):
+        return clef.ClefResult(intent, 0.99)
+
+    async def scenario():
+        ctx = final_router.TurnContext("test-choice-context", "t", None, asyncio.get_running_loop())
+        if waiting == "contact":
+            phone.set_pending_choice(ctx.device, "contact_call", ["mẹ", "bố"])
+        else:
+            phone.set_pending(ctx.device, "nav_start")
+        decision = await intent_early.EarlyIntent().decide(text)
+        return await final_router.route(ctx, decision, text)
+
+    async def route_phone(ctx, decision, *args):
+        assert decision.intent == intent, "Không dùng câu mới để chọn người hoặc điểm đến"
+        return reply.Reply(intent=decision.intent, lane="D")
+
+    monkeypatch.setattr(intent_early.classifier, "classify", classify)
+    monkeypatch.setattr(final_router, "_lane_d", route_phone)
+    result = asyncio.run(scenario())
+    assert result.intent == intent and not result.awaits_action
+
+
 def _clef_available(monkeypatch, fn):
     monkeypatch.setattr(intent_early.classifier, "available", lambda: True)
     monkeypatch.setattr(intent_early.classifier, "classify", fn)

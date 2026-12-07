@@ -660,6 +660,7 @@ const stats = {
   },
   render() {
     const now = performance.now();
+    if (capture.since !== null) $("capture-time").textContent = fmtSec((now - capture.since) / 1000);
     this.trim(now);
     const fpsEl = $("stat-fps");
     const fps = this.recv.length > 1 ? (this.recv.length - 1) / ((this.recv[this.recv.length - 1] - this.recv[0]) / 1000) : 0;
@@ -808,7 +809,30 @@ const CUE_VI = {
   hold_still: ["Giữ yên", "i-hand"],
   ocr_no_text: ["Không thấy chữ", "i-eye"],
   ocr_nothing_to_reread: ["Chưa có gì để đọc lại", "i-eye"],
-  captured: ["Đã chụp ảnh nét", "i-camera"],
+};
+
+const CAPTURE_WIDTHS = { qqvga: 160, qvga: 320, hqvga: 240, vga: 640, svga: 800, xga: 1024, sxga: 1280, uxga: 1600 };
+const capture = {
+  since: null,
+  start(size) {
+    const width = CAPTURE_WIDTHS[size];
+    const label = size ? ` ${size.toUpperCase()}${width ? ` · ${width}×${width * 3 / 4}` : ""}` : "";
+    this.since ??= performance.now();
+    $("capture-status").hidden = false;
+    $("capture-text").textContent = `Đang chờ ảnh nét${label}`;
+    $("capture-time").textContent = fmtSec((performance.now() - this.since) / 1000);
+  },
+  end() {
+    if (this.since === null) return;
+    this.since = null;
+    $("capture-text").textContent = "Đã kết thúc yêu cầu ảnh";
+  },
+  clear() {
+    this.since = null;
+    $("capture-status").hidden = true;
+    $("capture-text").textContent = "";
+    $("capture-time").textContent = "";
+  },
 };
 
 const DIR_VI = { left: "bên trái", center: "phía trước", right: "bên phải" };
@@ -831,7 +855,9 @@ function retrigger(el, cls, ms) {
 
 function ocrChip(cue) {
   const [text, icon] = CUE_VI[cue] || [cue, "i-eye"];
-  showFor("ocr", $("ocr-chip"), 2200, () => {
+  const chip = $("ocr-chip");
+  if (!chip.hidden && $("ocr-text").textContent === text) return;
+  showFor("ocr", chip, 2200, () => {
     $("ocr-text").textContent = text;
     $("ocr-icon").setAttribute("href", `#${icon}`);
   });
@@ -877,10 +903,8 @@ function onOcr(f, bmp) {
   setPov(bmp, "live", { ocr: { w: f.w || 1, h: f.h || 1, boxes: Array.isArray(f.boxes) ? f.boxes : [] } });
   if (f.cue) ocrChip(f.cue);
   if (f.capture) {
-    const url = makeThumb(pov.bmp, pov.ocr ? paintOcr(pov.ocr) : undefined);
-    if (url) evidence.ocr = { url, at: performance.now(), label: "Ảnh chụp để đọc chữ" };
-    retrigger($("flash"), "go", 400);
-    if (!f.cue) ocrChip("captured");
+    const url = makeThumb(bmp, bmp && pov.ocr ? paintOcr(pov.ocr) : undefined);
+    if (url) evidence.ocr = { url, at: performance.now(), label: "Khung dùng để căn chữ" };
   }
 }
 
@@ -946,6 +970,7 @@ function listening(on) {
 
 function resetGlassesState() {
   listening(false);
+  capture.clear();
   stats.clear();
   resetMode();
   speaker.stop();
@@ -1074,6 +1099,7 @@ const session = {
         break;
       case "turn_start": { // kính vừa bấm nút
         speaker.stop();
+        capture.clear();
         Object.assign(cur, { id: f.turn, pressAt: performance.now(), releaseAt: 0, firstAudio: false, said: 0 });
         timeline.reset();
         timeline.set("listen", "active", "Kính đang nghe người dùng…");
@@ -1115,6 +1141,7 @@ const session = {
         break;
       case "det":
       case "ocr": {
+        if (f.t === "ocr" && f.capture && capture.since === null) capture.start();
         const frame = pendingFrame;
         pendingFrame = null;
         frameChain = frameChain.then(async () => {
@@ -1125,9 +1152,11 @@ const session = {
       }
       case "mode": showMode(f); break;
       case "cam": stats.cmd = `${f.size || "?"} · ${f.fps || "?"} fps`; stats.render(); break;
-      case "end": stats.cmd = ""; stats.render(); break;
+      case "end": capture.end(); stats.cmd = ""; stats.render(); break;
       case "call_state": tasks.callState(f); break;
-      case "capture": case "hazard": case "reply": case "cue": case "pong": break; // đã thể hiện qua det/ocr/say
+      case "capture": capture.start(typeof f.size === "string" ? f.size : ""); break;
+      case "cue": if (f.id) ocrChip(f.id); break;
+      case "hazard": case "reply": case "pong": break;
       case "error": setNote(`Server báo lỗi: ${f.code}`); setTimeout(() => setNote(""), 4000); break;
       default: break;
     }

@@ -82,6 +82,7 @@
         <div class="flash" id="flash" aria-hidden="true"></div>
         <div class="ring" id="ring" aria-hidden="true"></div>
 
+        <span class="sr" id="hz-live" role="status"></span>
         <div class="hz" id="hz" data-dir="center" hidden>
           <svg class="i i-lg" aria-hidden="true"><use id="hz-icon" href="#i-arrow-up"/></svg>
           <span class="hz-text" id="hz-text"></span>
@@ -103,6 +104,7 @@
         <span id="stat-src" aria-label="Nguồn hình">--</span>
         <span class="mono" id="stat-fps" aria-label="Tốc độ khung live">live: --</span>
         <span class="mono" id="stat-size" aria-label="Kích thước khung">--</span>
+        <span id="capture-status" hidden><span id="capture-text" role="status"></span><span id="capture-time" class="mono" aria-hidden="true"></span></span>
       </div>
 
       <p class="legend" aria-label="Chú giải box vật cản">
@@ -115,11 +117,11 @@
       <div class="modes-bar">
         <p class="modes-title" id="modes-title">Chế độ kính</p>
         <ul class="modes" id="modes" aria-labelledby="modes-title">
-          <li class="mode" data-mode="obstacle"><svg class="i" aria-hidden="true"><use href="#i-shield"/></svg><span class="mode-name">Tránh vật cản</span><svg class="i i-sm tick" aria-hidden="true"><use href="#i-check"/></svg><span class="sr">đang tắt</span></li>
-          <li class="mode" data-mode="ocr"><svg class="i" aria-hidden="true"><use href="#i-text"/></svg><span class="mode-name">Đọc chữ trực tiếp</span><svg class="i i-sm tick" aria-hidden="true"><use href="#i-check"/></svg><span class="sr">đang tắt</span></li>
-          <li class="mode" data-mode="nav"><svg class="i" aria-hidden="true"><use href="#i-route"/></svg><span class="mode-name">Chỉ đường</span><svg class="i i-sm tick" aria-hidden="true"><use href="#i-check"/></svg><span class="sr">đang tắt</span></li>
-          <li class="mode" data-mode="music"><svg class="i" aria-hidden="true"><use href="#i-music"/></svg><span class="mode-name">Nhạc</span><svg class="i i-sm tick" aria-hidden="true"><use href="#i-check"/></svg><span class="sr">đang tắt</span></li>
-          <li class="mode" data-mode="call"><svg class="i" aria-hidden="true"><use href="#i-phone"/></svg><span class="mode-name">Cuộc gọi<small id="call-who"></small></span><svg class="i i-sm tick" aria-hidden="true"><use href="#i-check"/></svg><span class="sr">đang tắt</span></li>
+          <li class="mode" data-mode="obstacle"><svg class="i" aria-hidden="true"><use href="#i-shield"/></svg><span class="mode-name">Tránh vật cản</span><span class="mode-state">Tắt</span></li>
+          <li class="mode" data-mode="ocr"><svg class="i" aria-hidden="true"><use href="#i-text"/></svg><span class="mode-name">Đọc chữ trực tiếp</span><span class="mode-state">Tắt</span></li>
+          <li class="mode" data-mode="nav"><svg class="i" aria-hidden="true"><use href="#i-route"/></svg><span class="mode-name">Chỉ đường</span><span class="mode-state">Tắt</span></li>
+          <li class="mode" data-mode="music"><svg class="i" aria-hidden="true"><use href="#i-music"/></svg><span class="mode-name">Nhạc</span><span class="mode-state">Tắt</span></li>
+          <li class="mode" data-mode="call"><svg class="i" aria-hidden="true"><use href="#i-phone"/></svg><span class="mode-name">Cuộc gọi<small id="call-who"></small></span><span class="mode-state">Tắt</span></li>
         </ul>
       </div>
       <p class="sr" id="modes-live" role="status"></p>
@@ -168,7 +170,10 @@
         <div id="phone-frame">
           <img class="phone-img" id="phone-img" alt="Màn hình điện thoại thật, truyền trực tiếp" hidden>
         </div>
-        <div class="ph-tasks" id="ph-tasks" role="log" aria-live="polite" aria-label="Tác vụ điện thoại đang làm"></div>
+        <div class="task call-card" id="ph-call" hidden>
+          <p id="ph-call-text" role="status"></p>
+        </div>
+        <div class="ph-tasks" id="ph-tasks" role="log" aria-live="polite" aria-label="Tác vụ và kết quả điện thoại"></div>
       </section>
     </div>
   </main>

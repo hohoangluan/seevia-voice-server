@@ -10,6 +10,8 @@
 // Hợp đồng ở docs/FIRMWARE_ENDPOINTS.md (mục "Xem"). Khung `det`/`ocr` luôn đi ngay sau JPEG nó được tính trên,
 // nên box vẽ đúng lên đúng khung dù server xử lý chậm hơn kính gửi.
 
+import { hazardText } from "./hazard-ui.js";
+import { CALL_PHASE, updateCall, callText } from "./call-ui.js";
 import { decodeBlocks, BLOCK_ALIGN, SAMPLE_RATE } from "./adpcm.js";
 
 const $ = (id) => document.getElementById(id);
@@ -28,7 +30,7 @@ function h(tag, cls, ...kids) {
 
 const DEFAULTS = { base: "/api", token: "", device: "", sound: true };
 const PING_MS = 20000;
-const STALE_MS = 3000; // quá chừng này không có khung mới thì coi là kính đã ngừng gửi
+const STALE_MS = 3000; // Không có khung mới đã xử lý trong cửa sổ này.
 
 function loadSettings() {
   try {
@@ -53,9 +55,21 @@ const fmtMs = (ms) => (ms < 1000 ? `${Math.round(ms)} ms` : `${fmtNum(ms / 1000)
 const fmtSec = (s) => fmtMs(s * 1000);
 const clock = () => new Date().toLocaleTimeString("vi-VN", { hour12: false });
 
-function setNote(text) {
+let noteTimer;
+function setNote(text, timeout) {
+  clearTimeout(noteTimer);
   $("note").textContent = text || "";
   $("note").hidden = !text;
+  if (text && timeout) noteTimer = setTimeout(() => setNote(""), timeout);
+}
+
+function errorText(code) {
+  const messages = {
+    rate_limited: "Quá nhiều lượt liên tiếp. Bạn thử lại sau giây lát.",
+    too_large: "Dữ liệu quá cỡ. Lượt có thể đã bị cắt.",
+    bad_frame: "Server nhận khung không hợp lệ.",
+  };
+  return `${Object.hasOwn(messages, code) ? messages[code] : "Server báo lỗi."} (${code || "không rõ mã"})`;
 }
 
 // ---------------------------------------------------------------------------
@@ -202,15 +216,16 @@ function icon(id, cls = "i") {
 
 const CMD_STATE = {
   wait: ["i-help", "Chờ bạn trả lời"],
-  sent: ["i-send", "Đã gửi lệnh"],
+  received: ["i-send", "Đã nhận ý định"],
+  result: ["i-msg", "Có lời đáp"],
   doing: ["i-loader", "Đang làm"],
   done: ["i-check", "Xong"],
   error: ["i-warn", "Lỗi"],
   late: ["i-clock", "Chưa có kết quả"],
-  cancelled: ["i-x", "Đã bỏ"],
+  cancelled: ["i-x", "Đã huỷ"],
 };
 function stateChip(state) {
-  const [ic, text] = CMD_STATE[state] || CMD_STATE.sent;
+  const [ic, text] = CMD_STATE[state] || CMD_STATE.received;
   const c = h("span", "chip", icon(ic), text);
   c.dataset.state = state;
   return c;
@@ -233,7 +248,18 @@ const PHONE_INTENTS = {
 };
 const GENERIC_ANSWER = new Set(["confirm", "yes", "no", "cancel", "deny", "reject"]);
 const NEGATIVE_ANSWER = new Set(["no", "cancel", "deny", "reject"]);
-const ERROR_RE = /lỗi|thất bại|không thể|không thực hiện|không tìm thấy|không kết nối|không liên lạc|hết thời gian|hết giờ|từ chối|chưa gọi được|chưa gửi được/i;
+const resultTurn = (turn) => /^result-(?!msg-|call-)(.+?)(?:\.\d+)?$/.exec(turn || "")?.[1];
+
+// Câu cố định từ handlers/result_speech.py. Bản VH cũ chỉ gửi câu nói;
+// câu mở đầu, lời nhắc, hoặc câu chưa biết không đủ để đánh dấu thành công.
+function spokenState(text) {
+  if (/^Đã h(?:uỷ|ủy)(?: chuyến xe)?[.!]?$/i.test(text)) return "cancelled";
+  if (/^(Điện thoại vẫn đang làm|Vẫn đang chờ điện thoại trả lời|Sắp xong rồi, bạn chờ thêm chút nữa|Điện thoại chưa trả lời, mình vẫn đang chờ)/i.test(text)) return "doing";
+  if (/^Điện thoại chưa trả lời[.!]/i.test(text)) return "late";
+  if (/^(Không kết nối được với điện thoại|Không tìm thấy|Chưa (?:gọi|gửi|dừng|chỉnh|chỉ đường|mở|làm) được|Đã mở ứng dụng nhạc nhưng chưa phát được)/i.test(text)) return "error";
+  if (/^(Đã dừng phát nhạc\.|Đã dừng chỉ đường\.|Đã gửi chỉ đường đi bộ sang Google Maps trên điện thoại\.|Đã thay đổi âm lượng\.|Âm lượng hiện ở mức \d+ phần trăm\.|Đã tìm được bài .+, đang phát\.|Đã mở Grab, điểm đón là vị trí hiện tại\.|Đã mở lại Grab cho chuyến này\.)/i.test(text)) return "done";
+  return null;
+}
 const LATE_MS = 25000;
 
 function mainArg(intent, params) {
@@ -247,66 +273,90 @@ function mainArg(intent, params) {
 
 const tasks = (() => {
   const list = []; // mới nhất ở cuối
-  const open = (t) => t.state === "sent" || t.state === "doing";
-  const emit = (t) => { for (const id of t.turns) history.cmd(id, t); renderPhone(); };
+  const open = (t) => t.state === "received" || t.state === "doing";
+  const findTurn = (id) => id && list.find((t) => t.turn === id && !t.detached);
+  const findRequest = (id) => id && list.find((t) => t.request === id && !t.detached);
+  const emit = (t) => {
+    for (const id of t.turns) history.cmd(id, t);
+    renderPhone(t);
+  };
+  const add = (t) => {
+    list.push(t);
+    if (list.length <= 8) return;
+    const old = list.shift();
+    clearTimeout(old.timer);
+    old.card?.remove();
+  };
+  const setState = (t, state) => {
+    t.state = state;
+    clearTimeout(t.timer);
+    if (open(t)) t.timer = setTimeout(() => setState(t, "late"), LATE_MS);
+    emit(t);
+  };
   return {
     list,
-    /** Khung `trace` của lượt: chỉ làn D là lệnh điện thoại. */
     trace(f) {
       if (f.lane !== "D" || !f.intent) return;
       const params = f.params && typeof f.params === "object" ? f.params : {};
-      const waiting = list.findLast?.((t) => t.state === "wait") ?? [...list].reverse().find((t) => t.state === "wait");
-      let t = null;
-      if (waiting && (GENERIC_ANSWER.has(f.intent) || waiting.intent === f.intent)) {
-        t = waiting; // trả lời câu hỏi treo: cùng một lệnh
+      const waiting = list.findLast((t) => t.state === "wait");
+      let t = findTurn(f.turn);
+      if (!t && waiting && (GENERIC_ANSWER.has(f.intent) || waiting.intent === f.intent)) {
+        t = waiting;
         t.turns.push(f.turn);
-        if (NEGATIVE_ANSWER.has(f.intent)) { t.state = "cancelled"; clearTimeout(t.timer); return emit(t); }
-        t.args = mainArg(t.intent, { ...t.params, ...params }) || t.args;
-        t.params = { ...t.params, ...params };
         t.turn = f.turn;
-      } else {
-        if (waiting) { waiting.state = "cancelled"; emit(waiting); }
+        if (NEGATIVE_ANSWER.has(f.intent)) return setState(t, "cancelled");
+        t.params = { ...t.params, ...params };
+        t.args = mainArg(t.intent, t.params) || t.args;
+      } else if (!t) {
+        if (waiting) setState(waiting, "cancelled");
         const spec = PHONE_INTENTS[f.intent];
-        t = { id: f.turn, turn: f.turn, turns: [f.turn], intent: f.intent, name: spec?.[0] || f.intent, icon: spec?.[1] || "i-smartphone", params, args: mainArg(f.intent, params), result: "", at: Date.now(), state: "sent" };
-        list.push(t);
-        while (list.length > 8) list.shift();
+        t = { turn: f.turn, turns: [f.turn], intent: f.intent, name: spec?.[0] || f.intent, icon: spec?.[1] || "i-smartphone", params, args: mainArg(f.intent, params), result: "", at: Date.now() };
+        add(t);
       }
-      t.state = f.pending ? "wait" : "sent";
-      t.sentAt = performance.now();
-      clearTimeout(t.timer);
-      if (t.state === "sent") t.timer = setTimeout(() => { if (open(t)) { t.state = "late"; emit(t); } }, LATE_MS);
-      emit(t);
+      this.link(f);
+      setState(t, f.pending ? "wait" : "received");
     },
-    /** `reply_end` của lượt đã gửi lệnh: server đã đọc xong câu mở đầu, điện thoại đang làm. */
+    link(f) {
+      const t = findTurn(f.turn);
+      if (t && typeof f.request_id === "string" && f.request_id) t.request = f.request_id;
+    },
+    say(turn, text) {
+      if (!text || !turn) return;
+      const request = resultTurn(turn);
+      let t = request ? findRequest(request) : findTurn(turn);
+      if (request && !t) {
+        t = { request, turns: [], name: "Kết quả từ điện thoại", icon: "i-smartphone", state: "result", result: "", at: Date.now() };
+        add(t);
+      }
+      if (!t) return;
+      if (t.speechTurn !== turn) {
+        t.speechTurn = turn;
+        t.speech = [];
+      }
+      t.speech.push(text);
+      const state = spokenState(text);
+      if (request || state) {
+        t.result = t.speech.join(" ");
+        // Câu chờ có thể là cả lượt result riêng; hiện ngay, kể cả chưa có reply_end.
+        if (state === "doing") setState(t, state);
+        else emit(t);
+      }
+    },
     replyEnd(turn) {
-      for (const t of list) if (t.turns.at(-1) === turn && t.state === "sent") { t.state = "doing"; emit(t); }
+      const request = resultTurn(turn);
+      const t = request ? findRequest(request) : findTurn(turn);
+      if (!t || t.speechTurn !== turn || !t.speech.length) return;
+      const state = t.speech.map(spokenState).filter(Boolean).at(-1);
+      if (state && state !== t.state) setState(t, state);
+      t.speech = [];
     },
-    /** Câu `result-*`: kết quả của lệnh mở lâu nhất. */
-    result(text) {
-      const t = list.find(open) ?? list.find((x) => x.state === "late");
-      if (!t) return;
-      clearTimeout(t.timer);
-      t.result = t.result ? `${t.result} ${text}` : text;
-      t.state = ERROR_RE.test(text) ? "error" : "done";
-      emit(t);
-    },
-    callState(f) {
-      const t = [...list].reverse().find((x) => x.intent === "contact_call" || x.intent === "call" || x.intent === "emergency_call");
-      if (!t) return;
-      const peer = f.peer ? ` · ${f.peer}` : "";
-      if (f.state === "ended") {
-        clearTimeout(t.timer);
-        const failed = f.reason && /fail|reject|busy|timeout|error|declin/i.test(f.reason);
-        t.state = failed ? "error" : "done";
-        t.result = failed ? `Cuộc gọi không thành (${f.reason})` : t.result || "Cuộc gọi đã kết thúc";
-        t.live = failed ? "" : "Cuộc gọi đã kết thúc";
-      } else if (f.state) {
-        clearTimeout(t.timer);
-        t.state = f.state === "active" ? "done" : "doing";
-        t.live = f.state === "active" ? `Đang trong cuộc gọi${peer}` : `Đang đổ chuông${peer}`;
+    detach() {
+      for (const t of list) {
+        t.detached = true;
+        if (open(t) || t.state === "wait") setState(t, "late");
       }
-      emit(t);
     },
+
   };
 })();
 
@@ -369,6 +419,7 @@ function freshEvidence() {
 const history = (() => {
   const root = $("history");
   const jump = $("jump");
+  const entries = [];
   const groups = new Map(); // id -> nhóm của lượt (hoặc kết quả)
   let pendingGroup = null; // lượt đang chờ trả lời ở lượt sau
   let liveGroup = null;
@@ -395,12 +446,20 @@ const history = (() => {
     if (pinned) root.scrollTop = root.scrollHeight;
     else { unseen = true; syncJump(); }
   };
-  const add = (el) => {
+  const add = (g) => {
     $("history-empty")?.remove();
-    root.append(el);
-    const n = root.querySelectorAll(".turn").length;
+    root.append(g.el);
+    entries.push(g);
+    if (entries.length > 160) {
+      const old = entries.shift();
+      old.el.remove();
+      old.link?.remove();
+      if (groups.get(old.key) === old) groups.delete(old.key);
+      if (pendingGroup === old) pendingGroup = null;
+      if (liveGroup === old) liveGroup = null;
+    }
     $("turn-count").hidden = false;
-    $("turn-count").textContent = `${n} mục`;
+    $("turn-count").textContent = `${entries.length} mục`;
   };
 
   const row = (cls, label, body) => {
@@ -440,20 +499,36 @@ const history = (() => {
   }
 
   return {
-    startTurn(id) {
+    has(id) { return groups.has(id); },
+    detach() {
+      if (pendingGroup) {
+        pendingGroup.pending.dataset.answered = "1";
+        pendingGroup.pending.append(" · Phiên kính đã ngắt");
+      }
+      for (const g of groups.values()) {
+        if (!g.ended && g.userBody?.textContent === "Đang nghe…") g.userBody.textContent = "Lượt đã ngắt";
+      }
+      pendingGroup = liveGroup = null;
+      groups.clear();
+    },
+    startTurn(id, midway = false) {
+      if (!id || groups.has(id)) return;
       stick(() => {
-        if (pendingGroup) {
+        const title = midway ? "Bắt đầu xem giữa lượt" : `Lượt ${++seq}`;
+        const g = newGroup("turn", title);
+        if (pendingGroup && !midway) {
           // Lượt trước còn câu hỏi treo: nối bằng đường kẻ để thấy đây là một cuộc hội thoại nhiều lượt.
-          add(h("div", "link", h("span", "", "Trả lời câu hỏi trên")));
+          g.link = h("div", "link", h("span", "", "Trả lời câu hỏi trên"));
+          root.append(g.link);
           pendingGroup.pending.dataset.answered = "1";
           pendingGroup = null;
         }
-        const g = newGroup("turn", `Lượt ${++seq}`);
-        g.userBody = h("p", "", "Đang nghe…");
+        g.key = id;
+        g.userBody = h("p", "", midway ? "Thiếu phần lời người dùng" : "Đang nghe…");
         g.userBodyWrap = h("div", "row-body dim", g.userBody);
         g.user = row("user", "Người dùng nói", g.userBodyWrap);
         g.el.append(g.user);
-        add(g.el);
+        add(g);
         groups.set(id, g);
         liveGroup = null;
       });
@@ -491,11 +566,11 @@ const history = (() => {
       g.photo = url;
       if (g.intent !== undefined && wantsPhoto(g)) stick(() => { addThumb(g, url, "Ảnh lúc bấm nút"); g.photo = null; });
     },
-    latency(id, ms) {
+    latency(id, label) {
       const g = groups.get(id);
       if (!g || g.latChip) return;
-      g.latChip = h("span", "chip lat", icon("i-clock"), `Tiếng đầu ${fmtMs(ms)}`);
-      g.latChip.title = "Từ lúc kính nhả nút tới lúc tiếng trả lời đầu tiên tới (đo ở trang xem)";
+      g.latChip = h("span", "chip lat", icon("i-clock"), label);
+      g.latChip.title = "Từ lúc kính nhả nút tới khi trang xem nhận lệnh clip hoặc gói âm đầu";
       g.badges.append(g.latChip);
     },
     /** Trạng thái lệnh gửi điện thoại của lượt (khung `trace` làn D, `reply_end`, kết quả `result-*`). */
@@ -507,7 +582,7 @@ const history = (() => {
         if (t.result) body.append(h("span", "cmd-text quote", `“${t.result}”`));
         const r = row("cmd", "Điện thoại", body);
         if (g.cmdRow) g.cmdRow.replaceWith(r);
-        else (g.sv && g.sv.after(r)) || (g.intentRow || g.user).after(r);
+        else (g.sv || g.intentRow || g.user).after(r);
         g.cmdRow = r;
       });
     },
@@ -519,18 +594,22 @@ const history = (() => {
     say(turn, text) {
       if (!text) return;
       stick(() => {
-        const base = String(turn || "").replace(/\.\d+$/, "");
-        const result = base.startsWith("result-");
-        let g = groups.get(base) || groups.get(turn);
+        const id = String(turn || "");
+        const result = id.startsWith("result-");
+        const base = result ? id.replace(/\.\d+$/, "") : id;
+        const resultTitle = base.startsWith("result-msg-") ? "Tin nhắn đến"
+          : base.startsWith("result-call-") ? "Thông báo cuộc gọi" : "Kết quả từ điện thoại";
+        let g = groups.get(base);
         // Live mang id lượt đã mở nó: sau reply_end phải sang thẻ riêng, nếu không
         // nó chui lên thẻ cũ (sai thứ tự thời gian) và phình mãi.
         if (g && g.ended && !result) g = null;
         if (!g) {
           if (!result && liveGroup && liveGroup.turn === base) g = liveGroup;
           else {
-            g = newGroup(result ? "result" : "live", result ? "Kết quả từ điện thoại" : "Kính nói · trực tiếp");
+            g = newGroup(result ? "result" : "live", result ? resultTitle : "Kính nói · trực tiếp");
             g.turn = base;
-            add(g.el);
+            g.key = result ? base : null;
+            add(g);
             if (result) groups.set(base, g); else liveGroup = g;
           }
         }
@@ -546,11 +625,11 @@ const history = (() => {
           p.dataset.text = text;
           g.svBody.append(p);
           if (g.kind === "live") {
+            if (g.svBody.children.length > 40) g.svBody.firstElementChild.remove();
             const ev = freshEvidence();
             if (ev && ev.at > g.thumbAt) addThumb(g, ev.url, ev.label);
           }
         }
-        if (result) tasks.result(text);
       });
     },
   };
@@ -568,20 +647,22 @@ function taskCard(t) {
   card.dataset.state = t.state;
   if (t.args) card.append(h("p", "task-arg", t.args));
   if (t.result) card.append(h("p", "task-res", `“${t.result}”`));
-  if (t.live) card.append(h("p", "ph-live", t.live));
   const when = new Date(t.at).toLocaleTimeString("vi-VN", { hour12: false });
   card.append(h("p", "task-meta mono", `${when} · ${CMD_STATE[t.state]?.[1] || ""}`));
   return card;
 }
 
-function renderPhone() {
+function renderPhone(t) {
   const box = $("ph-tasks");
-  box.replaceChildren();
-  if (!tasks.list.length) {
-    box.append(h("p", "ph-empty", "Chưa có lệnh nào gửi điện thoại."));
+  if (!t) {
+    if (!tasks.list.length && !box.firstChild) box.append(h("p", "ph-empty", "Chưa có tác vụ điện thoại."));
     return;
   }
-  for (const t of [...tasks.list].reverse()) box.append(taskCard(t));
+  box.querySelector(".ph-empty")?.remove();
+  const card = taskCard(t);
+  if (t.card) t.card.replaceWith(card);
+  else box.prepend(card);
+  t.card = card;
 }
 /** Luồng màn hình thật: bật khi serve.py chạy với --phone-mirror và điện thoại nối adb. */
 const phoneMirror = (() => {
@@ -622,13 +703,28 @@ renderPhone();
 // ---------------------------------------------------------------------------
 
 let lastModes = null;
+let modeFrame = {};
+let currentCall = null;
+
+function showCall(f) {
+  const next = updateCall(currentCall, f);
+  if (next === currentCall) return;
+  currentCall = next;
+  $("ph-call").hidden = false;
+  $("ph-call-text").textContent = callText(next);
+  showMode({ ...modeFrame, call: next.state });
+}
+
 function showMode(f) {
-  const on = { obstacle: !!f.obstacle, ocr: !!f.ocr, nav: !!f.navigating, music: !!f.music, call: !!f.call };
+  modeFrame = f;
+  const on = { obstacle: !!f.obstacle, ocr: !!f.ocr, nav: !!f.navigating, music: !!f.music, call: Object.hasOwn(CALL_PHASE, f.call) };
   for (const li of document.querySelectorAll("#modes .mode")) {
     const k = li.dataset.mode;
     li.dataset.on = on[k] ? "1" : "0";
-    li.querySelector(".sr").textContent = on[k] ? "đang bật" : "đang tắt";
-    if (k === "call") $("call-who").textContent = typeof f.call === "string" && f.call ? ` · ${f.call}` : "";
+    const label = on[k] ? "Bật" : "Tắt";
+    const state = li.querySelector(".mode-state");
+    if (state.textContent !== label) state.textContent = label;
+    if (k === "call") $("call-who").textContent = on.call ? ` · ${CALL_PHASE[f.call]}` : "";
   }
   const names = [...document.querySelectorAll('#modes .mode[data-on="1"] .mode-name')].map((e) => e.textContent.trim());
   const sig = names.join("|");
@@ -638,6 +734,9 @@ function showMode(f) {
   }
 }
 function resetMode() {
+  currentCall = null;
+  $("ph-call").hidden = true;
+  $("ph-call-text").textContent = "";
   showMode({});
 }
 
@@ -652,7 +751,15 @@ const stats = {
     while (this.recv.length && now - this.recv[0] > 3000) this.recv.shift();
   },
   onResult() {
-    this.recv.push(performance.now());
+    const now = performance.now();
+    this.trim(now);
+    this.recv.push(now);
+    if (this.recv.length === 1) this.render();
+  },
+  start({ size, fps, quality }) {
+    this.recv = [];
+    this.cmd = [`${String(size || "?").toUpperCase()} · ${fps || "?"} fps`, quality == null ? "" : `JPEG ${quality}`].filter(Boolean).join(" · ");
+    this.render();
   },
   clear() {
     this.recv = [];
@@ -660,12 +767,15 @@ const stats = {
   },
   render() {
     const now = performance.now();
+    if (capture.since !== null) $("capture-time").textContent = fmtSec((now - capture.since) / 1000);
     this.trim(now);
     const fpsEl = $("stat-fps");
-    const fps = this.recv.length > 1 ? (this.recv.length - 1) / ((this.recv[this.recv.length - 1] - this.recv[0]) / 1000) : 0;
+    const span = this.recv.at(-1) - this.recv[0];
+    const fps = span > 0 ? (this.recv.length - 1) * 1000 / span : 0;
     const active = this.cmd !== "" || this.recv.length > 0;
     fpsEl.dataset.stale = active ? "0" : "1";
-    fpsEl.textContent = !active ? "live: tắt" : `live${this.cmd ? ` ${this.cmd}` : ""} · server xử lý ${fmtNum(fps)} fps`;
+    const text = !active ? "live: tắt" : `live${this.cmd ? ` ${this.cmd}` : ""} · ${this.recv.length ? `server xử lý ${fmtNum(fps)} fps` : "Chờ khung từ server"}`;
+    if (fpsEl.textContent !== text) fpsEl.textContent = text;
     renderSource();
   },
 };
@@ -676,11 +786,14 @@ setInterval(() => stats.render(), 500);
 // ---------------------------------------------------------------------------
 
 // `det`/`ocr` đi cùng khung JPEG nó được tính trên nên box gắn với khung chứ không có hạn dùng riêng.
-const pov = { bmp: null, src: "", at: 0, det: null, ocr: null };
+const pov = { bmp: null, src: "", at: 0, det: null, ocr: null, missing: false };
 const overlay = $("overlay");
 let dpr = 1;
 
-const decodeJpeg = (bytes) => createImageBitmap(new Blob([bytes], { type: "image/jpeg" })).catch(() => null);
+async function decodeJpeg(bytes) {
+  try { return await createImageBitmap(new Blob([bytes], { type: "image/jpeg" })); }
+  catch { return null; }
+}
 
 function sizeOverlay() {
   dpr = window.devicePixelRatio || 1;
@@ -771,6 +884,7 @@ function setPov(bmp, src, extra = {}) {
     pov.src = src;
     pov.at = performance.now();
     pov.det = pov.ocr = null;
+    pov.missing = false;
     $("stage").dataset.frame = "1";
     $("stat-size").textContent = `${bmp.width}×${bmp.height}`;
   }
@@ -780,17 +894,20 @@ function setPov(bmp, src, extra = {}) {
 }
 
 function renderSource() {
-  const stale = !!pov.bmp && pov.src === "live" && performance.now() - pov.at > STALE_MS;
+  const stale = pov.missing || !!pov.bmp && pov.src === "live" && performance.now() - pov.at > STALE_MS;
   $("stage").dataset.stale = stale ? "1" : "0";
   $("stat-size").hidden = !pov.bmp;
   const el = $("stat-src");
-  el.hidden = !pov.bmp;
-  el.textContent = stale ? "Khung cuối, kính đã ngừng gửi" : pov.src === "turn" ? "Ảnh kính gửi lúc bấm nút" : "Khung live server vừa xử lý";
+  el.hidden = !pov.bmp && !pov.missing;
+  const label = stale ? "Chưa có khung live mới từ server"
+    : pov.src === "turn" ? "Ảnh kính gửi lúc bấm nút"
+    : pov.src === "capture" ? "Ảnh độ phân giải cao server đã nhận" : "Khung live server vừa xử lý";
+  if (el.textContent !== label) el.textContent = label;
 }
 
 function clearPov() {
   pov.bmp?.close?.();
-  Object.assign(pov, { bmp: null, src: "", at: 0, det: null, ocr: null });
+  Object.assign(pov, { bmp: null, src: "", at: 0, det: null, ocr: null, missing: false });
   $("stage").dataset.frame = "0";
   $("stat-size").textContent = "--";
   drawOverlay();
@@ -806,9 +923,42 @@ const CUE_VI = {
   move_closer: ["Lại gần", "i-zoom-in"],
   move_away: ["Ra xa", "i-zoom-out"],
   hold_still: ["Giữ yên", "i-hand"],
+  ocr_start: ["Đưa chữ vào giữa khung", "i-text"],
+  received: ["Tín hiệu đã nhận lệnh", "i-check"],
+  nav_alert_on: ["Bật cảnh báo vật cản", "i-shield"],
+  nav_alert_off: ["Tắt cảnh báo vật cản", "i-shield"],
   ocr_no_text: ["Không thấy chữ", "i-eye"],
   ocr_nothing_to_reread: ["Chưa có gì để đọc lại", "i-eye"],
-  captured: ["Đã chụp ảnh nét", "i-camera"],
+};
+
+const CAPTURE_WIDTHS = { qqvga: 160, qvga: 320, hqvga: 240, vga: 640, svga: 800, xga: 1024, sxga: 1280, uxga: 1600 };
+const capture = {
+  since: null,
+  start(size) {
+    const width = CAPTURE_WIDTHS[size];
+    const label = size ? ` ${size.toUpperCase()}${width ? ` · ${width}×${width * 3 / 4}` : ""}` : "";
+    this.since ??= performance.now();
+    $("capture-status").hidden = false;
+    $("capture-text").textContent = `Đang chờ ảnh nét${label}`;
+    $("capture-time").textContent = fmtSec((performance.now() - this.since) / 1000);
+  },
+  received(f) {
+    this.since = null;
+    $("capture-status").hidden = false;
+    $("capture-text").textContent = `Server đã nhận ảnh ${f.capture_size.toUpperCase()} · ${f.w}×${f.h}`;
+    $("capture-time").textContent = fmtMs(f.capture_ms);
+  },
+  end() {
+    if (this.since === null) return;
+    this.since = null;
+    $("capture-text").textContent = "Đã kết thúc yêu cầu ảnh";
+  },
+  clear() {
+    this.since = null;
+    $("capture-status").hidden = true;
+    $("capture-text").textContent = "";
+    $("capture-time").textContent = "";
+  },
 };
 
 const DIR_VI = { left: "bên trái", center: "phía trước", right: "bên phải" };
@@ -831,56 +981,74 @@ function retrigger(el, cls, ms) {
 
 function ocrChip(cue) {
   const [text, icon] = CUE_VI[cue] || [cue, "i-eye"];
-  showFor("ocr", $("ocr-chip"), 2200, () => {
+  const chip = $("ocr-chip");
+  if (!chip.hidden && $("ocr-text").textContent === text) return;
+  showFor("ocr", chip, 2200, () => {
     $("ocr-text").textContent = text;
     $("ocr-icon").setAttribute("href", `#${icon}`);
   });
 }
 
-function onDet(f, bmp) {
-  stats.onResult();
-  setPov(bmp, "live", { det: { boxes: Array.isArray(f.boxes) ? f.boxes : [] } });
-  if (f.sent && f.hazard) {
-    const { level, dir, kind } = f.hazard;
-    retrigger($("ring"), `go${Math.min(3, Math.max(1, level))}`, 1500);
+let pendingHazard = null;
+function renderHazard(f) {
+  const { level, dir } = f;
+  if (![1, 2, 3].includes(level)) return null;
+  const label = hazardText(f);
+  retrigger($("ring"), `go${level}`, 1500);
+  showFor("hz", $("hz"), 1800, () => {
     const hz = $("hz");
-    showFor("hz", hz, 1800, () => {
-      hz.dataset.dir = DIR_VI[dir] ? dir : "center";
-      hz.dataset.level = String(level);
-      $("hz-icon").setAttribute("href", `#${DIR_ICON[dir] || "i-arrow-up"}`);
-      $("hz-text").textContent = `Mức ${level} · ${kind} ${DIR_VI[dir] || ""}`.trim();
-    });
-    speaker.beep(level, dir);
-    const url = makeThumb(pov.bmp, paintDet(pov.det?.boxes || []));
-    if (url) evidence.hazard = { url, at: performance.now(), label: `Cảnh báo mức ${level} · ${kind} ${DIR_VI[dir] || ""}`.trim() };
-    hazardLog(f.hazard, url);
-  }
-}
-
-function hazardLog({ level, dir, kind }, thumb) {
+    hz.dataset.dir = DIR_VI[dir] ? dir : "center";
+    hz.dataset.level = String(level);
+    $("hz-icon").setAttribute("href", `#${DIR_ICON[dir] || "i-arrow-up"}`);
+    $("hz-text").textContent = label;
+    $("hz-live").replaceChildren(label);
+  });
+  speaker.beep(level, dir);
   const list = $("hlog");
   list.querySelector(".empty")?.remove();
-  let pic;
-  if (thumb) {
-    pic = h("img", "hthumb");
-    pic.src = thumb;
-    pic.alt = `Khung hình lúc cảnh báo ${kind}`;
-  } else pic = h("span", "hthumb none");
-  list.prepend(
-    h("li", "", pic, h("span", "t", clock()), h("span", `lv lv-${level}`, `L${level}`), h("span", "what", `${kind} · ${DIR_VI[dir] || dir}`)),
-  );
+  const pic = h("span", "hthumb none");
+  const item = h("li", "", pic, h("span", "t", clock()), h("span", `lv lv-${level}`, `L${level}`),
+    h("span", "what", label.replace(/^Mức \d+ · /, "")));
+  list.prepend(item);
   while (list.children.length > 30) list.lastChild.remove();
+  return { frame: f, label, pic, item, at: performance.now() };
+}
+
+function detHazard(f) {
+  const pending = pendingHazard;
+  pendingHazard = null;
+  if (!f.sent || !f.hazard) return null;
+  // VH gửi hazard trước det của cảnh báo ấy. det cũ vẫn chạy nếu không có hazard riêng.
+  const same = pending && ["level", "dir", "kind"].every((k) => pending.frame[k] === f.hazard[k]);
+  return same ? pending : renderHazard(f.hazard);
+}
+
+function onDet(f, bmp, alert) {
+  const det = bmp ? { boxes: Array.isArray(f.boxes) ? f.boxes : [] } : null;
+  paintFrame(bmp, { det });
+  if (!alert || !bmp) return;
+  const url = makeThumb(bmp, paintDet(det.boxes));
+  if (!url) return;
+  const pic = h("img", "hthumb");
+  pic.src = url;
+  pic.alt = alert.label;
+  if (alert.item.isConnected) alert.pic.replaceWith(pic);
+  if (!evidence.hazard || evidence.hazard.at <= alert.at) evidence.hazard = { url, at: alert.at, label: alert.label };
+}
+
+function isCapturedFrame(f) {
+  // Trước L6, capture:true là vừa yêu cầu chụp, kể cả khi có JPEG VGA đi kèm.
+  return f.capture === true && Object.hasOwn(CAPTURE_WIDTHS, f.capture_size) &&
+    Number.isFinite(f.capture_ms) && f.capture_ms >= 0 && f.w > 0 && f.h > 0;
 }
 
 function onOcr(f, bmp) {
-  stats.onResult();
-  setPov(bmp, "live", { ocr: { w: f.w || 1, h: f.h || 1, boxes: Array.isArray(f.boxes) ? f.boxes : [] } });
-  if (f.cue) ocrChip(f.cue);
+  const ocr = bmp ? { w: f.w || 1, h: f.h || 1, boxes: Array.isArray(f.boxes) ? f.boxes : [] } : null;
+  const received = isCapturedFrame(f);
+  paintFrame(bmp, { ocr }, received ? "capture" : "live");
   if (f.capture) {
-    const url = makeThumb(pov.bmp, pov.ocr ? paintOcr(pov.ocr) : undefined);
-    if (url) evidence.ocr = { url, at: performance.now(), label: "Ảnh chụp để đọc chữ" };
-    retrigger($("flash"), "go", 400);
-    if (!f.cue) ocrChip("captured");
+    const url = makeThumb(bmp, ocr ? paintOcr(ocr) : undefined);
+    if (url) evidence.ocr = { url, at: performance.now(), label: received ? "Ảnh OCR server đã nhận" : "Khung dùng để căn chữ" };
   }
 }
 
@@ -896,11 +1064,17 @@ function setConn(state, text) {
   renderEmpty();
 }
 
-const glasses = { online: false, device: "" };
+const glasses = { online: false, device: "", session: "" };
 
-function setGlasses(online, device = "") {
+function setGlasses(online, device = "", sessionId = "") {
+  const changed = glasses.online && online &&
+    ((device && glasses.device && device !== glasses.device) ||
+     (sessionId && glasses.session && sessionId !== glasses.session));
+  if (changed) resetGlassesState();
+  if (!online || changed) glasses.session = "";
+  if (sessionId && online) glasses.session = sessionId;
   glasses.online = online;
-  glasses.device = online ? device : glasses.device;
+  if (device) glasses.device = device;
   const el = $("glasses");
   el.dataset.state = online ? "on" : "off";
   el.querySelector(".dot").dataset.state = online ? "ok" : "off";
@@ -929,6 +1103,34 @@ function renderEmpty() {
 // Trạng thái lượt hiện tại: id do KÍNH sinh (turn_start), trang chỉ quan sát.
 const cur = { id: null, pressAt: 0, releaseAt: 0, firstAudio: false, said: 0, listening: false, tick: 0 };
 
+let replyAudioTurn = null;
+const replyDetail = () => timeline.el("reply").querySelector(".step-detail");
+
+function clearReplyHint(detail) {
+  if (detail.firstChild?.nodeType === 3) detail.firstChild.remove();
+}
+
+function firstAudio(turn, source) {
+  if (turn !== cur.id || cur.firstAudio || !cur.releaseAt) return;
+  cur.firstAudio = true;
+  const label = `${source} · ${fmtMs(performance.now() - cur.releaseAt)}`;
+  const detail = replyDetail();
+  clearReplyHint(detail);
+  const item = pill(label, true);
+  item.title = "Từ lúc kính nhả nút tới lúc trang xem nhận khung";
+  detail.append(item);
+  history.latency(turn, label);
+}
+
+function observeMidTurn(id) {
+  if (!id || id.startsWith("result-") || history.has(id)) return;
+  history.startTurn(id, true);
+  if (!cur.id) {
+    Object.assign(cur, { id, pressAt: 0, releaseAt: 0, firstAudio: false, said: 0 });
+    timeline.reset();
+  }
+}
+
 function listening(on) {
   cur.listening = on;
   clearInterval(cur.tick);
@@ -945,8 +1147,21 @@ function listening(on) {
 }
 
 function resetGlassesState() {
+  pictureSession++;
+  replyAudioTurn = null;
+  resetLiveFrames();
+  clearPov();
+  evidence.ocr = evidence.hazard = null;
   listening(false);
+  capture.clear();
+  tasks.detach();
+  history.detach();
+  Object.assign(cur, { id: null, pressAt: 0, releaseAt: 0, firstAudio: false, said: 0 });
+  timeline.reset();
   stats.clear();
+  stats.render();
+  for (const id of ["ocr-chip", "hz"]) $(id).hidden = true;
+  $("hz-live").textContent = "";
   resetMode();
   speaker.stop();
 }
@@ -964,16 +1179,63 @@ function wsUrl() {
   return `${scheme}://${location.host}${b.startsWith("/") ? b : `/${b}`}${tail}`;
 }
 
-let pendingFrame = null; // JPEG 0x04 đang giải mã: JSON det/ocr ngay sau nó là của khung này
-let frameChain = Promise.resolve(); // det/ocr xử lý lần lượt theo đúng thứ tự tới
+let pendingFrame = null; // JPEG và det/ocr đi liền nhau trong một gói observer.
+let pictureSeq = 0, pictureSession = 0, newestPov = 0;
+let liveFrames = { busy: false, latest: null, evidence: null };
+
+function resetLiveFrames() {
+  pendingFrame = null;
+  pendingHazard = null;
+  liveFrames = { busy: false, latest: null, evidence: null };
+}
+
+function paintFrame(bmp, overlays, source = "live") {
+  if (bmp) setPov(bmp, source, overlays);
+  else setPov(null, "live", { det: null, ocr: null, missing: true });
+}
+
+async function drainFrames(queue) {
+  queue.busy = true;
+  try {
+    while (queue === liveFrames && (queue.latest || queue.evidence)) {
+      const frame = queue.evidence || queue.latest;
+      if (queue.latest === frame) queue.latest = null;
+      if (queue.evidence === frame) queue.evidence = null;
+      const bmp = frame.bytes ? await decodeJpeg(frame.bytes) : null;
+      if (queue !== liveFrames || frame.seq < newestPov || (frame.f.t === "ocr" && frame.turn !== cur.id)) {
+        bmp?.close?.();
+        continue;
+      }
+      newestPov = frame.seq;
+      try {
+        if (frame.f.t === "det") onDet(frame.f, bmp, frame.alert);
+        else onOcr(frame.f, bmp);
+      } catch (err) {
+        if (bmp && pov.bmp !== bmp) bmp.close();
+        console.warn("Không thể vẽ khung live", err);
+      }
+    }
+  } finally {
+    queue.busy = false;
+  }
+}
+
+function enqueueFrame(f, bytes) {
+  const frame = { f, bytes, turn: cur.id, seq: ++pictureSeq, alert: f.t === "det" ? detHazard(f) : null };
+  liveFrames.latest = frame;
+  // Giữ thêm một khung có sự kiện nếu hình thường mới hơn tới lúc decoder bận.
+  if (f.capture || f.sent) liveFrames.evidence = frame;
+  if (!liveFrames.busy) void drainFrames(liveFrames);
+}
 
 const session = {
-  ws: null, ready: false, retry: 0, retryTimer: null, pingTimer: null, stopped: false,
+  ws: null, ready: false, retry: 0, retryTimer: null, pingTimer: null, stopped: false, watch: "",
   get open() { return this.ws?.readyState === WebSocket.OPEN; },
 
   connect() {
     clearTimeout(this.retryTimer);
     this.stopped = false;
+    this.watch = "";
     this.ready = false;
     setConn("wait", "Đang kết nối…");
     let ws;
@@ -990,7 +1252,11 @@ const session = {
       if (device) hello.device = device;
       ws.send(JSON.stringify(hello));
     };
-    ws.onmessage = (e) => (typeof e.data === "string" ? this.onText(e.data) : this.onBinary(new Uint8Array(e.data)));
+    ws.onmessage = (e) => {
+      if (this.ws !== ws) return;
+      if (typeof e.data === "string") this.onText(e.data);
+      else this.onBinary(new Uint8Array(e.data));
+    };
     ws.onclose = (e) => {
       if (this.ws !== ws) return;
       this.onClose(e.code);
@@ -1004,6 +1270,8 @@ const session = {
     const ws = this.ws;
     this.ws = null;
     this.ready = false;
+    setGlasses(false);
+    resetGlassesState();
     try { ws?.close(1000); } catch { /* đã đóng */ }
   },
 
@@ -1013,12 +1281,13 @@ const session = {
     this.ws = null;
     setGlasses(false);
     resetGlassesState();
-    if (this.stopped) return;
-    if (code === 4401) return setConn("down", "Token sai hoặc thiếu. Mở Cài đặt để nhập token");
-    if (code === 4400) return setConn("down", "Server từ chối khung hello (lỗi giao thức)");
+    if (this.stopped || this.watch === "*") return;
+    if (code === 4401) return setConn("down", "Token sai hoặc thiếu (4401). Mở Cài đặt để nhập token");
+    if (code === 4400) return setConn("down", "Server từ chối khung hello (4400)");
     // Lùi dần 0,5 -> 8 s, nhiễu ±20%.
     const wait = Math.min(8000, 500 * 2 ** this.retry++) * (0.8 + Math.random() * 0.4);
-    setConn("down", `Mất kết nối. Thử lại sau ${fmtNum(wait / 1000)} s`);
+    const reason = code === 1009 ? "Gói dữ liệu quá cỡ (1009)" : `Mất kết nối (${code})`;
+    setConn("down", `${reason}. Thử lại sau ${fmtNum(wait / 1000)} s`);
     this.retryTimer = setTimeout(() => this.connect(), wait);
   },
 
@@ -1027,30 +1296,34 @@ const session = {
   },
 
   onBinary(buf) {
+    if (this.watch === "*") return;
+    pendingFrame = null;
     if (buf.length < 2) return;
     switch (buf[0]) {
-      case 0x01: // ảnh kính gửi lúc bấm nút
+      case 0x01: { // Giữ id ngay lúc nhận vì giải mã có thể kéo dài qua lượt sau.
+        const id = cur.id, deviceSession = pictureSession, seq = ++pictureSeq;
         decodeJpeg(buf.subarray(1)).then((bmp) => {
           if (!bmp) return;
-          setPov(bmp, "turn");
-          history.photo(cur.id, makeThumb(bmp));
-        });
+          if (deviceSession !== pictureSession) { bmp.close(); return; }
+          try {
+            history.photo(id, makeThumb(bmp));
+            if (seq >= newestPov && id === cur.id) {
+              newestPov = seq;
+              setPov(bmp, "turn");
+            }
+          } finally {
+            if (pov.bmp !== bmp) bmp.close();
+          }
+        }).catch((err) => console.warn("Không thể vẽ ảnh lượt", err));
         break;
-      case 0x04: // khung live server vừa xử lý; JSON det/ocr của nó đến ngay sau
-        pendingFrame = decodeJpeg(buf.subarray(1));
+      }
+      case 0x04:
+        pendingFrame = buf.subarray(1);
         break;
       case 0x02: // tiếng server trả về kính
-        if (!cur.firstAudio && cur.releaseAt) {
-          cur.firstAudio = true;
-          const d = timeline.el("reply").querySelector(".step-detail");
-          const ttfa = performance.now() - cur.releaseAt;
-          const tp = pill(`tiếng đầu sau ${fmtMs(ttfa)}`, true);
-          tp.title = "Đo ở trang xem, từ lúc kính nhả nút";
-          d.append(tp);
-          history.latency(cur.id, ttfa);
-        }
+        if (replyAudioTurn) firstAudio(replyAudioTurn, "Gói âm đầu");
         speaker.push(buf.subarray(1));
-        if (settings.sound && media.ctx?.state === "suspended") setNote("Chạm vào trang một lần để bật âm thanh.");
+        if (settings.sound && $("note").hidden && media.ctx?.state === "suspended") setNote("Chạm vào trang một lần để bật âm thanh.");
         break;
       default: break;
     }
@@ -1058,22 +1331,36 @@ const session = {
 
   onText(raw) {
     let f;
-    try { f = JSON.parse(raw); } catch { return; }
+    try { f = JSON.parse(raw); } catch { pendingFrame = null; return; }
+    if (this.watch === "*" && f.t !== "hello_ok") return;
+    const frame = pendingFrame;
+    pendingFrame = null;
     switch (f.t) {
       case "hello_ok":
+        this.watch = f.watch || "";
+        if (this.watch === "*") {
+          this.ready = false;
+          setConn("down", "Chọn mã kính trong Cài đặt để bắt đầu xem");
+          this.ws?.close(1000);
+          break;
+        }
         this.ready = true;
         this.retry = 0;
         setConn("ok", "Đã nối server · đang xem");
-        setGlasses(!!f.glasses);
+        setGlasses(!!f.glasses, this.watch);
         clearInterval(this.pingTimer);
         this.pingTimer = setInterval(() => this.sendJson({ t: "ping" }), PING_MS);
         break;
       case "glasses":
-        setGlasses(!!f.online, f.device);
+        // Khung offline của phiên đã bị thay không được ngắt phiên mới.
+        if (!f.online && f.session && glasses.session && f.session !== glasses.session) break;
+        setGlasses(!!f.online, f.device, f.session);
         if (!f.online) { resetGlassesState(); renderSource(); }
         break;
       case "turn_start": { // kính vừa bấm nút
         speaker.stop();
+        replyAudioTurn = null;
+        capture.clear();
         Object.assign(cur, { id: f.turn, pressAt: performance.now(), releaseAt: 0, firstAudio: false, said: 0 });
         timeline.reset();
         timeline.set("listen", "active", "Kính đang nghe người dùng…");
@@ -1089,16 +1376,18 @@ const session = {
         timeline.set("stt", "active", "Server đang nhận dạng…");
         break;
       case "trace":
+        observeMidTurn(f.turn);
         history.trace(f);
         tasks.trace(f);
         if (f.turn === cur.id) showTrace(f);
         break;
       case "say":
         history.say(f.turn, f.text);
+        tasks.say(f.turn, f.text);
         // Chỉ câu của chính lượt này (trước reply_end); câu live sau đó chỉ vào lịch sử.
         if (f.turn === cur.id && f.text && timeline.el("reply").dataset.state !== "done") {
-          const d = timeline.el("reply").querySelector(".step-detail");
-          if (d.firstChild && d.firstChild.nodeType === 3) d.replaceChildren();
+          const d = replyDetail();
+          clearReplyHint(d);
           cur.said += 1;
           if (cur.said <= 2) d.append(h("span", "quote", `“${f.text}” `));
           else { // câu đọc dài (OCR): timeline chỉ giữ 2 câu đầu, phần còn lại xem ở lịch sử
@@ -1111,24 +1400,69 @@ const session = {
       case "reply_end":
         history.endTurn(f.turn);
         tasks.replyEnd(f.turn);
-        if (f.turn === cur.id) timeline.el("reply").dataset.state = "done";
+        if (f.turn === replyAudioTurn) replyAudioTurn = null;
+        if (f.turn === cur.id) {
+          const detail = replyDetail();
+          clearReplyHint(detail);
+          if (!detail.firstChild) detail.textContent = "Đã kết thúc phần trả lời";
+          timeline.el("reply").dataset.state = "done";
+        }
         break;
       case "det":
       case "ocr": {
-        const frame = pendingFrame;
-        pendingFrame = null;
-        frameChain = frameChain.then(async () => {
-          const bmp = frame ? await frame : null;
-          if (f.t === "det") onDet(f, bmp); else onOcr(f, bmp);
-        });
+        if (f.t === "ocr") {
+          if (f.cue) ocrChip(f.cue);
+          if (isCapturedFrame(f)) capture.received(f);
+          else if (f.capture && capture.since === null) capture.start();
+        }
+        if (frame && !isCapturedFrame(f)) stats.onResult();
+        enqueueFrame(f, frame);
         break;
       }
       case "mode": showMode(f); break;
-      case "cam": stats.cmd = `${f.size || "?"} · ${f.fps || "?"} fps`; stats.render(); break;
-      case "end": stats.cmd = ""; stats.render(); break;
-      case "call_state": tasks.callState(f); break;
-      case "capture": case "hazard": case "reply": case "cue": case "pong": break; // đã thể hiện qua det/ocr/say
-      case "error": setNote(`Server báo lỗi: ${f.code}`); setTimeout(() => setNote(""), 4000); break;
+      case "cam": stats.start(f); break;
+      case "end":
+        resetLiveFrames();
+        if (pov.src === "live") paintFrame(null, {});
+        capture.end();
+        stats.clear();
+        stats.render();
+        showMode({ ...modeFrame, obstacle: false, ocr: false });
+        break;
+      case "call_state":
+        if (f.state === "active") replyAudioTurn = null;
+        showCall(f);
+        break;
+      case "capture": capture.start(typeof f.size === "string" ? f.size : ""); break;
+      case "cue": if (f.id) ocrChip(f.id); break;
+      case "reply": {
+        observeMidTurn(f.turn);
+        tasks.link(f);
+        if (f.turn === cur.id && timeline.el("reply").dataset.state === "wait") {
+          timeline.set("reply", "active", "Kính đang nhận lời đáp…");
+        }
+        replyAudioTurn = f.audio && f.turn === cur.id ? f.turn : null;
+        const cueIds = Array.isArray(f.cues) ? f.cues : [];
+        if (f.turn === cur.id && cueIds.length) {
+          firstAudio(f.turn, "Clip");
+          replyDetail().append(pill(cueIds.map((id) => CUE_VI[id]?.[0] || id).join(" · ")));
+        }
+        break;
+      }
+      case "hazard": pendingHazard = renderHazard(f); break;
+      case "pong": break;
+      case "error": {
+        const note = errorText(f.code);
+        setNote(note, 4000);
+        if (cur.id && timeline.el("reply").dataset.state !== "done") {
+          history.endTurn(cur.id);
+          listening(false);
+          replyAudioTurn = null;
+          cur.id = null;
+          timeline.set("reply", "done", note);
+        }
+        break;
+      }
       default: break;
     }
   },
@@ -1157,7 +1491,7 @@ $("btn-settings").addEventListener("click", () => {
   $("set-base").value = settings.base;
   $("set-token").value = settings.token;
   $("set-device").value = settings.device;
-  $("set-device").placeholder = serverDevice ? `để trống = ${serverDevice}` : "để trống = xem kính đang nối";
+  $("set-device").placeholder = serverDevice ? `để trống = ${serverDevice}` : "nhập mã kính cần xem";
   dlg.showModal();
 });
 $("set-save").addEventListener("click", () => {

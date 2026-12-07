@@ -2,14 +2,16 @@
 // đúng như firmware (hello KHÔNG khai debug: kính thật cũng không khai) nên server coi đây là một cái kính.
 // Trang giám sát của giám khảo (index.html) chỉ xem lại qua `WS /v2/observe`.
 //
-//   kính -> server  hello | turn_start | 0x01 ảnh lượt | 0x03 WAV PCM16 stream | turn_end | 0x04 khung live | ping
+//   kính -> server  hello | turn_start | 0x01 ảnh lượt | 0x03 ADPCM | turn_end | 0x04 khung live | ping
 //   server -> kính  hello_ok | reply | 0x02 ADPCM | reply_end | cam/capture/hazard/end | pong
 //
 // Logic nặng chỉ có ba chỗ: thu âm đẩy dần lên WS, phát ADPCM liên tục bằng WebAudio, gửi khung live theo lệnh
 // `cam`/`capture`. Mọi chữ hiển thị đi qua textContent, không innerHTML.
 
-import { TARGET_RATE, StreamDownsampler, streamingWavHeader, rms } from "./wav.js";
-import { decodeBlocks, BLOCK_ALIGN, SAMPLE_RATE } from "./adpcm.js";
+import { StreamDownsampler, rms } from "./wav.js";
+import { hazardText } from "./hazard-ui.js";
+import { updateCall, callText } from "./call-ui.js";
+import { AdpcmEncoder, decodeBlocks, BLOCK_ALIGN, SAMPLE_RATE } from "./adpcm.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -44,9 +46,21 @@ const settings = loadSettings();
 
 const fmtNum = (x, d = 1) => Number(x).toLocaleString("vi-VN", { minimumFractionDigits: d, maximumFractionDigits: d });
 
-function setNote(text) {
+let noteTimer;
+function setNote(text, timeout) {
+  clearTimeout(noteTimer);
   $("note").textContent = text || "";
   $("note").hidden = !text;
+  if (text && timeout) noteTimer = setTimeout(() => setNote(""), timeout);
+}
+
+function errorText(code) {
+  const messages = {
+    rate_limited: "Quá nhiều lượt liên tiếp. Bạn thử lại sau giây lát.",
+    too_large: "Dữ liệu quá cỡ. Lượt có thể đã bị cắt.",
+    bad_frame: "Server nhận khung không hợp lệ.",
+  };
+  return `${Object.hasOwn(messages, code) ? messages[code] : "Server báo lỗi."} (${code || "không rõ mã"})`;
 }
 function setStatus(text) {
   $("status").textContent = text;
@@ -106,6 +120,7 @@ async function enableCam() {
 function disableCam() {
   media.cam?.getTracks().forEach((t) => t.stop());
   media.cam = null;
+  liveTx.interruptCapture("Camera đã tắt.");
   $("video").srcObject = null;
   $("stage").dataset.video = "0";
   renderToggle("cam", false);
@@ -134,6 +149,7 @@ async function enableMic() {
 
 function disableMic() {
   rec.abort();
+  callMic = null;
   media.src?.disconnect();
   media.src = null;
   media.mic?.getTracks().forEach((t) => t.stop());
@@ -150,7 +166,7 @@ async function buildAudioGraph() {
     await ctx.audioWorklet.addModule(url);
     URL.revokeObjectURL(url);
     media.node = new AudioWorkletNode(ctx, "capture");
-    media.node.port.onmessage = (e) => rec.active && rec.onSamples(e.data);
+    media.node.port.onmessage = (e) => routeMic(e.data);
     const mute = ctx.createGain();
     mute.gain.value = 0; // worklet chỉ chạy khi nối vào đồ thị; gain 0 để khỏi nghe lại tiếng mình
     media.node.connect(mute).connect(ctx.destination);
@@ -162,29 +178,28 @@ async function buildAudioGraph() {
   media.graphReady = true;
 }
 
-/**
- * Cắt giữa video theo tỉ lệ 4:3 (khung kính) rồi vẽ ra canvas `w`x`h`, trả JPEG.
- * Khung xem trước cũng cắt đúng 4:3 nên người xem ở bảng giám sát thấy đúng cái server nhận.
- */
-function grabJpeg(w, quality, maxBytes = Infinity) {
-  const el = $("video");
-  const vw = el.videoWidth, vh = el.videoHeight;
-  if (!media.cam || !vw || !vh) return Promise.resolve(null);
-  let sw = vw, sh = vh, sx = 0, sy = 0;
-  if (vw / vh > 4 / 3) { sw = Math.round(vh * 4 / 3); sx = Math.round((vw - sw) / 2); }
-  else { sh = Math.round(vw * 3 / 4); sy = Math.round((vh - sh) / 2); }
+// Crop 4:3 như kính. Giữ kích thước thật, không phóng to ảnh camera thiếu cỡ.
+function cameraCrop() {
+  const { videoWidth: w, videoHeight: h } = $("video");
+  if (!media.cam || !w || !h) return null;
+  const sw = Math.min(w, Math.round(h * 4 / 3));
+  const sh = Math.min(h, Math.round(w * 3 / 4));
+  return { sw, sh, sx: Math.round((w - sw) / 2), sy: Math.round((h - sh) / 2) };
+}
+
+async function grabJpeg(w, quality, maxBytes = Infinity, crop = cameraCrop()) {
+  if (!crop) return null;
+  const { sw, sh, sx, sy } = crop;
   const outW = Math.min(w, sw), outH = Math.round(outW * 3 / 4);
   const c = document.createElement("canvas"); // mỗi lần một canvas: mã hoá lại bên dưới là bất đồng bộ
   c.width = outW;
   c.height = outH;
-  c.getContext("2d").drawImage(el, sx, sy, sw, sh, 0, 0, outW, outH);
+  c.getContext("2d").drawImage($("video"), sx, sy, sw, sh, 0, 0, outW, outH);
   const encode = (q) => new Promise((resolve) => c.toBlob(resolve, "image/jpeg", q));
-  return (async () => {
-    let q = quality, blob = await encode(q);
-    // Ảnh lớn có thể vượt trần khung: giảm chất lượng dần cho tới khi vừa.
-    while (blob && blob.size > maxBytes && q > 0.3) blob = await encode((q -= 0.12));
-    return blob ? { blob, w: outW, h: outH } : null;
-  })();
+  let q = quality, blob = await encode(q);
+  // Ảnh lớn có thể vượt trần khung: giảm chất lượng dần cho tới khi vừa.
+  while (blob && blob.size > maxBytes && q > 0.3) blob = await encode((q -= 0.12));
+  return blob?.size ? { blob, w: outW, h: outH } : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -197,7 +212,7 @@ const speaker = (() => {
   const live = new Set();
   const PREROLL = 0.2; // như firmware: dựng đệm 0,2 s trước khi phát khối đầu
   return {
-    push(bytes) {
+    push(bytes, inCall = false) {
       const ctx = audioCtx();
       if (ctx.state === "suspended") ctx.resume().catch(() => {});
       let data = bytes;
@@ -212,7 +227,7 @@ const speaker = (() => {
       src.buffer = buf;
       src.connect(ctx.destination);
       const now = ctx.currentTime;
-      if (next < now + 0.02) next = now + PREROLL; // hết hàng đợi: câu mới, dựng lại đệm
+      if (next < now) next = now + (inCall ? 0.02 : PREROLL); // hết hàng đợi: câu mới, dựng lại đệm
       src.start(next);
       next += buf.duration;
       live.add(src);
@@ -255,20 +270,29 @@ const SIZES = { qqvga: 160, qvga: 320, hqvga: 240, vga: 640, svga: 800, xga: 102
 const sizeW = (name, fallback) => SIZES[String(name).toLowerCase()] || fallback;
 
 const liveTx = {
-  timer: null, busy: false, w: 320, fps: 5, q: 0.7, sent: [],
+  timer: null, busy: false, generation: 0, request: 0, capturePending: false, w: 320, fps: 5, q: 0.7, sent: [], mode: null,
   start({ size, fps, quality }) {
-    this.stop();
+    this.interruptCapture("Yêu cầu ảnh đã đổi.");
+    clearInterval(this.timer);
+    this.sent = [];
     this.w = sizeW(size, 320);
     this.fps = Math.max(1, Math.min(15, Number(fps) || 5));
     // `quality` của firmware là thang JPEG ESP32 (nhỏ = nét hơn, 10–63); đổi sang 0..1 của canvas.
     this.q = Math.max(0.4, Math.min(0.9, 1 - (Number(quality) || 12) / 40));
-    this.label = `${size || "?"} · ${this.fps} fps`;
+    this.label = `${String(size || "?").toUpperCase()} · ${this.fps} fps${quality == null ? "" : ` · JPEG ${quality}`}`;
     this.timer = setInterval(() => this.tick(), 1000 / this.fps);
     this.render();
   },
+  interruptCapture(message) {
+    this.generation++;
+    if (this.capturePending) this.captureStatus(message);
+    this.capturePending = false;
+  },
   stop() {
+    this.interruptCapture("Đã dừng yêu cầu ảnh.");
     clearInterval(this.timer);
     this.timer = null;
+    this.mode = null;
     this.sent = [];
     this.render();
   },
@@ -280,25 +304,73 @@ const liveTx = {
     this.sent = this.sent.filter((t) => now - t < 3000);
     const n = this.sent.length;
     const fps = n > 1 ? (n - 1) / ((this.sent[n - 1] - this.sent[0]) / 1000) : 0;
-    el.textContent = media.cam ? `đang gửi live ${this.label} · ${fmtNum(fps)} fps` : "server cần hình live nhưng camera đang tắt";
+    const state = inCall() ? "Tạm dừng camera khi gọi" : !media.cam ? "camera đang tắt"
+      : n ? `đang gửi ${fmtNum(fps)} fps` : "chờ khung camera";
+    const text = `${this.label} · ${state}`;
+    if (el.textContent !== text) el.textContent = text;
   },
   async tick() {
-    if (this.busy || !session.open || session.ws.bufferedAmount > 256 * 1024) return;
+    if (inCall() || this.busy || !session.open || session.ws.bufferedAmount > 256 * 1024) return;
     this.busy = true;
+    const valid = this.frameGuard();
     try {
       const img = await grabJpeg(this.w, this.q, FRAME_MAX_BYTES);
-      if (img && this.timer && session.open) {
-        session.sendFrame(0x04, await img.blob.arrayBuffer());
-        this.sent.push(performance.now());
-      }
+      if (!img || img.blob.size > FRAME_MAX_BYTES || !valid()) return;
+      const bytes = await img.blob.arrayBuffer();
+      if (!this.timer || !valid() || bytes.byteLength > FRAME_MAX_BYTES) return;
+      session.sendFrame(0x04, bytes);
+      this.sent.push(performance.now());
+    } catch {
+      // Bỏ nhịp nếu camera vừa tắt hoặc trình duyệt không mã hoá được.
     } finally {
       this.busy = false;
     }
   },
-  /** `capture`: một ảnh lớn (≥ 1000 px rộng nếu camera đủ), nén xuống dưới trần khung. */
+  frameGuard() {
+    const ws = session.ws, generation = this.generation, cam = media.cam;
+    return () => ws === session.ws && session.open && this.generation === generation && cam === media.cam && !inCall();
+  },
+  captureStatus(text) {
+    $("capture-client").hidden = !text;
+    $("capture-client").textContent = text;
+  },
+  clearCapture() {
+    ++this.request;
+    this.capturePending = false;
+    this.captureStatus("");
+  },
   async capture(size) {
-    const img = await grabJpeg(sizeW(size, 1600), 0.8, FRAME_MAX_BYTES);
-    if (img && session.open) session.sendFrame(0x04, await img.blob.arrayBuffer());
+    const w = sizeW(size, 1600);
+    const label = `${String(size || "uxga").toUpperCase()} · ${w}×${w * 3 / 4}`;
+    const request = ++this.request;
+    const sameFrame = this.frameGuard();
+    const valid = () => request === this.request && sameFrame();
+    this.capturePending = false;
+    const crop = cameraCrop();
+    if (!crop) return this.captureStatus(`${label} · ${media.cam ? "camera chưa có hình" : "camera đang tắt"}`);
+    if (!valid()) return;
+    const realW = Math.min(w, crop.sw);
+    const dims = `${realW}×${Math.round(realW * 3 / 4)}`;
+    if (realW < Math.floor(w * 0.9)) return this.captureStatus(`${label} · camera chỉ có ${dims}, thiếu độ phân giải`);
+    this.capturePending = true;
+    this.captureStatus(`${label} · đang mã hoá ${dims}`);
+    const tooLarge = `${label} · JPEG ${dims} vượt ${FRAME_MAX_BYTES / 1024} KiB`;
+    try {
+      const img = await grabJpeg(w, 0.8, FRAME_MAX_BYTES, crop);
+      if (!valid()) return;
+      if (!img) return this.captureStatus(`${label} · không tạo được JPEG`);
+      if (img.blob.size > FRAME_MAX_BYTES) return this.captureStatus(tooLarge);
+      this.captureStatus(`${label} · đang gửi ${dims}`);
+      const bytes = await img.blob.arrayBuffer();
+      if (!valid()) return;
+      if (bytes.byteLength > FRAME_MAX_BYTES) return this.captureStatus(tooLarge);
+      session.sendFrame(0x04, bytes);
+      this.captureStatus(`${label} · đã gửi ${dims} · ${Math.ceil(bytes.byteLength / 1024)} KiB`);
+    } catch {
+      if (valid()) this.captureStatus(`${label} · không gửi được JPEG`);
+    } finally {
+      if (request === this.request) this.capturePending = false;
+    }
   },
 };
 setInterval(() => liveTx.render(), 500);
@@ -324,7 +396,66 @@ function setConn(state, text) {
   if (state !== "ok") setStatus(text);
 }
 
-const cur = { id: null, releaseAt: 0 };
+let currentCall = null;
+let callMic = null;
+const inCall = () => currentCall?.state === "active";
+let hazardTimer;
+
+function showHazard(f) {
+  if (![1, 2, 3].includes(f.level)) return;
+  const el = $("hazard-status");
+  el.hidden = false;
+  el.replaceChildren(hazardText(f));
+  speaker.beep(f.level, f.dir);
+  clearTimeout(hazardTimer);
+  hazardTimer = setTimeout(() => { el.hidden = true; }, 1800);
+}
+
+function routeMic(samples) {
+  if (inCall() && session.ready && media.mic && media.graphReady) {
+    callMic ??= { ds: new StreamDownsampler(media.rate), encoder: new AdpcmEncoder() };
+    const blocks = callMic.encoder.push(callMic.ds.push(samples));
+    if (blocks.length) session.sendFrame(0x05, blocks);
+  } else if (rec.active) {
+    rec.onSamples(samples);
+  }
+}
+
+function renderCall() {
+  const label = currentCall && callText(currentCall);
+  const detail = label && inCall() && (!media.mic || !media.graphReady) ? `${label} · Micro đang tắt` : label;
+  if ($("call-status").textContent !== (detail || "")) $("call-status").textContent = detail || "";
+  $("call-status").hidden = !label;
+}
+
+function showCall(frame) {
+  const next = updateCall(currentCall, frame);
+  if (next === currentCall) return;
+  if (next.state !== currentCall?.state) {
+    callMic = null;
+    resetTurn();
+    if (next.state === "active") liveTx.interruptCapture("Tạm dừng camera khi gọi.");
+  }
+  currentCall = next;
+  uiRecording(false);
+  if (next.state === "ended") setStatus("Sẵn sàng.");
+  else setStatus(inCall() ? "Âm thanh đang ở kênh cuộc gọi." : "Đang chờ kết nối cuộc gọi.");
+}
+
+function resetCall() {
+  currentCall = null;
+  callMic = null;
+  uiRecording(false);
+}
+
+function idleStatus() {
+  if (currentCall && currentCall.state !== "ended") return;
+  const text = liveTx.mode === "ocr" ? "Đang đọc chữ trực tiếp. Đưa chữ vào giữa khung."
+    : liveTx.mode === "nav" ? "Đang cảnh báo vật cản." : liveTx.timer ? "Đang gửi hình trực tiếp." : "Sẵn sàng.";
+  setStatus(text);
+}
+
+const cur = { id: null, releaseAt: 0, audioTurn: null };
 let turnSeq = 0;
 
 const session = {
@@ -351,7 +482,11 @@ const session = {
         cue_version: 0, fw: "demo-client/1", accept: "ima_adpcm",
       }));
     };
-    ws.onmessage = (e) => (typeof e.data === "string" ? this.onText(e.data) : this.onBinary(new Uint8Array(e.data)));
+    ws.onmessage = (e) => {
+      if (this.ws !== ws) return;
+      if (typeof e.data === "string") this.onText(e.data);
+      else this.onBinary(new Uint8Array(e.data));
+    };
     ws.onclose = (e) => {
       if (this.ws !== ws) return;
       this.onClose(e.code);
@@ -365,6 +500,7 @@ const session = {
     const ws = this.ws;
     this.ws = null;
     this.ready = false;
+    resetSession();
     try { ws?.close(1000); } catch { /* đã đóng */ }
   },
 
@@ -372,15 +508,15 @@ const session = {
     clearInterval(this.pingTimer);
     this.ready = false;
     this.ws = null;
-    liveTx.stop();
-    rec.abort();
+    resetSession();
     if (this.stopped) return;
-    if (code === 4401) return setConn("down", "Token sai hoặc thiếu. Mở Cài đặt để nhập token");
-    if (code === 4400) return setConn("down", "Server từ chối khung hello (lỗi giao thức)");
-    if (code === 4000) return setConn("down", "Một thiết bị khác cùng mã kính đã thay phiên này");
+    if (code === 4401) return setConn("down", "Token sai hoặc thiếu (4401). Mở Cài đặt để nhập token");
+    if (code === 4400) return setConn("down", "Server từ chối khung hello (4400)");
+    if (code === 4000) return setConn("down", "Một thiết bị khác cùng mã kính đã thay phiên này (4000)");
     // Lùi dần 0,5 -> 8 s, nhiễu ±20% như firmware.
     const wait = Math.min(8000, 500 * 2 ** this.retry++) * (0.8 + Math.random() * 0.4);
-    setConn("down", `Mất kết nối. Thử lại sau ${fmtNum(wait / 1000)} s`);
+    const reason = code === 1009 ? "Gói dữ liệu quá cỡ (1009)" : `Mất kết nối (${code})`;
+    setConn("down", `${reason}. Thử lại sau ${fmtNum(wait / 1000)} s`);
     this.retryTimer = setTimeout(() => this.connect(), wait);
   },
 
@@ -399,12 +535,12 @@ const session = {
 
   onBinary(buf) {
     if (buf[0] !== 0x02 || buf.length < 2) return;
-    if (cur.releaseAt) {
-      cur.releaseAt = 0;
+    if (cur.audioTurn && cur.releaseAt) {
+      cur.audioTurn = null;
       setStatus("Kính đang trả lời, bạn nghe được qua loa của thiết bị này…");
     }
-    speaker.push(buf.subarray(1));
-    if (media.ctx?.state === "suspended") setNote("Chạm vào trang một lần để bật âm thanh.");
+    speaker.push(buf.subarray(1), inCall());
+    if ($("note").hidden && media.ctx?.state === "suspended") setNote("Chạm vào trang một lần để bật âm thanh.");
   },
 
   onText(raw) {
@@ -420,17 +556,30 @@ const session = {
         this.pingTimer = setInterval(() => this.sendJson({ t: "ping" }), PING_MS);
         break;
       case "reply":
-        if (f.live === "ocr") setStatus("Đang đọc chữ trực tiếp. Đưa chữ vào giữa khung.");
-        else if (f.live === "nav") setStatus("Đang bật cảnh báo vật cản.");
+        cur.audioTurn = f.audio && f.turn === cur.id ? f.turn : null;
+        if (f.live === "ocr" || f.live === "nav") {
+          liveTx.mode = f.live;
+          idleStatus();
+        }
         break;
       case "reply_end":
-        if (f.turn === cur.id) setStatus("Sẵn sàng.");
+        if (f.turn === cur.id) { cur.releaseAt = 0; cur.audioTurn = null; idleStatus(); }
         break;
-      case "hazard": speaker.beep(f.level, f.dir); break; // kính thật phát clip cục bộ; trang tự bíp
-      case "cam": liveTx.start(f); break;
+      case "call_state": showCall(f); break;
+      case "hazard": showHazard(f); break;
+      case "cam": liveTx.start(f); if (!rec.active && !cur.releaseAt) idleStatus(); break;
       case "capture": liveTx.capture(f.size); break;
-      case "end": liveTx.stop(); break;
-      case "error": setNote(`Server báo lỗi: ${f.code}`); setTimeout(() => setNote(""), 4000); break;
+      case "end": liveTx.stop(); if (!rec.active && !cur.releaseAt) idleStatus(); break;
+      case "error": {
+        const note = errorText(f.code);
+        setNote(note, 4000);
+        if (!currentCall || currentCall.state === "ended") {
+          if (cur.id && (rec.active || cur.releaseAt) && f.code !== "rate_limited") session.sendJson({ t: "cancel", turn: cur.id });
+          resetTurn();
+          setStatus(note);
+        }
+        break;
+      }
       default: break;
     }
   },
@@ -441,35 +590,32 @@ const session = {
 // ---------------------------------------------------------------------------
 
 const rec = {
-  active: false, ds: null, header: true, out: [], outLen: 0, t0: 0, level: 0, raf: 0, timeout: 0,
+  active: false, ds: null, encoder: null, out: [], outLen: 0, t0: 0, level: 0, raf: 0, timeout: 0,
   onSamples(f32) {
     this.level = rms(f32);
-    const pcm = this.ds.push(f32);
-    if (!pcm.length) return;
-    this.out.push(pcm);
-    this.outLen += pcm.length;
-    if (this.outLen >= TARGET_RATE / 10) this.flush(); // ~100 ms mỗi khung
+    this.queue(this.encoder.push(this.ds.push(f32)));
+    if (this.outLen >= BLOCK_ALIGN * 3) this.flush(); // 3 khối gần 95 ms, giữ nhịp gửi như trước.
+  },
+  queue(blocks) {
+    if (!blocks.length) return;
+    this.out.push(blocks);
+    this.outLen += blocks.length;
   },
   flush() {
     if (!this.outLen) return;
-    const pcm = new Uint8Array(this.outLen * 2);
-    let o = 0;
-    for (const c of this.out) { pcm.set(new Uint8Array(c.buffer, c.byteOffset, c.byteLength), o); o += c.byteLength; }
+    const bytes = new Uint8Array(this.outLen);
+    let offset = 0;
+    for (const block of this.out) { bytes.set(block, offset); offset += block.length; }
     this.out = [];
     this.outLen = 0;
-    let payload = pcm;
-    if (this.header) { // header WAV đi cùng khối PCM đầu, trong cùng khung 0x03
-      const hd = streamingWavHeader(TARGET_RATE);
-      payload = new Uint8Array(hd.length + pcm.length);
-      payload.set(hd);
-      payload.set(pcm, hd.length);
-      this.header = false;
-    }
-    session.sendFrame(0x03, payload);
+    session.sendFrame(0x03, bytes);
   },
   abort() {
     if (!this.active) return;
     this.active = false;
+    this.out = [];
+    this.outLen = 0;
+    this.ds = this.encoder = null;
     clearTimeout(this.timeout);
     cancelAnimationFrame(this.raf);
     uiRecording(false);
@@ -478,8 +624,16 @@ const rec = {
 
 function uiRecording(on) {
   const b = $("ptt");
-  b.setAttribute("aria-pressed", String(on));
-  $("ptt-text").textContent = on ? "Đang nghe, thả để gửi" : "Giữ để nói";
+  const phase = currentCall?.state;
+  const answer = phase === "ringing_in";
+  const hangup = phase === "ringing_out" || phase === "active";
+  $("ptt-text").textContent = answer ? "Nghe máy" : hangup ? "Cúp máy" : on ? "Đang nghe, thả để gửi" : "Giữ để nói";
+  $("ptt-icon").setAttribute("href", answer || hangup ? "#i-phone" : "#i-mic");
+  if (answer || hangup) b.removeAttribute("aria-pressed");
+  else b.setAttribute("aria-pressed", String(on));
+  $("ptt-hold-hint").hidden = answer || hangup;
+  $("ptt-call-hint").hidden = !(answer || hangup);
+  renderCall();
   $("stage").dataset.rec = on ? "1" : "0";
   $("rec-badge").hidden = !on;
   $("meter-box").dataset.active = on ? "1" : "0";
@@ -488,7 +642,10 @@ function uiRecording(on) {
     $("meter-fill").style.width = "0%";
     $("meter").setAttribute("aria-valuenow", "0");
     $("meter").setAttribute("aria-valuetext", "Micro đang nghỉ");
-    $("meter-state").textContent = media.mic ? "Micro sẵn sàng. Giữ nút Nói hoặc phím Space để nói." : "Micro đang tắt. Bấm “Bật micro” trước.";
+    const micState = inCall() ? (media.mic ? "Micro cuộc gọi đang bật." : "Micro cuộc gọi đang tắt.")
+      : media.mic ? "Micro sẵn sàng. Giữ nút Nói hoặc phím Space để nói." : "Micro đang tắt. Bấm “Bật micro” trước.";
+    $("meter-state").textContent = micState;
+    if (inCall()) $("meter").setAttribute("aria-valuetext", micState);
   }
 }
 
@@ -497,7 +654,10 @@ function renderLevel(level) {
   const pct = Math.round(Math.min(1, level * 6) * 100);
   $("meter-fill").style.width = `${pct}%`;
   $("meter").setAttribute("aria-valuenow", String(pct));
-  $("meter-state").textContent = pct < 4 ? "Đang nghe… chưa thấy tiếng nói, hãy nói to hơn hoặc lại gần micro." : pct > 92 ? "Tiếng quá to, có thể bị méo." : "Đang nghe bạn nói.";
+  const text = pct < 4 ? "Đang nghe… chưa thấy tiếng nói, hãy nói to hơn hoặc lại gần micro."
+    : pct > 92 ? "Tiếng quá to, có thể bị méo." : "Đang nghe bạn nói.";
+  $("meter").setAttribute("aria-valuetext", `${pct}% · ${text}`);
+  if ($("meter-state").textContent !== text) $("meter-state").textContent = text;
 }
 
 function tickRecording() {
@@ -511,24 +671,50 @@ function tickRecording() {
 // Người dùng có thể nhả nút trong lúc `pressStart` còn đang chờ: `held` cho biết nút còn giữ hay không để
 // khỏi bắt đầu ghi một lượt không bao giờ kết thúc.
 let held = false;
+let pressVersion = 0;
+
+function resetTurn() {
+  pressVersion++;
+  held = false;
+  rec.abort();
+  speaker.stop();
+  Object.assign(cur, { id: null, releaseAt: 0, audioTurn: null });
+}
+
+function resetSession() {
+  resetTurn();
+  resetCall();
+  liveTx.stop();
+  liveTx.clearCapture();
+  clearTimeout(hazardTimer);
+  $("hazard-status").hidden = true;
+  setNote("");
+}
 
 async function pressStart() {
   if (held || rec.active) return;
   held = true;
+  const version = ++pressVersion;
   setNote("");
   audioCtx().resume().catch(() => {});
   if (!session.ready) return setNote("Chưa kết nối server. Kiểm tra Cài đặt."), (held = false);
+  const phase = currentCall?.state;
+  if (phase === "ringing_in" || phase === "ringing_out" || phase === "active") {
+    session.sendJson({ t: phase === "ringing_in" ? "call_answer" : "call_hangup", call: currentCall.call });
+    return;
+  }
   if (!media.mic || !media.graphReady) return setNote("Bật micro trước khi nói."), (held = false);
   await audioCtx().resume().catch(() => {});
-  if (!held) return; // đã nhả nút trong lúc chờ
+  if (version !== pressVersion || !held || !session.ready || !media.mic) return; // đã nhả nút hoặc đổi phiên trong lúc chờ
 
   speaker.stop(); // bấm = dừng mọi thứ đang phát
+  liveTx.clearCapture();
   const id = `w${Date.now().toString(36)}${(turnSeq++).toString(36)}`;
-  Object.assign(cur, { id, releaseAt: 0 });
+  Object.assign(cur, { id, releaseAt: 0, audioTurn: null });
   session.sendJson({ t: "turn_start", turn: id, t_press_ms: Math.round(performance.now()) });
 
-  rec.ds = new StreamDownsampler(media.rate, TARGET_RATE);
-  rec.header = true;
+  rec.ds = new StreamDownsampler(media.rate);
+  rec.encoder = new AdpcmEncoder();
   rec.out = [];
   rec.outLen = 0;
   rec.level = 0;
@@ -540,24 +726,23 @@ async function pressStart() {
   setStatus("Đang nghe bạn…");
 
   // Ảnh lượt chụp ngay lúc bấm, như nút chụp trên kính; gửi song song với audio. Camera tắt thì lượt không có ảnh.
+  const ws = session.ws, camera = media.cam;
   grabJpeg(IMAGE_MAX_W, 0.85).then(async (img) => {
-    if (img && cur.id === id && session.open) session.sendFrame(0x01, await img.blob.arrayBuffer());
-  });
+    if (!img || cur.id !== id || ws !== session.ws || !session.open || camera !== media.cam) return;
+    const bytes = await img.blob.arrayBuffer();
+    if (cur.id === id && ws === session.ws && session.open && camera === media.cam) session.sendFrame(0x01, bytes);
+  }).catch(() => {}); // Lượt nói vẫn dùng được nếu camera lỗi.
 }
 
 function pressEnd() {
+  pressVersion++;
   held = false;
   if (!rec.active) return;
   rec.active = false;
   clearTimeout(rec.timeout);
   cancelAnimationFrame(rec.raf);
-  rec.out.push(rec.ds.push(null, true));
-  rec.outLen = rec.out.reduce((n, c) => n + c.length, 0);
+  rec.queue(rec.encoder.push(rec.ds.push(null, true), true));
   rec.flush();
-  if (rec.header) { // chưa gửi byte nào (nhả quá sớm): vẫn phải mở luồng bằng header rỗng
-    session.sendFrame(0x03, streamingWavHeader(TARGET_RATE));
-    rec.header = false;
-  }
   cur.releaseAt = performance.now();
   session.sendJson({ t: "turn_end", turn: cur.id, t_release_ms: Math.round(cur.releaseAt) });
   uiRecording(false);
@@ -576,6 +761,13 @@ ptt.addEventListener("pointerdown", (e) => {
   pressStart();
 });
 for (const ev of ["pointerup", "pointercancel", "lostpointercapture"]) ptt.addEventListener(ev, pressEnd);
+ptt.addEventListener("click", (e) => {
+  // Click tổng hợp của trình đọc màn hình có thể không có pointerdown/keydown.
+  if (e.detail === 0 && currentCall && currentCall.state !== "ended") {
+    pressStart();
+    pressEnd();
+  }
+});
 ptt.addEventListener("contextmenu", (e) => e.preventDefault());
 window.addEventListener("blur", pressEnd);
 

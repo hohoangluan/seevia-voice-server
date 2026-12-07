@@ -253,12 +253,12 @@ class Session:
         if sent:
             self.last_sent = n
         hazard = {"level": level, "dir": direction, "kind": "car"} if level else None
+        if sent:
+            await self.text({"t": "hazard", **hazard})
         await self.dbg({"t": "det", "w": w, "h": h, "sent": bool(sent), "hazard": hazard, "boxes": [
             {"kind": "car", "score": round(0.74 + 0.2 * k, 2), "box": [round(v, 3) for v in car], "level": level},
             {"kind": "person", "score": 0.61, "box": person, "level": 1},
         ]})
-        if sent:
-            await self.text({"t": "hazard", **hazard})
 
     async def ocr_frame(self, n, w, h):
         if w >= 1000:  # ảnh nét theo lệnh `capture`

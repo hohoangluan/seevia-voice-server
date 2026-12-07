@@ -94,6 +94,8 @@ def check_observer(got):
         assert idx, f"người xem không nhận {t}"
         want = ("bin", b"\x04" + jpeg(*size))
         assert any(got[i - 1] == want for i in idx if i), f"{t} không đi sau đúng khung JPEG đã tính"
+    hazard_frames = [i for i, (kind, frame) in enumerate(got) if kind == "json" and frame["t"] == "det" and frame["sent"]]
+    assert hazard_frames and all(kinds[i - 2] == "hazard" for i in hazard_frames), "hazard phải tới trước JPEG + det"
     assert kinds.count("glasses") >= 2 and got[-1][1].get("online") is False, "thiếu khung kính ngắt"
 
 

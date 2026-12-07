@@ -211,7 +211,11 @@ class PhoneMirror:
                 while True:
                     start = buf.find(_SOI)
                     if start < 0:
-                        buf.clear()
+                        # Byte đầu của SOI có thể là byte cuối cùng đọc được từ pipe.
+                        if buf.endswith(_SOI[:1]):
+                            del buf[:-1]
+                        else:
+                            buf.clear()
                         break
                     end = buf.find(_EOI, start + 2)
                     if end < 0:

@@ -320,3 +320,26 @@ test("U8/L10: đầu âm có clip và gói ADPCM chỉ đo trong phạm vi reply
   c.bin({ binary: 2, bytes: 256 });
   assert.match(text(c, "status"), /Kính đang trả lời/);
 });
+
+test("U9: quá cỡ và lỗi liên tiếp giải phóng nút, hiện thông báo đúng hạn", async () => {
+  const b = boot("client");
+  b.json({ t: "hello_ok", session: "demo" });
+  b.run("media.mic = {}; media.graphReady = true;");
+  await b.run("pressStart()");
+  const turn = b.sent.findLast((f) => f.t === "turn_start").turn;
+  b.json({ t: "error", code: "too_large" });
+  assert.equal(b.run("rec.active"), false);
+  assert.match(text(b, "status"), /quá cỡ.*too_large/i);
+  assert.equal(b.sent.findLast((f) => f.t === "cancel")?.turn, turn);
+  await b.advance(2001);
+  b.json({ t: "error", code: "rate_limited" });
+  await b.advance(4501);
+  assert.equal(b.$("note").hidden, false);
+  assert.match(text(b, "note"), /rate_limited/);
+  b.bin({ binary: 2, bytes: 256 });
+  b.run("session.ws.onclose({ code: 1009 })");
+  assert.match(text(b, "conn-text"), /1009.*quá cỡ|quá cỡ.*1009/i);
+  assert.ok(b.sounds.stops > 0);
+  assert.equal(b.run("cur.id"), null);
+  assert.equal(b.$("live-badge").hidden, true);
+});

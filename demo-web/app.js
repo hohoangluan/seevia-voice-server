@@ -55,9 +55,21 @@ const fmtMs = (ms) => (ms < 1000 ? `${Math.round(ms)} ms` : `${fmtNum(ms / 1000)
 const fmtSec = (s) => fmtMs(s * 1000);
 const clock = () => new Date().toLocaleTimeString("vi-VN", { hour12: false });
 
-function setNote(text) {
+let noteTimer;
+function setNote(text, timeout) {
+  clearTimeout(noteTimer);
   $("note").textContent = text || "";
   $("note").hidden = !text;
+  if (text && timeout) noteTimer = setTimeout(() => setNote(""), timeout);
+}
+
+function errorText(code) {
+  const messages = {
+    rate_limited: "Quá nhiều lượt liên tiếp. Bạn thử lại sau giây lát.",
+    too_large: "Dữ liệu quá cỡ. Lượt có thể đã bị cắt.",
+    bad_frame: "Server nhận khung không hợp lệ.",
+  };
+  return `${Object.hasOwn(messages, code) ? messages[code] : "Server báo lỗi."} (${code || "không rõ mã"})`;
 }
 
 // ---------------------------------------------------------------------------
@@ -1199,11 +1211,12 @@ const session = {
     setGlasses(false);
     resetGlassesState();
     if (this.stopped) return;
-    if (code === 4401) return setConn("down", "Token sai hoặc thiếu. Mở Cài đặt để nhập token");
-    if (code === 4400) return setConn("down", "Server từ chối khung hello (lỗi giao thức)");
+    if (code === 4401) return setConn("down", "Token sai hoặc thiếu (4401). Mở Cài đặt để nhập token");
+    if (code === 4400) return setConn("down", "Server từ chối khung hello (4400)");
     // Lùi dần 0,5 -> 8 s, nhiễu ±20%.
     const wait = Math.min(8000, 500 * 2 ** this.retry++) * (0.8 + Math.random() * 0.4);
-    setConn("down", `Mất kết nối. Thử lại sau ${fmtNum(wait / 1000)} s`);
+    const reason = code === 1009 ? "Gói dữ liệu quá cỡ (1009)" : `Mất kết nối (${code})`;
+    setConn("down", `${reason}. Thử lại sau ${fmtNum(wait / 1000)} s`);
     this.retryTimer = setTimeout(() => this.connect(), wait);
   },
 
@@ -1238,7 +1251,7 @@ const session = {
       case 0x02: // tiếng server trả về kính
         if (replyAudioTurn) firstAudio(replyAudioTurn, "Gói âm đầu");
         speaker.push(buf.subarray(1));
-        if (settings.sound && media.ctx?.state === "suspended") setNote("Chạm vào trang một lần để bật âm thanh.");
+        if (settings.sound && $("note").hidden && media.ctx?.state === "suspended") setNote("Chạm vào trang một lần để bật âm thanh.");
         break;
       default: break;
     }
@@ -1350,7 +1363,18 @@ const session = {
       }
       case "hazard": pendingHazard = renderHazard(f); break;
       case "pong": break;
-      case "error": setNote(`Server báo lỗi: ${f.code}`); setTimeout(() => setNote(""), 4000); break;
+      case "error": {
+        const note = errorText(f.code);
+        setNote(note, 4000);
+        if (cur.id && timeline.el("reply").dataset.state !== "done") {
+          history.endTurn(cur.id);
+          listening(false);
+          replyAudioTurn = null;
+          cur.id = null;
+          timeline.set("reply", "done", note);
+        }
+        break;
+      }
       default: break;
     }
   },

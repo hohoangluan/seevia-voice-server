@@ -46,9 +46,21 @@ const settings = loadSettings();
 
 const fmtNum = (x, d = 1) => Number(x).toLocaleString("vi-VN", { minimumFractionDigits: d, maximumFractionDigits: d });
 
-function setNote(text) {
+let noteTimer;
+function setNote(text, timeout) {
+  clearTimeout(noteTimer);
   $("note").textContent = text || "";
   $("note").hidden = !text;
+  if (text && timeout) noteTimer = setTimeout(() => setNote(""), timeout);
+}
+
+function errorText(code) {
+  const messages = {
+    rate_limited: "Quá nhiều lượt liên tiếp. Bạn thử lại sau giây lát.",
+    too_large: "Dữ liệu quá cỡ. Lượt có thể đã bị cắt.",
+    bad_frame: "Server nhận khung không hợp lệ.",
+  };
+  return `${Object.hasOwn(messages, code) ? messages[code] : "Server báo lỗi."} (${code || "không rõ mã"})`;
 }
 function setStatus(text) {
   $("status").textContent = text;
@@ -368,13 +380,8 @@ function showCall(frame) {
   const next = updateCall(currentCall, frame);
   if (next === currentCall) return;
   if (next.state !== currentCall?.state) {
-    speaker.stop();
     callMic = null;
-    rec.abort();
-    held = false;
-    cur.id = null;
-    cur.releaseAt = 0;
-    cur.audioTurn = null;
+    resetTurn();
   }
   currentCall = next;
   uiRecording(false);
@@ -422,7 +429,11 @@ const session = {
         cue_version: 0, fw: "demo-client/1", accept: "ima_adpcm",
       }));
     };
-    ws.onmessage = (e) => (typeof e.data === "string" ? this.onText(e.data) : this.onBinary(new Uint8Array(e.data)));
+    ws.onmessage = (e) => {
+      if (this.ws !== ws) return;
+      if (typeof e.data === "string") this.onText(e.data);
+      else this.onBinary(new Uint8Array(e.data));
+    };
     ws.onclose = (e) => {
       if (this.ws !== ws) return;
       this.onClose(e.code);
@@ -436,7 +447,7 @@ const session = {
     const ws = this.ws;
     this.ws = null;
     this.ready = false;
-    resetCall();
+    resetSession();
     try { ws?.close(1000); } catch { /* đã đóng */ }
   },
 
@@ -444,16 +455,15 @@ const session = {
     clearInterval(this.pingTimer);
     this.ready = false;
     this.ws = null;
-    liveTx.stop();
-    rec.abort();
-    resetCall();
+    resetSession();
     if (this.stopped) return;
-    if (code === 4401) return setConn("down", "Token sai hoặc thiếu. Mở Cài đặt để nhập token");
-    if (code === 4400) return setConn("down", "Server từ chối khung hello (lỗi giao thức)");
-    if (code === 4000) return setConn("down", "Một thiết bị khác cùng mã kính đã thay phiên này");
+    if (code === 4401) return setConn("down", "Token sai hoặc thiếu (4401). Mở Cài đặt để nhập token");
+    if (code === 4400) return setConn("down", "Server từ chối khung hello (4400)");
+    if (code === 4000) return setConn("down", "Một thiết bị khác cùng mã kính đã thay phiên này (4000)");
     // Lùi dần 0,5 -> 8 s, nhiễu ±20% như firmware.
     const wait = Math.min(8000, 500 * 2 ** this.retry++) * (0.8 + Math.random() * 0.4);
-    setConn("down", `Mất kết nối. Thử lại sau ${fmtNum(wait / 1000)} s`);
+    const reason = code === 1009 ? "Gói dữ liệu quá cỡ (1009)" : `Mất kết nối (${code})`;
+    setConn("down", `${reason}. Thử lại sau ${fmtNum(wait / 1000)} s`);
     this.retryTimer = setTimeout(() => this.connect(), wait);
   },
 
@@ -477,7 +487,7 @@ const session = {
       setStatus("Kính đang trả lời, bạn nghe được qua loa của thiết bị này…");
     }
     speaker.push(buf.subarray(1), inCall());
-    if (media.ctx?.state === "suspended") setNote("Chạm vào trang một lần để bật âm thanh.");
+    if ($("note").hidden && media.ctx?.state === "suspended") setNote("Chạm vào trang một lần để bật âm thanh.");
   },
 
   onText(raw) {
@@ -507,7 +517,16 @@ const session = {
       case "cam": liveTx.start(f); if (!rec.active && !cur.releaseAt) idleStatus(); break;
       case "capture": liveTx.capture(f.size); break;
       case "end": liveTx.stop(); if (!rec.active && !cur.releaseAt) idleStatus(); break;
-      case "error": setNote(`Server báo lỗi: ${f.code}`); setTimeout(() => setNote(""), 4000); break;
+      case "error": {
+        const note = errorText(f.code);
+        setNote(note, 4000);
+        if (!currentCall || currentCall.state === "ended") {
+          if (cur.id && f.code !== "rate_limited") session.sendJson({ t: "cancel", turn: cur.id });
+          resetTurn();
+          setStatus(note);
+        }
+        break;
+      }
       default: break;
     }
   },
@@ -541,6 +560,9 @@ const rec = {
   abort() {
     if (!this.active) return;
     this.active = false;
+    this.out = [];
+    this.outLen = 0;
+    this.ds = this.encoder = null;
     clearTimeout(this.timeout);
     cancelAnimationFrame(this.raf);
     uiRecording(false);
@@ -588,10 +610,29 @@ function tickRecording() {
 // Người dùng có thể nhả nút trong lúc `pressStart` còn đang chờ: `held` cho biết nút còn giữ hay không để
 // khỏi bắt đầu ghi một lượt không bao giờ kết thúc.
 let held = false;
+let pressVersion = 0;
+
+function resetTurn() {
+  pressVersion++;
+  held = false;
+  rec.abort();
+  speaker.stop();
+  Object.assign(cur, { id: null, releaseAt: 0, audioTurn: null });
+}
+
+function resetSession() {
+  resetTurn();
+  resetCall();
+  liveTx.stop();
+  clearTimeout(hazardTimer);
+  $("hazard-status").hidden = true;
+  setNote("");
+}
 
 async function pressStart() {
   if (held || rec.active) return;
   held = true;
+  const version = ++pressVersion;
   setNote("");
   audioCtx().resume().catch(() => {});
   if (!session.ready) return setNote("Chưa kết nối server. Kiểm tra Cài đặt."), (held = false);
@@ -602,7 +643,7 @@ async function pressStart() {
   }
   if (!media.mic || !media.graphReady) return setNote("Bật micro trước khi nói."), (held = false);
   await audioCtx().resume().catch(() => {});
-  if (!held || !session.ready || !media.mic) return; // đã nhả nút hoặc đổi phiên trong lúc chờ
+  if (version !== pressVersion || !held || !session.ready || !media.mic) return; // đã nhả nút hoặc đổi phiên trong lúc chờ
 
   speaker.stop(); // bấm = dừng mọi thứ đang phát
   const id = `w${Date.now().toString(36)}${(turnSeq++).toString(36)}`;
@@ -628,6 +669,7 @@ async function pressStart() {
 }
 
 function pressEnd() {
+  pressVersion++;
   held = false;
   if (!rec.active) return;
   rec.active = false;

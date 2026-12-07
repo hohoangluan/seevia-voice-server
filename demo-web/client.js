@@ -2,13 +2,13 @@
 // đúng như firmware (hello KHÔNG khai debug: kính thật cũng không khai) nên server coi đây là một cái kính.
 // Trang giám sát của giám khảo (index.html) chỉ xem lại qua `WS /v2/observe`.
 //
-//   kính -> server  hello | turn_start | 0x01 ảnh lượt | 0x03 WAV PCM16 stream | turn_end | 0x04 khung live | ping
+//   kính -> server  hello | turn_start | 0x01 ảnh lượt | 0x03 ADPCM | turn_end | 0x04 khung live | ping
 //   server -> kính  hello_ok | reply | 0x02 ADPCM | reply_end | cam/capture/hazard/end | pong
 //
 // Logic nặng chỉ có ba chỗ: thu âm đẩy dần lên WS, phát ADPCM liên tục bằng WebAudio, gửi khung live theo lệnh
 // `cam`/`capture`. Mọi chữ hiển thị đi qua textContent, không innerHTML.
 
-import { TARGET_RATE, StreamDownsampler, streamingWavHeader, rms } from "./wav.js";
+import { StreamDownsampler, rms } from "./wav.js";
 import { updateCall, callText } from "./call-ui.js";
 import { AdpcmEncoder, decodeBlocks, BLOCK_ALIGN, SAMPLE_RATE } from "./adpcm.js";
 
@@ -490,31 +490,25 @@ const session = {
 // ---------------------------------------------------------------------------
 
 const rec = {
-  active: false, ds: null, header: true, out: [], outLen: 0, t0: 0, level: 0, raf: 0, timeout: 0,
+  active: false, ds: null, encoder: null, out: [], outLen: 0, t0: 0, level: 0, raf: 0, timeout: 0,
   onSamples(f32) {
     this.level = rms(f32);
-    const pcm = this.ds.push(f32);
-    if (!pcm.length) return;
-    this.out.push(pcm);
-    this.outLen += pcm.length;
-    if (this.outLen >= TARGET_RATE / 10) this.flush(); // ~100 ms mỗi khung
+    this.queue(this.encoder.push(this.ds.push(f32)));
+    if (this.outLen >= BLOCK_ALIGN * 3) this.flush(); // 3 khối gần 95 ms, giữ nhịp gửi như trước.
+  },
+  queue(blocks) {
+    if (!blocks.length) return;
+    this.out.push(blocks);
+    this.outLen += blocks.length;
   },
   flush() {
     if (!this.outLen) return;
-    const pcm = new Uint8Array(this.outLen * 2);
-    let o = 0;
-    for (const c of this.out) { pcm.set(new Uint8Array(c.buffer, c.byteOffset, c.byteLength), o); o += c.byteLength; }
+    const bytes = new Uint8Array(this.outLen);
+    let offset = 0;
+    for (const block of this.out) { bytes.set(block, offset); offset += block.length; }
     this.out = [];
     this.outLen = 0;
-    let payload = pcm;
-    if (this.header) { // header WAV đi cùng khối PCM đầu, trong cùng khung 0x03
-      const hd = streamingWavHeader(TARGET_RATE);
-      payload = new Uint8Array(hd.length + pcm.length);
-      payload.set(hd);
-      payload.set(pcm, hd.length);
-      this.header = false;
-    }
-    session.sendFrame(0x03, payload);
+    session.sendFrame(0x03, bytes);
   },
   abort() {
     if (!this.active) return;
@@ -587,8 +581,8 @@ async function pressStart() {
   Object.assign(cur, { id, releaseAt: 0 });
   session.sendJson({ t: "turn_start", turn: id, t_press_ms: Math.round(performance.now()) });
 
-  rec.ds = new StreamDownsampler(media.rate, TARGET_RATE);
-  rec.header = true;
+  rec.ds = new StreamDownsampler(media.rate);
+  rec.encoder = new AdpcmEncoder();
   rec.out = [];
   rec.outLen = 0;
   rec.level = 0;
@@ -611,13 +605,8 @@ function pressEnd() {
   rec.active = false;
   clearTimeout(rec.timeout);
   cancelAnimationFrame(rec.raf);
-  rec.out.push(rec.ds.push(null, true));
-  rec.outLen = rec.out.reduce((n, c) => n + c.length, 0);
+  rec.queue(rec.encoder.push(rec.ds.push(null, true), true));
   rec.flush();
-  if (rec.header) { // chưa gửi byte nào (nhả quá sớm): vẫn phải mở luồng bằng header rỗng
-    session.sendFrame(0x03, streamingWavHeader(TARGET_RATE));
-    rec.header = false;
-  }
   cur.releaseAt = performance.now();
   session.sendJson({ t: "turn_end", turn: cur.id, t_release_ms: Math.round(cur.releaseAt) });
   uiRecording(false);

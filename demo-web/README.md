@@ -47,8 +47,7 @@ Nút **Âm thanh kính: bật/tắt** ở bảng giám sát điều khiển vi�
 Trên `client.html`, giữ nút **Giữ để nói** (hoặc phím `Space` ở bất kỳ đâu trừ ô nhập/hộp thoại/nút khác) để nói, thả để gửi; khi đang
 nghe có **thanh mức âm micro** (`role="meter"`, kèm câu "đang nghe / chưa thấy tiếng nói / tiếng quá to"), trạng thái đọc được bằng
 trình đọc màn hình (`role="status"` + `aria-live`), lỗi nối hiện dải đỏ trên đầu trang. Trang gửi ảnh `0x01` lúc bấm
-(camera tắt thì lượt không có ảnh), audio `0x03` là WAV PCM16 16 kHz mono stream dần (header RIFF kích thước
-`0xFFFFFFFF` + các khối PCM ~100 ms), rồi `turn_end`. Server yêu cầu live (`cam`/`capture`) thì trang gửi khung `0x04`
+(camera tắt thì lượt không có ảnh), audio `0x03` là IMA ADPCM 4-bit 16 kHz mono như kính thật (khối 256 byte, gửi dần khi giữ nút), rồi `turn_end`. Server yêu cầu live (`cam`/`capture`) thì trang gửi khung `0x04`
 từ camera.
 
 ## Chạy với server thật

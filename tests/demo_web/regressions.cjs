@@ -126,3 +126,35 @@ test("U3: cuộc gọi đứng riêng và cuộc gọi nhỡ không biến thàn
   assert.equal(b.$("ph-tasks").firstElementChild, task);
   assert.doesNotMatch(text(b, "ph-call"), /Xong/);
 });
+
+test("U11: 25 giây mic dùng các khối ADPCM trọn vẹn trong ngân sách firmware", async () => {
+  const b = boot("client");
+  b.json({ t: "hello_ok", session: "s" });
+  b.run("media.mic = {}; media.graphReady = true;");
+  await b.run("pressStart()");
+  b.run(`for (let i = 0; i < 250; i++) {
+    const pcm = Float32Array.from({ length: 4800 }, (_, j) => 0.35 * Math.sin(2 * Math.PI * 440 * (i * 4800 + j) / 48000));
+    routeMic(pcm);
+  }`);
+  b.run("pressEnd()");
+  const frames = b.sent.filter((f) => f.type === 3);
+  assert.ok(frames.length > 200);
+  assert.ok(frames.every((f) => f.bytes % 256 === 0));
+  const bytes = frames.reduce((n, f) => n + f.bytes, 0);
+  assert.equal(bytes, Math.ceil(25 * 16000 / 505) * 256);
+  assert.ok(bytes < Math.floor(30 * 16000 / 505 * 256));
+  b.run(`const encFixture = new AdpcmEncoder();
+    const pcmFixture = Int16Array.from({ length: 810 }, (_, i) => 11000 * Math.sin(2 * Math.PI * 440 * i / 16000));
+    const encA = encFixture.push(pcmFixture.subarray(0, 501));
+    const encB = encFixture.push(pcmFixture.subarray(501), true);
+    const decFixture = decodeBlocks(encB);
+  `);
+  assert.equal(b.run("encA.length"), 0);
+  assert.equal(b.run("encB.length"), 512);
+  assert.equal(b.run("decFixture[505]"), b.run("pcmFixture[505] / 32768"));
+  assert.ok(b.run("Math.sqrt(pcmFixture.reduce((sum, v, i) => sum + (v / 32768 - decFixture[i]) ** 2, 0) / pcmFixture.length)") < 0.04);
+  const n = b.sent.length;
+  await b.run("pressStart()");
+  b.run("pressEnd()");
+  assert.deepEqual(b.sent.slice(n).map((f) => f.t), ["turn_start", "turn_end"]);
+});

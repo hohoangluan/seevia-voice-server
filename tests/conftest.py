@@ -130,3 +130,13 @@ def isolated_usage_spool(tmp_path, monkeypatch):
     usage.reset_for_tests()
     tracker.reset()
     usage_turn.reset_for_tests()
+
+
+@pytest.fixture(autouse=True)
+def no_alt_llm_branch(monkeypatch):
+    """`.env` thật có thể bật nhánh LLM phụ (9router, `LLM_ROUTE=extract=alt`): test không được gọi mạng thật hay đổi
+    kế hoạch nhánh theo `.env`. Mặc định tắt nhánh phụ; test của nhánh phụ tự bật (fixture `alt` trong test_llm_branches)."""
+    from models.llm import client
+
+    monkeypatch.setattr(client, "_alt_order", [])
+    monkeypatch.setattr(config, "LLM_ROUTE", "")

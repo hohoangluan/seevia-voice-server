@@ -30,7 +30,7 @@ function h(tag, cls, ...kids) {
 
 const DEFAULTS = { base: "/api", token: "", device: "", sound: true };
 const PING_MS = 20000;
-const STALE_MS = 3000; // quá chừng này không có khung mới thì coi là kính đã ngừng gửi
+const STALE_MS = 3000; // Không có khung mới đã xử lý trong cửa sổ này.
 
 function loadSettings() {
   try {
@@ -710,7 +710,15 @@ const stats = {
     while (this.recv.length && now - this.recv[0] > 3000) this.recv.shift();
   },
   onResult() {
-    this.recv.push(performance.now());
+    const now = performance.now();
+    this.trim(now);
+    this.recv.push(now);
+    if (this.recv.length === 1) this.render();
+  },
+  start({ size, fps, quality }) {
+    this.recv = [];
+    this.cmd = [`${String(size || "?").toUpperCase()} · ${fps || "?"} fps`, quality == null ? "" : `JPEG ${quality}`].filter(Boolean).join(" · ");
+    this.render();
   },
   clear() {
     this.recv = [];
@@ -721,10 +729,12 @@ const stats = {
     if (capture.since !== null) $("capture-time").textContent = fmtSec((now - capture.since) / 1000);
     this.trim(now);
     const fpsEl = $("stat-fps");
-    const fps = this.recv.length > 1 ? (this.recv.length - 1) / ((this.recv[this.recv.length - 1] - this.recv[0]) / 1000) : 0;
+    const span = this.recv.at(-1) - this.recv[0];
+    const fps = span > 0 ? (this.recv.length - 1) * 1000 / span : 0;
     const active = this.cmd !== "" || this.recv.length > 0;
     fpsEl.dataset.stale = active ? "0" : "1";
-    fpsEl.textContent = !active ? "live: tắt" : `live${this.cmd ? ` ${this.cmd}` : ""} · server xử lý ${fmtNum(fps)} fps`;
+    const text = !active ? "live: tắt" : `live${this.cmd ? ` ${this.cmd}` : ""} · ${this.recv.length ? `server xử lý ${fmtNum(fps)} fps` : "Chờ khung từ server"}`;
+    if (fpsEl.textContent !== text) fpsEl.textContent = text;
     renderSource();
   },
 };
@@ -960,7 +970,6 @@ function detHazard(f) {
 }
 
 function onDet(f, bmp, alert) {
-  stats.onResult();
   const det = bmp ? { boxes: Array.isArray(f.boxes) ? f.boxes : [] } : null;
   paintFrame(bmp, { det });
   if (!alert || !bmp) return;
@@ -974,7 +983,6 @@ function onDet(f, bmp, alert) {
 }
 
 function onOcr(f, bmp) {
-  stats.onResult();
   const ocr = bmp ? { w: f.w || 1, h: f.h || 1, boxes: Array.isArray(f.boxes) ? f.boxes : [] } : null;
   paintFrame(bmp, { ocr });
   if (f.capture) {
@@ -1291,17 +1299,19 @@ const session = {
           if (f.cue) ocrChip(f.cue);
           if (f.capture && capture.since === null) capture.start();
         }
+        if (frame) stats.onResult();
         enqueueFrame(f, frame);
         break;
       }
       case "mode": showMode(f); break;
-      case "cam": stats.cmd = `${f.size || "?"} · ${f.fps || "?"} fps`; stats.render(); break;
+      case "cam": stats.start(f); break;
       case "end":
         resetLiveFrames();
         if (pov.src === "live") paintFrame(null, {});
         capture.end();
-        stats.cmd = "";
+        stats.clear();
         stats.render();
+        showMode({ ...modeFrame, obstacle: false, ocr: false });
         break;
       case "call_state": showCall(f); break;
       case "capture": capture.start(typeof f.size === "string" ? f.size : ""); break;

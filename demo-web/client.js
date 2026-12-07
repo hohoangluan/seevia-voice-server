@@ -258,20 +258,22 @@ const SIZES = { qqvga: 160, qvga: 320, hqvga: 240, vga: 640, svga: 800, xga: 102
 const sizeW = (name, fallback) => SIZES[String(name).toLowerCase()] || fallback;
 
 const liveTx = {
-  timer: null, busy: false, w: 320, fps: 5, q: 0.7, sent: [],
+  timer: null, busy: false, w: 320, fps: 5, q: 0.7, sent: [], mode: null,
   start({ size, fps, quality }) {
-    this.stop();
+    clearInterval(this.timer);
+    this.sent = [];
     this.w = sizeW(size, 320);
     this.fps = Math.max(1, Math.min(15, Number(fps) || 5));
     // `quality` của firmware là thang JPEG ESP32 (nhỏ = nét hơn, 10–63); đổi sang 0..1 của canvas.
     this.q = Math.max(0.4, Math.min(0.9, 1 - (Number(quality) || 12) / 40));
-    this.label = `${size || "?"} · ${this.fps} fps`;
+    this.label = `${String(size || "?").toUpperCase()} · ${this.fps} fps${quality == null ? "" : ` · JPEG ${quality}`}`;
     this.timer = setInterval(() => this.tick(), 1000 / this.fps);
     this.render();
   },
   stop() {
     clearInterval(this.timer);
     this.timer = null;
+    this.mode = null;
     this.sent = [];
     this.render();
   },
@@ -283,7 +285,10 @@ const liveTx = {
     this.sent = this.sent.filter((t) => now - t < 3000);
     const n = this.sent.length;
     const fps = n > 1 ? (n - 1) / ((this.sent[n - 1] - this.sent[0]) / 1000) : 0;
-    el.textContent = media.cam ? `đang gửi live ${this.label} · ${fmtNum(fps)} fps` : "server cần hình live nhưng camera đang tắt";
+    const state = inCall() ? "Tạm dừng camera khi gọi" : !media.cam ? "camera đang tắt"
+      : n ? `đang gửi ${fmtNum(fps)} fps` : "chờ khung camera";
+    const text = `${this.label} · ${state}`;
+    if (el.textContent !== text) el.textContent = text;
   },
   async tick() {
     if (inCall() || this.busy || !session.open || session.ws.bufferedAmount > 256 * 1024) return;
@@ -380,6 +385,13 @@ function resetCall() {
   currentCall = null;
   callMic = null;
   uiRecording(false);
+}
+
+function idleStatus() {
+  if (currentCall && currentCall.state !== "ended") return;
+  const text = liveTx.mode === "ocr" ? "Đang đọc chữ trực tiếp. Đưa chữ vào giữa khung."
+    : liveTx.mode === "nav" ? "Đang cảnh báo vật cản." : liveTx.timer ? "Đang gửi hình trực tiếp." : "Sẵn sàng.";
+  setStatus(text);
 }
 
 const cur = { id: null, releaseAt: 0 };
@@ -480,17 +492,19 @@ const session = {
         this.pingTimer = setInterval(() => this.sendJson({ t: "ping" }), PING_MS);
         break;
       case "reply":
-        if (f.live === "ocr") setStatus("Đang đọc chữ trực tiếp. Đưa chữ vào giữa khung.");
-        else if (f.live === "nav") setStatus("Đang bật cảnh báo vật cản.");
+        if (f.live === "ocr" || f.live === "nav") {
+          liveTx.mode = f.live;
+          idleStatus();
+        }
         break;
       case "reply_end":
-        if (f.turn === cur.id) setStatus("Sẵn sàng.");
+        if (f.turn === cur.id) { cur.releaseAt = 0; idleStatus(); }
         break;
       case "call_state": showCall(f); break;
       case "hazard": showHazard(f); break;
-      case "cam": liveTx.start(f); break;
+      case "cam": liveTx.start(f); if (!rec.active && !cur.releaseAt) idleStatus(); break;
       case "capture": liveTx.capture(f.size); break;
-      case "end": liveTx.stop(); break;
+      case "end": liveTx.stop(); if (!rec.active && !cur.releaseAt) idleStatus(); break;
       case "error": setNote(`Server báo lỗi: ${f.code}`); setTimeout(() => setNote(""), 4000); break;
       default: break;
     }

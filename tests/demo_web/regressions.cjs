@@ -238,3 +238,32 @@ test("U6/V2: hazard đứng riêng, det bổ sung ảnh và không bíp hai lầ
   assert.equal(client.sounds.beeps, 3);
   assert.match(text(client, "hazard-status"), /Mức 3.*ô tô.*bên phải/);
 });
+
+test("U7: cam, mode và end giữ vòng đời live cùng các cờ điện thoại", async () => {
+  const b = boot("app");
+  b.json({ t: "mode", obstacle: true, music: true, navigating: true });
+  b.json({ t: "cam", size: "qvga", fps: 8, quality: 15 });
+  assert.match(text(b, "stat-fps"), /QVGA.*8 fps.*15.*Chờ khung/);
+  jpeg(b, 4, "live");
+  b.json({ t: "det", boxes: [] });
+  await b.flush();
+  assert.match(text(b, "stat-fps"), /server xử lý/);
+  b.json({ t: "end" });
+  const on = (name) => b.document.querySelector(`.mode[data-mode="${name}"]`).dataset.on;
+  assert.equal(on("obstacle"), "0");
+  assert.equal(on("music"), "1");
+  assert.equal(on("nav"), "1");
+  assert.equal(text(b, "stat-fps"), "live: tắt");
+  assert.ok(b.run("!pov.det && !pov.ocr"));
+
+  const c = boot("client");
+  c.run('cur.id = "ocr"');
+  c.json({ t: "reply", turn: "ocr", live: "ocr" });
+  c.json({ t: "reply_end", turn: "ocr" });
+  c.json({ t: "cam", size: "vga", fps: 5, quality: 12 });
+  assert.match(text(c, "status"), /Đọc chữ trực tiếp/i);
+  assert.match(text(c, "live-badge"), /camera đang tắt/);
+  c.json({ t: "end" });
+  assert.equal(c.$("live-badge").hidden, true);
+  assert.equal(text(c, "status"), "Sẵn sàng.");
+});

@@ -9,6 +9,7 @@
 // `cam`/`capture`. Mọi chữ hiển thị đi qua textContent, không innerHTML.
 
 import { StreamDownsampler, rms } from "./wav.js";
+import { hazardText } from "./hazard-ui.js";
 import { updateCall, callText } from "./call-ui.js";
 import { AdpcmEncoder, decodeBlocks, BLOCK_ALIGN, SAMPLE_RATE } from "./adpcm.js";
 
@@ -329,6 +330,17 @@ function setConn(state, text) {
 let currentCall = null;
 let callMic = null;
 const inCall = () => currentCall?.state === "active";
+let hazardTimer;
+
+function showHazard(f) {
+  if (![1, 2, 3].includes(f.level)) return;
+  const el = $("hazard-status");
+  el.hidden = false;
+  el.replaceChildren(hazardText(f));
+  speaker.beep(f.level, f.dir);
+  clearTimeout(hazardTimer);
+  hazardTimer = setTimeout(() => { el.hidden = true; }, 1800);
+}
 
 function routeMic(samples) {
   if (inCall() && session.ready && media.mic && media.graphReady) {
@@ -475,7 +487,7 @@ const session = {
         if (f.turn === cur.id) setStatus("Sẵn sàng.");
         break;
       case "call_state": showCall(f); break;
-      case "hazard": speaker.beep(f.level, f.dir); break; // kính thật phát clip cục bộ; trang tự bíp
+      case "hazard": showHazard(f); break;
       case "cam": liveTx.start(f); break;
       case "capture": liveTx.capture(f.size); break;
       case "end": liveTx.stop(); break;

@@ -214,3 +214,27 @@ test("U5/V4: backlog live có giới hạn, khung thiếu/hỏng không ghép bo
   assert.notEqual(b.$("overlay").ctx.drawn, "old-session");
   assert.ok(b.run("!pov.det && !pov.ocr"));
 });
+
+test("U6/V2: hazard đứng riêng, det bổ sung ảnh và không bíp hai lần", async () => {
+  const b = boot("app");
+  const alarm = { level: 3, dir: "right", kind: "car" };
+  b.json({ t: "hazard", ...alarm });
+  assert.equal(b.sounds.beeps, 3);
+  assert.match(text(b, "hz-live"), /Mức 3.*bên phải/);
+  assert.equal(b.$("hlog").children.length, 1);
+  jpeg(b, 4, "hit");
+  b.json({ t: "det", sent: true, hazard: alarm, boxes: [] });
+  await b.flush();
+  assert.equal(b.sounds.beeps, 3);
+  assert.equal(b.$("hlog").children.length, 1);
+  assert.match(b.$("hlog").querySelector("img").src, /hit/);
+  b.json({ t: "det", sent: false, hazard: alarm });
+  assert.equal(b.sounds.beeps, 3);
+  b.json({ t: "det", sent: true, hazard: alarm });
+  assert.equal(b.sounds.beeps, 6);
+
+  const client = boot("client");
+  client.json({ t: "hazard", ...alarm });
+  assert.equal(client.sounds.beeps, 3);
+  assert.match(text(client, "hazard-status"), /Mức 3.*ô tô.*bên phải/);
+});

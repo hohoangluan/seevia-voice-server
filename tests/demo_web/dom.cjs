@@ -22,6 +22,7 @@ class Node {
     this.scrollTop = 0;
     this.hidden = false;
   }
+  get isConnected() { return this.tagName === "document" || !!this.parent?.isConnected; }
   get id() { return this.attributes.id || ""; }
   get className() { return this.attributes.class || ""; }
   set className(value) { this.setAttribute("class", value); }
@@ -202,7 +203,7 @@ function boot(kind) {
     },
   });
   const run = (js) => vm.runInContext(js, ctx);
-  for (const f of ["adpcm", "call-ui", ...(kind === "client" ? ["wav"] : []), kind]) {
+  for (const f of ["adpcm", "call-ui", "hazard-ui", ...(kind === "client" ? ["wav"] : []), kind]) {
     const js = fs.readFileSync(path.join(dir, f + ".js"), "utf8");
     vm.runInContext(js.replace(/^import .*;\r?\n/gm, "").replace(/^export /gm, ""), ctx, { filename: f + ".js" });
   }

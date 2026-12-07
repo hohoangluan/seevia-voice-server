@@ -10,6 +10,7 @@
 // Hợp đồng ở docs/FIRMWARE_ENDPOINTS.md (mục "Xem"). Khung `det`/`ocr` luôn đi ngay sau JPEG nó được tính trên,
 // nên box vẽ đúng lên đúng khung dù server xử lý chậm hơn kính gửi.
 
+import { hazardText } from "./hazard-ui.js";
 import { CALL_PHASE, updateCall, callText } from "./call-ui.js";
 import { decodeBlocks, BLOCK_ALIGN, SAMPLE_RATE } from "./adpcm.js";
 
@@ -924,40 +925,52 @@ function ocrChip(cue) {
   });
 }
 
-function onDet(f, bmp) {
+let pendingHazard = null;
+function renderHazard(f) {
+  const { level, dir } = f;
+  if (![1, 2, 3].includes(level)) return null;
+  const label = hazardText(f);
+  retrigger($("ring"), `go${level}`, 1500);
+  showFor("hz", $("hz"), 1800, () => {
+    const hz = $("hz");
+    hz.dataset.dir = DIR_VI[dir] ? dir : "center";
+    hz.dataset.level = String(level);
+    $("hz-icon").setAttribute("href", `#${DIR_ICON[dir] || "i-arrow-up"}`);
+    $("hz-text").textContent = label;
+    $("hz-live").replaceChildren(label);
+  });
+  speaker.beep(level, dir);
+  const list = $("hlog");
+  list.querySelector(".empty")?.remove();
+  const pic = h("span", "hthumb none");
+  const item = h("li", "", pic, h("span", "t", clock()), h("span", `lv lv-${level}`, `L${level}`),
+    h("span", "what", label.replace(/^Mức \d+ · /, "")));
+  list.prepend(item);
+  while (list.children.length > 30) list.lastChild.remove();
+  return { frame: f, label, pic, item, at: performance.now() };
+}
+
+function detHazard(f) {
+  const pending = pendingHazard;
+  pendingHazard = null;
+  if (!f.sent || !f.hazard) return null;
+  // VH gửi hazard trước det của cảnh báo ấy. det cũ vẫn chạy nếu không có hazard riêng.
+  const same = pending && ["level", "dir", "kind"].every((k) => pending.frame[k] === f.hazard[k]);
+  return same ? pending : renderHazard(f.hazard);
+}
+
+function onDet(f, bmp, alert) {
   stats.onResult();
   const det = bmp ? { boxes: Array.isArray(f.boxes) ? f.boxes : [] } : null;
   paintFrame(bmp, { det });
-  if (f.sent && f.hazard) {
-    const { level, dir, kind } = f.hazard;
-    retrigger($("ring"), `go${Math.min(3, Math.max(1, level))}`, 1500);
-    const hz = $("hz");
-    showFor("hz", hz, 1800, () => {
-      hz.dataset.dir = DIR_VI[dir] ? dir : "center";
-      hz.dataset.level = String(level);
-      $("hz-icon").setAttribute("href", `#${DIR_ICON[dir] || "i-arrow-up"}`);
-      $("hz-text").textContent = `Mức ${level} · ${kind} ${DIR_VI[dir] || ""}`.trim();
-    });
-    speaker.beep(level, dir);
-    const url = makeThumb(bmp, paintDet(det?.boxes || []));
-    if (url) evidence.hazard = { url, at: performance.now(), label: `Cảnh báo mức ${level} · ${kind} ${DIR_VI[dir] || ""}`.trim() };
-    hazardLog(f.hazard, url);
-  }
-}
-
-function hazardLog({ level, dir, kind }, thumb) {
-  const list = $("hlog");
-  list.querySelector(".empty")?.remove();
-  let pic;
-  if (thumb) {
-    pic = h("img", "hthumb");
-    pic.src = thumb;
-    pic.alt = `Khung hình lúc cảnh báo ${kind}`;
-  } else pic = h("span", "hthumb none");
-  list.prepend(
-    h("li", "", pic, h("span", "t", clock()), h("span", `lv lv-${level}`, `L${level}`), h("span", "what", `${kind} · ${DIR_VI[dir] || dir}`)),
-  );
-  while (list.children.length > 30) list.lastChild.remove();
+  if (!alert || !bmp) return;
+  const url = makeThumb(bmp, paintDet(det.boxes));
+  if (!url) return;
+  const pic = h("img", "hthumb");
+  pic.src = url;
+  pic.alt = alert.label;
+  if (alert.item.isConnected) alert.pic.replaceWith(pic);
+  if (!evidence.hazard || evidence.hazard.at <= alert.at) evidence.hazard = { url, at: alert.at, label: alert.label };
 }
 
 function onOcr(f, bmp) {
@@ -1062,6 +1075,7 @@ let liveFrames = { busy: false, latest: null, evidence: null };
 
 function resetLiveFrames() {
   pendingFrame = null;
+  pendingHazard = null;
   liveFrames = { busy: false, latest: null, evidence: null };
 }
 
@@ -1084,7 +1098,7 @@ async function drainFrames(queue) {
       }
       newestPov = frame.seq;
       try {
-        if (frame.f.t === "det") onDet(frame.f, bmp);
+        if (frame.f.t === "det") onDet(frame.f, bmp, frame.alert);
         else onOcr(frame.f, bmp);
       } catch (err) {
         if (bmp && pov.bmp !== bmp) bmp.close();
@@ -1097,7 +1111,7 @@ async function drainFrames(queue) {
 }
 
 function enqueueFrame(f, bytes) {
-  const frame = { f, bytes, seq: ++pictureSeq };
+  const frame = { f, bytes, seq: ++pictureSeq, alert: f.t === "det" ? detHazard(f) : null };
   liveFrames.latest = frame;
   // Giữ thêm một khung có sự kiện nếu hình thường mới hơn tới lúc decoder bận.
   if (f.capture || f.sent) liveFrames.evidence = frame;
@@ -1293,7 +1307,8 @@ const session = {
       case "capture": capture.start(typeof f.size === "string" ? f.size : ""); break;
       case "cue": if (f.id) ocrChip(f.id); break;
       case "reply": tasks.link(f); break;
-      case "hazard": case "pong": break;
+      case "hazard": pendingHazard = renderHazard(f); break;
+      case "pong": break;
       case "error": setNote(`Server báo lỗi: ${f.code}`); setTimeout(() => setNote(""), 4000); break;
       default: break;
     }

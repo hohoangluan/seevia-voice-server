@@ -410,6 +410,40 @@ test("U2: encode/đọc JPEG trễ sau end hoặc đổi socket không gửi ti�
   assert.equal(b.sent.some((f) => f.type === 4), false);
 });
 
+test("U10: quan sát giữa lượt và đổi phiên giữ ngữ cảnh đúng kính", () => {
+  const b = boot("app");
+  b.json({ t: "hello_ok", watch: "single", glasses: true });
+  b.json({ t: "glasses", device: "single", session: "old", online: true });
+  b.json({ t: "trace", turn: "mid", lane: "D", intent: "music_play", transcript: "Phát nhạc", pending: "Bài gì?" });
+  b.json({ t: "say", turn: "mid", text: "Bạn muốn nghe bài gì?" });
+  assert.match(b.$("history").textContent, /Bắt đầu xem giữa lượt.*Phát nhạc.*Bạn muốn nghe bài gì/s);
+  assert.match(b.document.querySelector('.step[data-step="stt"]').textContent, /Phát nhạc/);
+  b.json({ t: "glasses", device: "single", session: "new", online: true });
+  b.json({ t: "turn_start", turn: "mid" });
+  b.json({ t: "trace", turn: "mid", lane: "D", intent: "music_play", transcript: "Bài mới" });
+  assert.equal(b.$("history").querySelectorAll(".link").length, 0);
+  assert.match(b.$("history").textContent, /Phát nhạc.*Bài mới/s);
+  assert.equal(b.$("ph-tasks").querySelectorAll(".task").length, 2);
+
+  const wildcard = boot("app");
+  wildcard.json({ t: "hello_ok", watch: "*", glasses: true });
+  wildcard.json({ t: "turn_start", turn: "wrong" });
+  assert.match(text(wildcard, "conn-text"), /chọn mã kính/i);
+  assert.equal(wildcard.$("history").querySelectorAll(".turn").length, 0);
+});
+
+test("V4: lịch sử dài giữ tối đa 160 thẻ và 40 câu liên tiếp của live", () => {
+  const b = boot("app");
+  for (let i = 0; i < 165; i++) b.json({ t: "turn_start", turn: "turn-" + i });
+  assert.equal(b.$("history").querySelectorAll(".turn").length, 160);
+  assert.match(b.$("history").querySelector(".turn").textContent, /Lượt 6/);
+  b.json({ t: "reply_end", turn: "turn-164" });
+  for (let i = 0; i < 100; i++) b.json({ t: "say", turn: "turn-164", text: "Chỉ dẫn " + i });
+  const last = b.$("history").lastElementChild;
+  assert.equal(last.querySelectorAll(".row-sv p").length, 40);
+  assert.match(last.textContent, /Chỉ dẫn 99/);
+});
+
 test("U2: camera tắt trong lúc mã hoá làm hết trạng thái đang chụp", async () => {
   const b = boot("client");
   b.json({ t: "hello_ok", session: "s" });
@@ -428,4 +462,14 @@ test("U2: camera tắt trong lúc mã hoá làm hết trạng thái đang chụp
   await pic;
   assert.match(text(b, "capture-client"), /Camera đã tắt/);
   assert.equal(b.sent.some((f) => f.type === 4), false);
+});
+
+test("U10: reply dựng được ngữ cảnh khi trace đã qua trước lúc mở bảng", () => {
+  const b = boot("app");
+  b.json({ t: "hello_ok", watch: "single", glasses: true });
+  b.json({ t: "reply", turn: "mid.1", audio: { sample_rate: 16000 } });
+  b.json({ t: "say", turn: "mid.1", text: "Câu trả lời đang phát." });
+  b.json({ t: "reply_end", turn: "mid.1" });
+  assert.match(b.$("history").textContent, /Bắt đầu xem giữa lượt.*Câu trả lời đang phát/s);
+  assert.equal(b.$("history").querySelectorAll(".lat").length, 0);
 });

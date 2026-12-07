@@ -419,6 +419,7 @@ function freshEvidence() {
 const history = (() => {
   const root = $("history");
   const jump = $("jump");
+  const entries = [];
   const groups = new Map(); // id -> nhóm của lượt (hoặc kết quả)
   let pendingGroup = null; // lượt đang chờ trả lời ở lượt sau
   let liveGroup = null;
@@ -445,12 +446,20 @@ const history = (() => {
     if (pinned) root.scrollTop = root.scrollHeight;
     else { unseen = true; syncJump(); }
   };
-  const add = (el) => {
+  const add = (g) => {
     $("history-empty")?.remove();
-    root.append(el);
-    const n = root.querySelectorAll(".turn").length;
+    root.append(g.el);
+    entries.push(g);
+    if (entries.length > 160) {
+      const old = entries.shift();
+      old.el.remove();
+      old.link?.remove();
+      if (groups.get(old.key) === old) groups.delete(old.key);
+      if (pendingGroup === old) pendingGroup = null;
+      if (liveGroup === old) liveGroup = null;
+    }
     $("turn-count").hidden = false;
-    $("turn-count").textContent = `${n} mục`;
+    $("turn-count").textContent = `${entries.length} mục`;
   };
 
   const row = (cls, label, body) => {
@@ -490,20 +499,36 @@ const history = (() => {
   }
 
   return {
-    startTurn(id) {
+    has(id) { return groups.has(id); },
+    detach() {
+      if (pendingGroup) {
+        pendingGroup.pending.dataset.answered = "1";
+        pendingGroup.pending.append(" · Phiên kính đã ngắt");
+      }
+      for (const g of groups.values()) {
+        if (!g.ended && g.userBody?.textContent === "Đang nghe…") g.userBody.textContent = "Lượt đã ngắt";
+      }
+      pendingGroup = liveGroup = null;
+      groups.clear();
+    },
+    startTurn(id, midway = false) {
+      if (!id || groups.has(id)) return;
       stick(() => {
-        if (pendingGroup) {
+        const title = midway ? "Bắt đầu xem giữa lượt" : `Lượt ${++seq}`;
+        const g = newGroup("turn", title);
+        if (pendingGroup && !midway) {
           // Lượt trước còn câu hỏi treo: nối bằng đường kẻ để thấy đây là một cuộc hội thoại nhiều lượt.
-          add(h("div", "link", h("span", "", "Trả lời câu hỏi trên")));
+          g.link = h("div", "link", h("span", "", "Trả lời câu hỏi trên"));
+          root.append(g.link);
           pendingGroup.pending.dataset.answered = "1";
           pendingGroup = null;
         }
-        const g = newGroup("turn", `Lượt ${++seq}`);
-        g.userBody = h("p", "", "Đang nghe…");
+        g.key = id;
+        g.userBody = h("p", "", midway ? "Thiếu phần lời người dùng" : "Đang nghe…");
         g.userBodyWrap = h("div", "row-body dim", g.userBody);
         g.user = row("user", "Người dùng nói", g.userBodyWrap);
         g.el.append(g.user);
-        add(g.el);
+        add(g);
         groups.set(id, g);
         liveGroup = null;
       });
@@ -569,11 +594,12 @@ const history = (() => {
     say(turn, text) {
       if (!text) return;
       stick(() => {
-        const base = String(turn || "").replace(/\.\d+$/, "");
-        const result = base.startsWith("result-");
+        const id = String(turn || "");
+        const result = id.startsWith("result-");
+        const base = result ? id.replace(/\.\d+$/, "") : id;
         const resultTitle = base.startsWith("result-msg-") ? "Tin nhắn đến"
           : base.startsWith("result-call-") ? "Thông báo cuộc gọi" : "Kết quả từ điện thoại";
-        let g = groups.get(base) || groups.get(turn);
+        let g = groups.get(base);
         // Live mang id lượt đã mở nó: sau reply_end phải sang thẻ riêng, nếu không
         // nó chui lên thẻ cũ (sai thứ tự thời gian) và phình mãi.
         if (g && g.ended && !result) g = null;
@@ -582,7 +608,8 @@ const history = (() => {
           else {
             g = newGroup(result ? "result" : "live", result ? resultTitle : "Kính nói · trực tiếp");
             g.turn = base;
-            add(g.el);
+            g.key = result ? base : null;
+            add(g);
             if (result) groups.set(base, g); else liveGroup = g;
           }
         }
@@ -598,6 +625,7 @@ const history = (() => {
           p.dataset.text = text;
           g.svBody.append(p);
           if (g.kind === "live") {
+            if (g.svBody.children.length > 40) g.svBody.firstElementChild.remove();
             const ev = freshEvidence();
             if (ev && ev.at > g.thumbAt) addThumb(g, ev.url, ev.label);
           }
@@ -1015,11 +1043,17 @@ function setConn(state, text) {
   renderEmpty();
 }
 
-const glasses = { online: false, device: "" };
+const glasses = { online: false, device: "", session: "" };
 
-function setGlasses(online, device = "") {
+function setGlasses(online, device = "", sessionId = "") {
+  const changed = glasses.online && online &&
+    ((device && glasses.device && device !== glasses.device) ||
+     (sessionId && glasses.session && sessionId !== glasses.session));
+  if (changed) resetGlassesState();
+  if (!online || changed) glasses.session = "";
+  if (sessionId && online) glasses.session = sessionId;
   glasses.online = online;
-  glasses.device = online ? device : glasses.device;
+  if (device) glasses.device = device;
   const el = $("glasses");
   el.dataset.state = online ? "on" : "off";
   el.querySelector(".dot").dataset.state = online ? "ok" : "off";
@@ -1067,6 +1101,15 @@ function firstAudio(turn, source) {
   history.latency(turn, label);
 }
 
+function observeMidTurn(id) {
+  if (!id || id.startsWith("result-") || history.has(id)) return;
+  history.startTurn(id, true);
+  if (!cur.id) {
+    Object.assign(cur, { id, pressAt: 0, releaseAt: 0, firstAudio: false, said: 0 });
+    timeline.reset();
+  }
+}
+
 function listening(on) {
   cur.listening = on;
   clearInterval(cur.tick);
@@ -1091,7 +1134,13 @@ function resetGlassesState() {
   listening(false);
   capture.clear();
   tasks.detach();
+  history.detach();
+  Object.assign(cur, { id: null, pressAt: 0, releaseAt: 0, firstAudio: false, said: 0 });
+  timeline.reset();
   stats.clear();
+  stats.render();
+  for (const id of ["ocr-chip", "hz"]) $(id).hidden = true;
+  $("hz-live").textContent = "";
   resetMode();
   speaker.stop();
 }
@@ -1159,12 +1208,13 @@ function enqueueFrame(f, bytes) {
 }
 
 const session = {
-  ws: null, ready: false, retry: 0, retryTimer: null, pingTimer: null, stopped: false,
+  ws: null, ready: false, retry: 0, retryTimer: null, pingTimer: null, stopped: false, watch: "",
   get open() { return this.ws?.readyState === WebSocket.OPEN; },
 
   connect() {
     clearTimeout(this.retryTimer);
     this.stopped = false;
+    this.watch = "";
     this.ready = false;
     setConn("wait", "Đang kết nối…");
     let ws;
@@ -1210,7 +1260,7 @@ const session = {
     this.ws = null;
     setGlasses(false);
     resetGlassesState();
-    if (this.stopped) return;
+    if (this.stopped || this.watch === "*") return;
     if (code === 4401) return setConn("down", "Token sai hoặc thiếu (4401). Mở Cài đặt để nhập token");
     if (code === 4400) return setConn("down", "Server từ chối khung hello (4400)");
     // Lùi dần 0,5 -> 8 s, nhiễu ±20%.
@@ -1225,6 +1275,7 @@ const session = {
   },
 
   onBinary(buf) {
+    if (this.watch === "*") return;
     pendingFrame = null;
     if (buf.length < 2) return;
     switch (buf[0]) {
@@ -1260,19 +1311,29 @@ const session = {
   onText(raw) {
     let f;
     try { f = JSON.parse(raw); } catch { pendingFrame = null; return; }
+    if (this.watch === "*" && f.t !== "hello_ok") return;
     const frame = pendingFrame;
     pendingFrame = null;
     switch (f.t) {
       case "hello_ok":
+        this.watch = f.watch || "";
+        if (this.watch === "*") {
+          this.ready = false;
+          setConn("down", "Chọn mã kính trong Cài đặt để bắt đầu xem");
+          this.ws?.close(1000);
+          break;
+        }
         this.ready = true;
         this.retry = 0;
         setConn("ok", "Đã nối server · đang xem");
-        setGlasses(!!f.glasses);
+        setGlasses(!!f.glasses, this.watch);
         clearInterval(this.pingTimer);
         this.pingTimer = setInterval(() => this.sendJson({ t: "ping" }), PING_MS);
         break;
       case "glasses":
-        setGlasses(!!f.online, f.device);
+        // Khung offline của phiên đã bị thay không được ngắt phiên mới.
+        if (!f.online && f.session && glasses.session && f.session !== glasses.session) break;
+        setGlasses(!!f.online, f.device, f.session);
         if (!f.online) { resetGlassesState(); renderSource(); }
         break;
       case "turn_start": { // kính vừa bấm nút
@@ -1294,6 +1355,7 @@ const session = {
         timeline.set("stt", "active", "Server đang nhận dạng…");
         break;
       case "trace":
+        observeMidTurn(f.turn);
         history.trace(f);
         tasks.trace(f);
         if (f.turn === cur.id) showTrace(f);
@@ -1352,7 +1414,11 @@ const session = {
       case "capture": capture.start(typeof f.size === "string" ? f.size : ""); break;
       case "cue": if (f.id) ocrChip(f.id); break;
       case "reply": {
+        observeMidTurn(f.turn);
         tasks.link(f);
+        if (f.turn === cur.id && timeline.el("reply").dataset.state === "wait") {
+          timeline.set("reply", "active", "Kính đang nhận lời đáp…");
+        }
         replyAudioTurn = f.audio && f.turn === cur.id ? f.turn : null;
         const cueIds = Array.isArray(f.cues) ? f.cues : [];
         if (f.turn === cur.id && cueIds.length) {
@@ -1403,7 +1469,7 @@ $("btn-settings").addEventListener("click", () => {
   $("set-base").value = settings.base;
   $("set-token").value = settings.token;
   $("set-device").value = settings.device;
-  $("set-device").placeholder = serverDevice ? `để trống = ${serverDevice}` : "để trống = xem kính đang nối";
+  $("set-device").placeholder = serverDevice ? `để trống = ${serverDevice}` : "nhập mã kính cần xem";
   dlg.showModal();
 });
 $("set-save").addEventListener("click", () => {

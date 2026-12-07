@@ -362,7 +362,7 @@ kbd { border: 1px solid var(--line); border-radius: 6px; padding: 1px 6px; backg
 }
 .chip .i { width: 14px; height: 14px; stroke-width: 2.4; }
 .chip.lat { color: var(--accent); border-color: var(--accent); }
-.chip[data-state="sent"], .chip[data-state="wait"], .chip[data-state="late"] { color: var(--lv-2-ink); border-color: var(--lv-2-ink); }
+.chip[data-state="received"], .chip[data-state="wait"], .chip[data-state="late"] { color: var(--lv-2-ink); border-color: var(--lv-2-ink); }
 .chip[data-state="doing"] { color: var(--accent); border-color: var(--accent); }
 .chip[data-state="doing"] .i { animation: spin 1.6s linear infinite; }
 .chip[data-state="done"] { background: var(--accent); border-color: var(--accent); color: #FFFFFF; }
@@ -424,7 +424,7 @@ kbd { border: 1px solid var(--line); border-radius: 6px; padding: 1px 6px; backg
   display: grid; gap: 4px; padding: 9px 11px 10px; border-radius: 12px; background: var(--panel); border: 1px solid var(--line-soft);
   border-left: 4px solid var(--indigo); min-width: 0;
 }
-.task[data-state="sent"], .task[data-state="wait"], .task[data-state="late"] { border-left-color: var(--lv-2-ink); }
+.task[data-state="received"], .task[data-state="wait"], .task[data-state="late"] { border-left-color: var(--lv-2-ink); }
 .task[data-state="doing"], .task[data-state="done"] { border-left-color: var(--accent); }
 .task[data-state="error"] { border-left-color: var(--lv-3-ink); }
 .task-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; }

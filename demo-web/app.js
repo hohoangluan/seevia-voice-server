@@ -202,15 +202,16 @@ function icon(id, cls = "i") {
 
 const CMD_STATE = {
   wait: ["i-help", "Chờ bạn trả lời"],
-  sent: ["i-send", "Đã gửi lệnh"],
+  received: ["i-send", "Đã nhận ý định"],
+  result: ["i-msg", "Có lời đáp"],
   doing: ["i-loader", "Đang làm"],
   done: ["i-check", "Xong"],
   error: ["i-warn", "Lỗi"],
   late: ["i-clock", "Chưa có kết quả"],
-  cancelled: ["i-x", "Đã bỏ"],
+  cancelled: ["i-x", "Đã huỷ"],
 };
 function stateChip(state) {
-  const [ic, text] = CMD_STATE[state] || CMD_STATE.sent;
+  const [ic, text] = CMD_STATE[state] || CMD_STATE.received;
   const c = h("span", "chip", icon(ic), text);
   c.dataset.state = state;
   return c;
@@ -233,7 +234,18 @@ const PHONE_INTENTS = {
 };
 const GENERIC_ANSWER = new Set(["confirm", "yes", "no", "cancel", "deny", "reject"]);
 const NEGATIVE_ANSWER = new Set(["no", "cancel", "deny", "reject"]);
-const ERROR_RE = /lỗi|thất bại|không thể|không thực hiện|không tìm thấy|không kết nối|không liên lạc|hết thời gian|hết giờ|từ chối|chưa gọi được|chưa gửi được/i;
+const resultTurn = (turn) => /^result-(?!msg-|call-)(.+?)(?:\.\d+)?$/.exec(turn || "")?.[1];
+
+// Câu cố định từ handlers/result_speech.py. Bản VH cũ chỉ gửi câu nói;
+// câu mở đầu, lời nhắc, hoặc câu chưa biết không đủ để đánh dấu thành công.
+function spokenState(text) {
+  if (/^Đã h(?:uỷ|ủy)(?: chuyến xe)?[.!]?$/i.test(text)) return "cancelled";
+  if (/^(Điện thoại vẫn đang làm|Vẫn đang chờ điện thoại trả lời|Sắp xong rồi, bạn chờ thêm chút nữa|Điện thoại chưa trả lời, mình vẫn đang chờ)/i.test(text)) return "doing";
+  if (/^Điện thoại chưa trả lời[.!]/i.test(text)) return "late";
+  if (/^(Không kết nối được với điện thoại|Không tìm thấy|Chưa (?:gọi|gửi|dừng|chỉnh|chỉ đường|mở|làm) được|Đã mở ứng dụng nhạc nhưng chưa phát được)/i.test(text)) return "error";
+  if (/^(Đã dừng phát nhạc\.|Đã dừng chỉ đường\.|Đã gửi chỉ đường đi bộ sang Google Maps trên điện thoại\.|Đã thay đổi âm lượng\.|Âm lượng hiện ở mức \d+ phần trăm\.|Đã tìm được bài .+, đang phát\.|Đã mở Grab, điểm đón là vị trí hiện tại\.|Đã mở lại Grab cho chuyến này\.)/i.test(text)) return "done";
+  return null;
+}
 const LATE_MS = 25000;
 
 function mainArg(intent, params) {
@@ -247,48 +259,88 @@ function mainArg(intent, params) {
 
 const tasks = (() => {
   const list = []; // mới nhất ở cuối
-  const open = (t) => t.state === "sent" || t.state === "doing";
-  const emit = (t) => { for (const id of t.turns) history.cmd(id, t); renderPhone(); };
+  const open = (t) => t.state === "received" || t.state === "doing";
+  const findTurn = (id) => id && list.find((t) => t.turn === id && !t.detached);
+  const findRequest = (id) => id && list.find((t) => t.request === id && !t.detached);
+  const emit = (t) => {
+    for (const id of t.turns) history.cmd(id, t);
+    renderPhone(t);
+  };
+  const add = (t) => {
+    list.push(t);
+    if (list.length <= 8) return;
+    const old = list.shift();
+    clearTimeout(old.timer);
+    old.card?.remove();
+  };
+  const setState = (t, state) => {
+    t.state = state;
+    clearTimeout(t.timer);
+    if (open(t)) t.timer = setTimeout(() => setState(t, "late"), LATE_MS);
+    emit(t);
+  };
   return {
     list,
-    /** Khung `trace` của lượt: chỉ làn D là lệnh điện thoại. */
     trace(f) {
       if (f.lane !== "D" || !f.intent) return;
       const params = f.params && typeof f.params === "object" ? f.params : {};
-      const waiting = list.findLast?.((t) => t.state === "wait") ?? [...list].reverse().find((t) => t.state === "wait");
-      let t = null;
-      if (waiting && (GENERIC_ANSWER.has(f.intent) || waiting.intent === f.intent)) {
-        t = waiting; // trả lời câu hỏi treo: cùng một lệnh
+      const waiting = list.findLast((t) => t.state === "wait");
+      let t = findTurn(f.turn);
+      if (!t && waiting && (GENERIC_ANSWER.has(f.intent) || waiting.intent === f.intent)) {
+        t = waiting;
         t.turns.push(f.turn);
-        if (NEGATIVE_ANSWER.has(f.intent)) { t.state = "cancelled"; clearTimeout(t.timer); return emit(t); }
-        t.args = mainArg(t.intent, { ...t.params, ...params }) || t.args;
-        t.params = { ...t.params, ...params };
         t.turn = f.turn;
-      } else {
-        if (waiting) { waiting.state = "cancelled"; emit(waiting); }
+        if (NEGATIVE_ANSWER.has(f.intent)) return setState(t, "cancelled");
+        t.params = { ...t.params, ...params };
+        t.args = mainArg(t.intent, t.params) || t.args;
+      } else if (!t) {
+        if (waiting) setState(waiting, "cancelled");
         const spec = PHONE_INTENTS[f.intent];
-        t = { id: f.turn, turn: f.turn, turns: [f.turn], intent: f.intent, name: spec?.[0] || f.intent, icon: spec?.[1] || "i-smartphone", params, args: mainArg(f.intent, params), result: "", at: Date.now(), state: "sent" };
-        list.push(t);
-        while (list.length > 8) list.shift();
+        t = { turn: f.turn, turns: [f.turn], intent: f.intent, name: spec?.[0] || f.intent, icon: spec?.[1] || "i-smartphone", params, args: mainArg(f.intent, params), result: "", at: Date.now() };
+        add(t);
       }
-      t.state = f.pending ? "wait" : "sent";
-      t.sentAt = performance.now();
-      clearTimeout(t.timer);
-      if (t.state === "sent") t.timer = setTimeout(() => { if (open(t)) { t.state = "late"; emit(t); } }, LATE_MS);
-      emit(t);
+      this.link(f);
+      setState(t, f.pending ? "wait" : "received");
     },
-    /** `reply_end` của lượt đã gửi lệnh: server đã đọc xong câu mở đầu, điện thoại đang làm. */
-    replyEnd(turn) {
-      for (const t of list) if (t.turns.at(-1) === turn && t.state === "sent") { t.state = "doing"; emit(t); }
+    link(f) {
+      const t = findTurn(f.turn);
+      if (t && typeof f.request_id === "string" && f.request_id) t.request = f.request_id;
     },
-    /** Câu `result-*`: kết quả của lệnh mở lâu nhất. */
-    result(text) {
-      const t = list.find(open) ?? list.find((x) => x.state === "late");
+    say(turn, text) {
+      if (!text || !turn) return;
+      const request = resultTurn(turn);
+      let t = request ? findRequest(request) : findTurn(turn);
+      if (request && !t) {
+        t = { request, turns: [], name: "Kết quả từ điện thoại", icon: "i-smartphone", state: "result", result: "", at: Date.now() };
+        add(t);
+      }
       if (!t) return;
-      clearTimeout(t.timer);
-      t.result = t.result ? `${t.result} ${text}` : text;
-      t.state = ERROR_RE.test(text) ? "error" : "done";
-      emit(t);
+      if (t.speechTurn !== turn) {
+        t.speechTurn = turn;
+        t.speech = [];
+      }
+      t.speech.push(text);
+      const state = spokenState(text);
+      if (request || state) {
+        t.result = t.speech.join(" ");
+        // Câu chờ có thể là cả lượt result riêng; hiện ngay, kể cả chưa có reply_end.
+        if (state === "doing") setState(t, state);
+        else emit(t);
+      }
+    },
+    replyEnd(turn) {
+      const request = resultTurn(turn);
+      const t = request ? findRequest(request) : findTurn(turn);
+      if (!t || t.speechTurn !== turn || !t.speech.length) return;
+      const state = t.speech.map(spokenState).filter(Boolean).at(-1);
+      if (state && state !== t.state) setState(t, state);
+      t.speech = [];
+    },
+    detach() {
+      for (const t of list) {
+        t.detached = true;
+        if (open(t) || t.state === "wait") setState(t, "late");
+      }
     },
     callState(f) {
       const t = [...list].reverse().find((x) => x.intent === "contact_call" || x.intent === "call" || x.intent === "emergency_call");
@@ -521,6 +573,8 @@ const history = (() => {
       stick(() => {
         const base = String(turn || "").replace(/\.\d+$/, "");
         const result = base.startsWith("result-");
+        const resultTitle = base.startsWith("result-msg-") ? "Tin nhắn đến"
+          : base.startsWith("result-call-") ? "Thông báo cuộc gọi" : "Kết quả từ điện thoại";
         let g = groups.get(base) || groups.get(turn);
         // Live mang id lượt đã mở nó: sau reply_end phải sang thẻ riêng, nếu không
         // nó chui lên thẻ cũ (sai thứ tự thời gian) và phình mãi.
@@ -528,7 +582,7 @@ const history = (() => {
         if (!g) {
           if (!result && liveGroup && liveGroup.turn === base) g = liveGroup;
           else {
-            g = newGroup(result ? "result" : "live", result ? "Kết quả từ điện thoại" : "Kính nói · trực tiếp");
+            g = newGroup(result ? "result" : "live", result ? resultTitle : "Kính nói · trực tiếp");
             g.turn = base;
             add(g.el);
             if (result) groups.set(base, g); else liveGroup = g;
@@ -550,7 +604,6 @@ const history = (() => {
             if (ev && ev.at > g.thumbAt) addThumb(g, ev.url, ev.label);
           }
         }
-        if (result) tasks.result(text);
       });
     },
   };
@@ -574,14 +627,17 @@ function taskCard(t) {
   return card;
 }
 
-function renderPhone() {
+function renderPhone(t) {
   const box = $("ph-tasks");
-  box.replaceChildren();
-  if (!tasks.list.length) {
-    box.append(h("p", "ph-empty", "Chưa có lệnh nào gửi điện thoại."));
+  if (!t) {
+    if (!tasks.list.length && !box.firstChild) box.append(h("p", "ph-empty", "Chưa có tác vụ điện thoại."));
     return;
   }
-  for (const t of [...tasks.list].reverse()) box.append(taskCard(t));
+  box.querySelector(".ph-empty")?.remove();
+  const card = taskCard(t);
+  if (t.card) t.card.replaceWith(card);
+  else box.prepend(card);
+  t.card = card;
 }
 /** Luồng màn hình thật: bật khi serve.py chạy với --phone-mirror và điện thoại nối adb. */
 const phoneMirror = (() => {
@@ -971,6 +1027,7 @@ function listening(on) {
 function resetGlassesState() {
   listening(false);
   capture.clear();
+  tasks.detach();
   stats.clear();
   resetMode();
   speaker.stop();
@@ -1121,6 +1178,7 @@ const session = {
         break;
       case "say":
         history.say(f.turn, f.text);
+        tasks.say(f.turn, f.text);
         // Chỉ câu của chính lượt này (trước reply_end); câu live sau đó chỉ vào lịch sử.
         if (f.turn === cur.id && f.text && timeline.el("reply").dataset.state !== "done") {
           const d = timeline.el("reply").querySelector(".step-detail");
@@ -1156,7 +1214,8 @@ const session = {
       case "call_state": tasks.callState(f); break;
       case "capture": capture.start(typeof f.size === "string" ? f.size : ""); break;
       case "cue": if (f.id) ocrChip(f.id); break;
-      case "hazard": case "reply": case "pong": break;
+      case "reply": tasks.link(f); break;
+      case "hazard": case "pong": break;
       case "error": setNote(`Server báo lỗi: ${f.code}`); setTimeout(() => setNote(""), 4000); break;
       default: break;
     }

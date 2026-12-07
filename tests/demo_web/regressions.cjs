@@ -29,3 +29,49 @@ test("U1/L6: hiện lệnh chụp và cue kể cả khi thiếu khung căn chữ
     assert.match(text(oneshot, "capture-time"), /1,5 s/);
   }
 });
+
+test("U4/L7: ghép kết quả theo mã yêu cầu và giữ nguyên các câu cùng lượt", () => {
+  const b = boot("app");
+  function trace(turn, intent, request_id, pending) {
+    b.json({ t: "turn_start", turn });
+    b.json({ t: "trace", turn, lane: "D", intent, request_id, pending });
+  }
+  function say(turn, content) { b.json({ t: "say", turn, text: content }); }
+  function end(turn) { b.json({ t: "reply_end", turn }); }
+  const task = (id) => b.$("ph-tasks").querySelectorAll(".task").find((x) => x.textContent.includes(id));
+
+  trace("one", "music_stop", "m1");
+  end("one");
+  assert.match(task("Dừng nhạc").textContent, /Đã nhận ý định/);
+  const musicCard = task("Dừng nhạc");
+  trace("two", "nav_start", "n1");
+  assert.equal(task("Dừng nhạc"), musicCard);
+  end("two");
+  say("result-n1", "Điện thoại vẫn đang làm, có kết quả mình sẽ báo.");
+  end("result-n1");
+  assert.match(task("Chỉ đường").textContent, /Đang làm/);
+  assert.doesNotMatch(task("Dừng nhạc").textContent, /Điện thoại vẫn đang làm|Xong/);
+  say("result-n1.1", "Đã gửi chỉ đường đi bộ sang Google Maps trên điện thoại.");
+  say("result-n1.1", "Điện thoại sẽ đọc hướng dẫn.");
+  end("result-n1.1");
+  assert.match(task("Chỉ đường").textContent, /Xong.*Google Maps.*Điện thoại sẽ đọc/s);
+  say("result-msg-7", "Mẹ nhắn: Đã dừng phát nhạc.");
+  end("result-msg-7");
+  assert.doesNotMatch(task("Dừng nhạc").textContent, /Đã dừng phát nhạc|Xong/);
+  assert.equal(task("Tin nhắn đến"), undefined);
+  assert.match(b.$("history").textContent, /Tin nhắn đến.*Mẹ nhắn/s);
+  say("result-unknown", "Đã mở Grab, điểm đón là vị trí hiện tại.");
+  say("result-unknown", "Bấm Đặt xe trong Grab.");
+  end("result-unknown");
+  assert.match(task("Kết quả từ điện thoại").textContent, /Đã mở Grab.*Bấm Đặt xe/s);
+  assert.doesNotMatch(task("Dừng nhạc").textContent, /Grab|Xong/);
+  say("one", "Đã dừng phát nhạc.");
+  end("one");
+  assert.match(task("Dừng nhạc").textContent, /Xong.*Đã dừng phát nhạc/s);
+
+  trace("ask", "contact_call", null, "Gọi Mẹ phải không?");
+  trace("cancel", "contact_call");
+  say("cancel", "Đã huỷ.");
+  end("cancel");
+  assert.match(task("Gọi điện").textContent, /Đã huỷ/);
+});

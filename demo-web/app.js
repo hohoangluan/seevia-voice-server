@@ -529,11 +529,11 @@ const history = (() => {
       g.photo = url;
       if (g.intent !== undefined && wantsPhoto(g)) stick(() => { addThumb(g, url, "Ảnh lúc bấm nút"); g.photo = null; });
     },
-    latency(id, ms) {
+    latency(id, label) {
       const g = groups.get(id);
       if (!g || g.latChip) return;
-      g.latChip = h("span", "chip lat", icon("i-clock"), `Tiếng đầu ${fmtMs(ms)}`);
-      g.latChip.title = "Từ lúc kính nhả nút tới lúc tiếng trả lời đầu tiên tới (đo ở trang xem)";
+      g.latChip = h("span", "chip lat", icon("i-clock"), label);
+      g.latChip.title = "Từ lúc kính nhả nút tới khi trang xem nhận lệnh clip hoặc gói âm đầu";
       g.badges.append(g.latChip);
     },
     /** Trạng thái lệnh gửi điện thoại của lượt (khung `trace` làn D, `reply_end`, kết quả `result-*`). */
@@ -1036,6 +1036,25 @@ function renderEmpty() {
 // Trạng thái lượt hiện tại: id do KÍNH sinh (turn_start), trang chỉ quan sát.
 const cur = { id: null, pressAt: 0, releaseAt: 0, firstAudio: false, said: 0, listening: false, tick: 0 };
 
+let replyAudioTurn = null;
+const replyDetail = () => timeline.el("reply").querySelector(".step-detail");
+
+function clearReplyHint(detail) {
+  if (detail.firstChild?.nodeType === 3) detail.firstChild.remove();
+}
+
+function firstAudio(turn, source) {
+  if (turn !== cur.id || cur.firstAudio || !cur.releaseAt) return;
+  cur.firstAudio = true;
+  const label = `${source} · ${fmtMs(performance.now() - cur.releaseAt)}`;
+  const detail = replyDetail();
+  clearReplyHint(detail);
+  const item = pill(label, true);
+  item.title = "Từ lúc kính nhả nút tới lúc trang xem nhận khung";
+  detail.append(item);
+  history.latency(turn, label);
+}
+
 function listening(on) {
   cur.listening = on;
   clearInterval(cur.tick);
@@ -1053,6 +1072,7 @@ function listening(on) {
 
 function resetGlassesState() {
   pictureSession++;
+  replyAudioTurn = null;
   resetLiveFrames();
   clearPov();
   evidence.ocr = evidence.hazard = null;
@@ -1216,15 +1236,7 @@ const session = {
         pendingFrame = buf.subarray(1);
         break;
       case 0x02: // tiếng server trả về kính
-        if (!cur.firstAudio && cur.releaseAt) {
-          cur.firstAudio = true;
-          const d = timeline.el("reply").querySelector(".step-detail");
-          const ttfa = performance.now() - cur.releaseAt;
-          const tp = pill(`tiếng đầu sau ${fmtMs(ttfa)}`, true);
-          tp.title = "Đo ở trang xem, từ lúc kính nhả nút";
-          d.append(tp);
-          history.latency(cur.id, ttfa);
-        }
+        if (replyAudioTurn) firstAudio(replyAudioTurn, "Gói âm đầu");
         speaker.push(buf.subarray(1));
         if (settings.sound && media.ctx?.state === "suspended") setNote("Chạm vào trang một lần để bật âm thanh.");
         break;
@@ -1252,6 +1264,7 @@ const session = {
         break;
       case "turn_start": { // kính vừa bấm nút
         speaker.stop();
+        replyAudioTurn = null;
         capture.clear();
         Object.assign(cur, { id: f.turn, pressAt: performance.now(), releaseAt: 0, firstAudio: false, said: 0 });
         timeline.reset();
@@ -1277,8 +1290,8 @@ const session = {
         tasks.say(f.turn, f.text);
         // Chỉ câu của chính lượt này (trước reply_end); câu live sau đó chỉ vào lịch sử.
         if (f.turn === cur.id && f.text && timeline.el("reply").dataset.state !== "done") {
-          const d = timeline.el("reply").querySelector(".step-detail");
-          if (d.firstChild && d.firstChild.nodeType === 3) d.replaceChildren();
+          const d = replyDetail();
+          clearReplyHint(d);
           cur.said += 1;
           if (cur.said <= 2) d.append(h("span", "quote", `“${f.text}” `));
           else { // câu đọc dài (OCR): timeline chỉ giữ 2 câu đầu, phần còn lại xem ở lịch sử
@@ -1291,7 +1304,13 @@ const session = {
       case "reply_end":
         history.endTurn(f.turn);
         tasks.replyEnd(f.turn);
-        if (f.turn === cur.id) timeline.el("reply").dataset.state = "done";
+        if (f.turn === replyAudioTurn) replyAudioTurn = null;
+        if (f.turn === cur.id) {
+          const detail = replyDetail();
+          clearReplyHint(detail);
+          if (!detail.firstChild) detail.textContent = "Đã kết thúc phần trả lời";
+          timeline.el("reply").dataset.state = "done";
+        }
         break;
       case "det":
       case "ocr": {
@@ -1313,10 +1332,22 @@ const session = {
         stats.render();
         showMode({ ...modeFrame, obstacle: false, ocr: false });
         break;
-      case "call_state": showCall(f); break;
+      case "call_state":
+        if (f.state === "active") replyAudioTurn = null;
+        showCall(f);
+        break;
       case "capture": capture.start(typeof f.size === "string" ? f.size : ""); break;
       case "cue": if (f.id) ocrChip(f.id); break;
-      case "reply": tasks.link(f); break;
+      case "reply": {
+        tasks.link(f);
+        replyAudioTurn = f.audio && f.turn === cur.id ? f.turn : null;
+        const cueIds = Array.isArray(f.cues) ? f.cues : [];
+        if (f.turn === cur.id && cueIds.length) {
+          firstAudio(f.turn, "Clip");
+          replyDetail().append(pill(cueIds.map((id) => CUE_VI[id]?.[0] || id).join(" · ")));
+        }
+        break;
+      }
       case "hazard": pendingHazard = renderHazard(f); break;
       case "pong": break;
       case "error": setNote(`Server báo lỗi: ${f.code}`); setTimeout(() => setNote(""), 4000); break;

@@ -267,3 +267,56 @@ test("U7: cam, mode và end giữ vòng đời live cùng các cờ điện tho�
   assert.equal(c.$("live-badge").hidden, true);
   assert.equal(text(c, "status"), "Sẵn sàng.");
 });
+
+test("U8/L10: đầu âm có clip và gói ADPCM chỉ đo trong phạm vi reply", async () => {
+  const b = boot("app");
+  const start = (turn) => {
+    b.json({ t: "turn_start", turn });
+    b.json({ t: "turn_end", turn });
+    b.json({ t: "trace", turn, lane: "A", transcript: "chào" });
+  };
+  const count = () => b.$("history").querySelectorAll(".lat").length;
+  const timeline = () => b.document.querySelector('.step[data-step="reply"]').textContent;
+  const audio = () => b.bin({ binary: 2, bytes: 256 });
+  start("clip");
+  audio();
+  assert.equal(count(), 0);
+  await b.advance(250);
+  b.json({ t: "reply", turn: "clip", audio: null, cues: ["nav_alert_on"] });
+  assert.equal(count(), 1);
+  assert.match(timeline(), /Clip.*249 ms/);
+  b.json({ t: "reply_end", turn: "clip" });
+  audio();
+  assert.equal(count(), 1);
+  assert.doesNotMatch(timeline(), /Đang tạo giọng nói/);
+  assert.match(timeline(), /Clip/);
+  start("voice");
+  b.json({ t: "reply", turn: "result-other", audio: { sample_rate: 16000 } });
+  audio();
+  b.json({ t: "reply_end", turn: "result-other" });
+  assert.equal(count(), 1);
+  b.json({ t: "reply", turn: "voice", audio: { sample_rate: 16000 } });
+  audio();
+  b.json({ t: "say", turn: "voice", text: "Chào." });
+  b.json({ t: "reply_end", turn: "voice" });
+  assert.match(timeline(), /Gói âm đầu.*Chào|Chào.*Gói âm đầu/);
+  assert.equal(count(), 2);
+  start("empty");
+  b.json({ t: "reply", turn: "empty", audio: null, cues: [] });
+  b.json({ t: "reply_end", turn: "empty" });
+  audio();
+  assert.doesNotMatch(timeline(), /Đang tạo giọng nói/);
+  assert.equal(count(), 2);
+
+  const c = boot("client");
+  c.json({ t: "hello_ok", session: "s" });
+  c.run('Object.assign(cur, {id: "my", releaseAt: 1}); setStatus("Đã gửi")');
+  c.bin({ binary: 2, bytes: 256 });
+  assert.equal(text(c, "status"), "Đã gửi");
+  c.json({ t: "reply", turn: "other", audio: { sample_rate: 16000 } });
+  c.bin({ binary: 2, bytes: 256 });
+  assert.equal(text(c, "status"), "Đã gửi");
+  c.json({ t: "reply", turn: "my", audio: { sample_rate: 16000 } });
+  c.bin({ binary: 2, bytes: 256 });
+  assert.match(text(c, "status"), /Kính đang trả lời/);
+});

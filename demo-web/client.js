@@ -374,6 +374,7 @@ function showCall(frame) {
     held = false;
     cur.id = null;
     cur.releaseAt = 0;
+    cur.audioTurn = null;
   }
   currentCall = next;
   uiRecording(false);
@@ -394,7 +395,7 @@ function idleStatus() {
   setStatus(text);
 }
 
-const cur = { id: null, releaseAt: 0 };
+const cur = { id: null, releaseAt: 0, audioTurn: null };
 let turnSeq = 0;
 
 const session = {
@@ -471,8 +472,8 @@ const session = {
 
   onBinary(buf) {
     if (buf[0] !== 0x02 || buf.length < 2) return;
-    if (cur.releaseAt) {
-      cur.releaseAt = 0;
+    if (cur.audioTurn && cur.releaseAt) {
+      cur.audioTurn = null;
       setStatus("Kính đang trả lời, bạn nghe được qua loa của thiết bị này…");
     }
     speaker.push(buf.subarray(1), inCall());
@@ -492,13 +493,14 @@ const session = {
         this.pingTimer = setInterval(() => this.sendJson({ t: "ping" }), PING_MS);
         break;
       case "reply":
+        cur.audioTurn = f.audio && f.turn === cur.id ? f.turn : null;
         if (f.live === "ocr" || f.live === "nav") {
           liveTx.mode = f.live;
           idleStatus();
         }
         break;
       case "reply_end":
-        if (f.turn === cur.id) { cur.releaseAt = 0; idleStatus(); }
+        if (f.turn === cur.id) { cur.releaseAt = 0; cur.audioTurn = null; idleStatus(); }
         break;
       case "call_state": showCall(f); break;
       case "hazard": showHazard(f); break;
@@ -604,7 +606,7 @@ async function pressStart() {
 
   speaker.stop(); // bấm = dừng mọi thứ đang phát
   const id = `w${Date.now().toString(36)}${(turnSeq++).toString(36)}`;
-  Object.assign(cur, { id, releaseAt: 0 });
+  Object.assign(cur, { id, releaseAt: 0, audioTurn: null });
   session.sendJson({ t: "turn_start", turn: id, t_press_ms: Math.round(performance.now()) });
 
   rec.ds = new StreamDownsampler(media.rate);

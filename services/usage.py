@@ -83,6 +83,17 @@ def now_iso() -> str:
     return datetime.now(UTC).isoformat()
 
 
+def _format_version(sha: str) -> str:
+    return (
+        f"{sha}+stt_dual={int(bool(getattr(config, 'STT_DUAL', False)))},"
+        f"hazard={getattr(config, 'HAZARD_LOGIC', 'area')},"
+        f"money={getattr(config, 'MONEY_MODE', 'choice')}"
+    )
+
+
+_UNWARMED_VERSION = _format_version("unknown")
+
+
 def component_version() -> str:
     """`<git sha>+stt_dual=..,hazard=..,money=..` — tính một lần (so lỗi/độ trễ giữa các phiên bản)."""
     global _version
@@ -95,12 +106,7 @@ def component_version() -> str:
             ).stdout.strip() or "unknown"
         except (OSError, subprocess.SubprocessError):
             sha = "unknown"
-        flags = (
-            f"stt_dual={int(bool(getattr(config, 'STT_DUAL', False)))},"
-            f"hazard={getattr(config, 'HAZARD_LOGIC', 'area')},"
-            f"money={getattr(config, 'MONEY_MODE', 'choice')}"
-        )
-        _version = f"{sha}+{flags}"
+        _version = _format_version(sha)
     return _version
 
 
@@ -117,7 +123,8 @@ def emit(etype: str, **fields: Any) -> str | None:
         "type": etype,
         "occurred_at": fields.pop("occurred_at", None) or now_iso(),
         "device_id": fields.pop("device_id", None) or device_ctx.current.get(),
-        "component_version": component_version(),
+        # Lúc chưa warm (vd. TestClient không chạy startup) vẫn chỉ đọc RAM.
+        "component_version": _version or _UNWARMED_VERSION,
     }
     for key, value in fields.items():
         if key not in allowed and key not in _COMMON:

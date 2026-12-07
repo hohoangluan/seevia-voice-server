@@ -4,6 +4,7 @@ import json
 import os
 import time
 import uuid
+from types import SimpleNamespace
 
 import pytest
 
@@ -59,6 +60,26 @@ def test_emit_never_blocks(monkeypatch):
     for i in range(1000):
         usage.emit("session_heartbeat", session_id=f"s{i}", kind="connection")
     assert time.perf_counter() - started < 0.05
+
+
+def test_emit_never_resolves_git_version_on_hot_path(monkeypatch):
+    calls = []
+
+    def rev_parse(*args, **kwargs):
+        calls.append(args[0])
+        return SimpleNamespace(stdout="abc123\n")
+
+    monkeypatch.setattr(usage, "subprocess", SimpleNamespace(run=rev_parse, SubprocessError=OSError))
+    monkeypatch.setattr(usage, "_thread", None)
+    monkeypatch.setattr(usage, "_loop", lambda: None)
+    usage.emit("session_heartbeat", session_id="before", kind="connection")
+    assert calls == []
+    assert usage._queue.get_nowait()["component_version"].startswith("unknown+")
+    usage.start_sender()
+    usage._thread.join()
+    usage.emit("session_heartbeat", session_id="after", kind="connection")
+    assert usage._queue.get_nowait()["component_version"].startswith("abc123+")
+    assert calls == [["git", "rev-parse", "--short", "HEAD"]]
 
 
 def test_spool_survives_restart_without_duplicates(sent, monkeypatch):

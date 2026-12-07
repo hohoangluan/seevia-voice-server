@@ -43,6 +43,11 @@ _NON_COMMAND = (
 )
 _RIDE_TRIP = r"^(?:hãy |xin |làm ơn )?đặt chuyến (?:đi|tới|đến|xe)"
 _EXPLICIT_RIDE_TRIP = re.compile(_RIDE_TRIP + r"\b")
+_FIND_VISUAL = (
+    r"^(?:hãy |xin |làm ơn )?tìm (?:giúp |giùm )?(?:cho )?(?:tôi |mình )?"
+    r"(?:cái|chiếc|đồ vật|hình (?:tròn|vuông|tam giác|chữ nhật))"
+)
+_EXPLICIT_FIND = re.compile(_FIND_VISUAL + r"\b")
 
 # Luật từ khoá, cụ thể đứng trước chung. (regex, intent, ocr_mode)
 _RULES: tuple[tuple[re.Pattern, str, str], ...] = tuple(
@@ -72,6 +77,7 @@ _RULES: tuple[tuple[re.Pattern, str, str], ...] = tuple(
         (r"^nhanh cho|nhắn tin|nhắn cho|nhắn giúp|nhắn giùm|nhắn lại cho|nhắn với|gửi (?:tin nhắn|tin|lời nhắn)", "message_send", ""),
         (r"gọi cho|gọi điện|gọi điện thoại", "contact_call", ""),
         (r"đọc lại", "ocr", "reread"),
+        (_FIND_VISUAL, "find", ""),
         (r"tóm tắt", "ocr", "summarize"),
         (r"mệnh giá|tờ tiền|số tiền|bao nhiêu tiền|tiền gì", "money", ""),
         (r"nguyên văn|y nguyên|từng chữ", "ocr", "raw"),
@@ -244,6 +250,8 @@ class EarlyIntent:
             # Lệnh ĐỌC nói thẳng ("đọc nguyên văn bức thư") là đọc cả văn bản, không phải hỏi một chi tiết:
             # gold dev 2026-10-21 có câu này bị Gemma gán `ask`.
             if result.intent == "ask" and rule is not None and rule[0] == "ocr":
+                intent, mode = rule
+            if rule is not None and rule[0] == "find" and _EXPLICIT_FIND.search(text.strip().lower()):
                 intent, mode = rule
             return Decision(
                 intent, mode, result.needs_web, source,

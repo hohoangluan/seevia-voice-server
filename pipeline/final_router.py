@@ -268,10 +268,10 @@ async def _web_answer(d: Decision, text: str) -> AsyncIterator[str]:
 
 
 async def _lane_b(ctx: TurnContext, d: Decision, text: str) -> Reply:
-    entry = await ctx.image()
     if d.intent == "find":
         # Chưa có object detector: một lần, Gemma đọc ảnh buffer.
         return await _lane_a(ctx, d, text)
+    entry = await ctx.image()
     if entry is None:
         return Reply(cues=["no_image"], intent=d.intent, lane="B")
     if d.intent == "money":

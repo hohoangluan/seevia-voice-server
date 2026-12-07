@@ -211,6 +211,15 @@ def test_final_intent_respects_context_and_explicit_ride(text, wrong, wanted, mo
         assert reply.intent == "chat" and reply.live is None and not reply.cues
 
 
+def test_final_intent_uses_find_for_a_visible_shape_even_if_model_says_ask(monkeypatch):
+    async def classify(*args):
+        return clef.ClefResult("ask", 0.99)
+
+    monkeypatch.setattr(intent_early.classifier, "classify", classify)
+    got = asyncio.run(intent_early.EarlyIntent().decide("Tìm giúp tôi hình tròn màu đỏ"))
+    assert got.intent == "find"
+
+
 def _clef_available(monkeypatch, fn):
     monkeypatch.setattr(intent_early.classifier, "available", lambda: True)
     monkeypatch.setattr(intent_early.classifier, "classify", fn)

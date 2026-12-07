@@ -33,10 +33,12 @@ LANE = {
 # Chỉ bắt lời kể/phủ định khi dấu hiệu ngữ cảnh đứng trước hành động, không bắt trong nội dung lời nhắn.
 _NON_COMMAND = (
     r"^(?:(?:hôm qua|hồi bé|sáng nay|chiều nay|tối qua) )?(?:tôi |mình |em |con )?"
-    r"(?:đã |vừa |từng |quên |chưa |không |chẳng |đừng )"
+    r"(?:(?:đã |vừa |từng |quên |chưa |không |chẳng |đừng )"
     r"(?:(?:muốn|định|thể|biết|cần) )?"
     r"(?:trả lời (?:tin nhắn|lời nhắn)|nhắn (?:tin|cho)|gửi (?:tin|lời nhắn)|gọi (?:điện|cho)|"
-    r"đặt (?:xe|chuyến)|(?:bật|tắt|phát|mở|nghe) (?:nhạc|cảnh báo)|(?:dẫn|chỉ) đường)"
+    r"đặt (?:xe|chuyến)|(?:dẫn|chỉ) đường)"
+    # Nhạc/cảnh báo: chỉ câu kể quá khứ. "Đừng phát nhạc nữa" lúc đang phát là lệnh DỪNG -> để bộ phân loại quyết.
+    r"|(?:đã |vừa |từng |quên |chưa )(?:bật|tắt|phát|mở|nghe) (?:nhạc|cảnh báo))"
     r"|^nhạc [\w ]{1,60} (?:khác|so với)|^so sánh (?:nhạc|bài hát)"
     r"|^(?:bật|tắt|mở) (?:chức năng |chế độ )?cảnh báo(?: vật cản)? "
     r"(?:là gì|nghĩa là gì|để làm gì|hoạt động (?:ra sao|thế nào))"

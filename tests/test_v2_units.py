@@ -1190,3 +1190,15 @@ def test_stt_misheard_alert_and_message_rules():
     assert (keyword_rule("gọi nhanh cho bố") or ("",))[0] != "message_send"  # "nhanh cho" không ở đầu câu: giao Gemma
     from lanes import phone as lane
     assert lane.fallback_message("Nhanh cho mẹ là con về muộn") == {"contact_name": "mẹ", "text": "con về muộn"}
+
+
+@pytest.mark.parametrize("text", ["đừng phát nhạc nữa", "không nghe nhạc nữa", "đừng bật nhạc"])
+def test_negated_media_command_is_left_to_the_classifier(text):
+    """Phủ định nhạc/cảnh báo có thể là lệnh dừng (đang phát nhạc): không ép thành chat bằng luật câu kể."""
+    rule = intent_early.keyword_rule(text)
+    assert rule is None or rule[0] != "chat"
+
+
+@pytest.mark.parametrize("text", ["tôi quên trả lời tin nhắn của bạn hồi trưa", "tôi đã bật nhạc rồi", "đừng gọi cho mẹ"])
+def test_narrative_or_negated_contact_stays_chat(text):
+    assert intent_early.keyword_rule(text)[0] == "chat"

@@ -55,13 +55,14 @@ def test_bare_alert_word_while_alerting_asks_instead_of_rearming(text):
     assert phone.has_pending(DEV)
 
 
-def test_bare_alert_word_while_off_asks_before_turning_it_on():
-    reply = _route("Cảnh báo", "alert_on", {"alerting": False})
-    assert list(reply.speech) == ["Bạn muốn bật cảnh báo phải không?"]
-    assert reply.live is None and not reply.cues
-    assert phone.has_pending(DEV)
-    confirmed = _route("Có", "chat", {"alerting": False})
-    assert confirmed.live == "nav" and confirmed.cues == ["nav_alert_on"]
+@pytest.mark.parametrize("text, model_intent", [
+    ("Cảnh báo", "alert_on"), ("Cảnh báo vật cản", "hazard"), ("Mất cảnh báo vật cản", "alert_off"),
+])
+def test_bare_alert_word_while_off_turns_it_on_without_asking(text, model_intent):
+    """Đang tắt: câu trơn/STT rơi chữ "Bật" -> bật luôn (an toàn, không tốn thêm lượt hỏi). Chỉ hỏi khi đang bật."""
+    reply = _route(text, model_intent, {"alerting": False})
+    assert reply.live == "nav" and reply.cues == ["nav_alert_on"]
+    assert not phone.has_pending(DEV)
 
 
 @pytest.mark.parametrize("text", ["Bật cảnh báo vật cản", "Mở cảnh báo"])

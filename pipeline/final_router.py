@@ -167,7 +167,10 @@ async def _route_alert(ctx: TurnContext, d: Decision, text: str) -> Reply | None
     if clear_on or clear_off:
         # Chỉ chốt chiều theo bản ghi cuối, đoán trên partial chỉ dùng để làm nóng tài nguyên.
         return await _lane_c(ctx, Decision("alert_on" if clear_on else "alert_off"), text)
-    intent = "alert_off" if alerting else "alert_on"
+    if not alerting:
+        # Đang tắt: bật là an toàn và là ý hay gặp nhất ("Cảnh báo vật cản", STT rơi chữ "Bật") -> bật luôn, khỏi hỏi.
+        return await _lane_c(ctx, Decision("alert_on"), text)
+    intent = "alert_off"
     phone.set_pending_confirm(ctx.device, intent, {})
     return Reply(speech=[phone.ask_confirm(intent, {})], intent=intent, lane="C", reprompt=["confirm"])
 

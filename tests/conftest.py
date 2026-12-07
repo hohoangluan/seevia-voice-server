@@ -63,6 +63,9 @@ def device_token(monkeypatch):
     from pipeline import guard
 
     monkeypatch.setattr(config, "VISIONCARE_DEVICE_CLIENT_TOKEN", TEST_DEVICE_TOKEN)
+    # .env thật (08/12) trỏ bảng token riêng từng kính + có thể tắt token chung: test không được đọc nó.
+    monkeypatch.setattr(config, "VISIONCARE_DEVICE_TOKENS", "")
+    monkeypatch.setattr(config, "VISIONCARE_ALLOW_SHARED_DEVICE_TOKEN", True)
     guard.reset()
     original = TestClient.build_request
 
@@ -140,3 +143,15 @@ def no_alt_llm_branch(monkeypatch):
 
     monkeypatch.setattr(client, "_alt_order", [])
     monkeypatch.setattr(config, "LLM_ROUTE", "")
+
+
+@pytest.fixture(autouse=True)
+def _no_real_contacts(monkeypatch):
+    """Danh bạ AB (lấy lúc kính nối, lúc trích tên): test không gọi AB thật theo `.env`; test riêng tự thay."""
+    from services import contacts, visioncare_client
+
+    def offline(timeout=1.0):
+        raise visioncare_client.VisionCareAPIError("test: không gọi AB thật", connection=True)
+
+    monkeypatch.setattr(visioncare_client, "contacts", offline)
+    contacts.reset()

@@ -11,6 +11,7 @@ lo phần đầu: lấy tham số NHANH NHẤT có thể.
   Gemma lỗi thì rơi về luật cắt cụm sau động từ.
 """
 
+import asyncio
 import logging
 import re
 import threading
@@ -22,6 +23,7 @@ import config
 from pipeline import device_ctx, hearfix
 from handlers import music, navigation, phone, result_speech, ride
 from models import llm
+from services import contacts
 
 logger = logging.getLogger("blind_assist")
 
@@ -165,6 +167,60 @@ def fallback_message(text: str) -> dict:
     return {k: v for k, v in (("contact_name", name), ("text", _clean_text(body))) if v}
 
 
+# Sửa sau khi LLM trích (08/12, lỗi thật của Gemini 3.1 Flash-Lite trên 102 câu gold): "gọi số tâm" -> "tâm";
+# lời nhắn chỉ toàn từ đệm ("lời nhắn nhé") -> rỗng để hỏi nội dung; ranh giới tên theo danh bạ AB ("nhắn em mai nhớ…").
+_NUMBER_LEAD = re.compile(r"^số(?: điện thoại| máy)?(?: của)?\s+", re.I)
+_SELF_FIX = re.compile(r"\s(?:à|ờ|á)\s+(?:nhầm|không|quên|lộn)(?:\s+(?:cho|với))?\s+", re.I)
+_TEXT_FILLER = {"lời", "nhắn", "tin", "nhé", "nha", "nhá", "giúp", "giùm", "tôi", "mình", "với", "cho", "ạ", "đi", "nhen"}
+
+
+def _contact_keys(book: list[str]) -> tuple[set[str], set[str]]:
+    exact = {" ".join(re.sub(r"[^\w\s]", " ", unicodedata.normalize("NFC", n).lower()).split()) for n in book}
+    return exact, {_fold(n) for n in book}
+
+
+def repair(intent: str, params: dict, book: list[str] | None) -> dict:
+    """Tham số đã trích -> bản sửa (không gọi mạng). `book` = tên + bí danh người thân; `None`/rỗng = chưa có danh bạ."""
+    if intent not in ("contact_call", "message_send") or not params.get("contact_name"):
+        return params
+    out = dict(params)
+    name = out["contact_name"]
+    parts = _SELF_FIX.split(name)  # "dì à nhầm cho cậu" -> tên sau lần tự sửa cuối
+    if len(parts) > 1 and parts[-1].strip():
+        name = parts[-1].strip()
+    stripped = _NUMBER_LEAD.sub("", name).strip()
+    if stripped:
+        out["contact_name"] = name = stripped
+    if "text" in out and all(w.strip(".,!?").lower() in _TEXT_FILLER for w in out["text"].split()):
+        out.pop("text")
+    if not book:
+        return out
+    exact, folded = _contact_keys(book)
+    name_words = name.split()
+    body_words = out.get("text", "").split() if intent == "message_send" else []
+    words = name_words + body_words
+
+    def known(k: int) -> bool:
+        cand = " ".join(words[:k])
+        if k > len(name_words):  # mượn từ của lời nhắn: phải khớp đúng dấu ("vợ tối" không phải "vợ tôi")
+            return cand.lower() in exact
+        return cand.lower() in exact or _fold(cand) in folded
+
+    if known(len(name_words)) and not any(known(k) for k in range(len(name_words) + 1, len(words) + 1)):
+        return out  # tên đã là người thân, không có tên dài hơn mượn từ lời nhắn
+    for k in range(len(words), 0, -1):  # khớp dài nhất thắng ("em mai" hơn "em")
+        if known(k):
+            out["contact_name"] = " ".join(words[:k])
+            rest = " ".join(words[k:])
+            if intent == "message_send":
+                if rest and not all(w.lower() in _TEXT_FILLER for w in rest.split()):
+                    out["text"] = rest
+                else:
+                    out.pop("text", None)
+            return out
+    return out
+
+
 async def extract(intent: str, text: str) -> dict:
     """Tham số cho `intent` từ bản ghi cuối."""
     params: dict = {}
@@ -191,6 +247,8 @@ async def extract(intent: str, text: str) -> dict:
 
     slots = [slot, *([EXTRA_SLOT[intent]] if intent in EXTRA_SLOT else [])]
     started = time.monotonic()
+    # Danh bạ lấy song song với LLM (cache 5 phút): không thêm độ trễ; chậm/lỗi -> bỏ qua bước sửa theo danh bạ.
+    book_task = asyncio.ensure_future(contacts.names()) if slot == "contact_name" else None
     schema = {"type": "object", "properties": {k: {"type": "string"} for k in slots}, "required": slots}
     try:
         fields = "; ".join(f"{k} = {_SLOT_DESC[k]}" for k in slots)
@@ -204,7 +262,20 @@ async def extract(intent: str, text: str) -> dict:
         else:
             values = {slot: fallback_slot(slot, text)}
         source = "luật"
-    params.update({k: v for k, v in values.items() if v})
+    found = {k: v for k, v in values.items() if v}
+    if book_task is not None:
+        book = None
+        try:
+            book = await asyncio.wait_for(book_task, 0.3)
+        except Exception as exc:  # noqa: BLE001 - danh bạ là phụ
+            logger.debug("danh bạ chưa kịp: %r", exc)
+        fixed = repair(intent, found, book)
+        if fixed.get("contact_name") != found.get("contact_name") or fixed.get("text") != found.get("text"):
+            logger.info("làn D %s: sửa tên theo danh bạ/luật %r -> %r", intent, found.get("contact_name"),
+                        fixed.get("contact_name"))
+        found = fixed
+        values = {k: found.get(k, "") for k in slots}
+    params.update(found)
     # Lời nhắn là nội dung riêng tư: chỉ log tên người, không log `text`.
     logger.info("làn D %s: %s (%s, %.2fs)", intent, {k: v for k, v in values.items() if k != "text"} |
                 ({"text": bool(values["text"])} if "text" in values else {}), source, time.monotonic() - started)

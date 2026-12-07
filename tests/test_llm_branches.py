@@ -318,3 +318,49 @@ def test_primary_ignores_alt_tail(alt):
     body = client._body_for(primary, msgs, 10, False, alt_tail=" | x", structured_outputs={"choice": ["a"]})
     assert body == client._body(msgs, 10, False, structured_outputs={"choice": ["a"]})
     assert "alt_tail" not in body
+
+
+# ---- 08/12: bỏ Gemma — LLM_ROUTE=*=alt cho mọi mục đích ---------------------------------------
+
+def test_wildcard_routes_every_purpose_to_alt(monkeypatch, alt):
+    monkeypatch.setattr(client.config, "LLM_ROUTE", "*=alt")
+    monkeypatch.setattr(client.config, "LLM_FALLBACK", False)
+    for purpose in ("answer", "ocr", "money", "extract", "classify", "stt_pick", "other"):
+        assert _names(client._plan(purpose)) == ["alt"], purpose
+    # Khoá riêng vẫn thắng khoá chung.
+    monkeypatch.setattr(client.config, "LLM_ROUTE", "*=alt, ocr=primary")
+    assert _names(client._plan("ocr")) == ["primary"]
+    assert _names(client._plan("answer")) == ["alt"]
+
+
+def test_wildcard_alt_skips_prewarm(monkeypatch, alt, calls):
+    monkeypatch.setattr(client.config, "LLM_ROUTE", "*=alt")
+    seen = []
+    _mock(monkeypatch, lambda req: seen.append(req.url.host) or httpx.Response(200, json={"choices": [{}]}))
+    asyncio.run(client.prewarm([client.user_message("ok")]))
+    assert seen == []
+
+
+def test_gemma_off_warm_probes_alt_only(monkeypatch, alt):
+    monkeypatch.setattr(client.config, "LLM_ROUTE", "*=alt")
+    monkeypatch.setattr(client.config, "LLM_FALLBACK", False)
+    assert client.gemma_off()
+    seen = []
+
+    def handler(req):
+        seen.append((req.url.host, req.url.path))
+        return httpx.Response(200, json={"data": []})
+
+    _mock(monkeypatch, handler)
+    monkeypatch.setattr(client, "_ping_task", object())  # không tạo task giữ ấm trong test
+    asyncio.run(client.warm())
+    assert seen and all(host == "localhost" for host, _ in seen)
+
+
+def test_gemma_on_when_fallback_or_partial_route(monkeypatch, alt):
+    monkeypatch.setattr(client.config, "LLM_ROUTE", "*=alt")
+    monkeypatch.setattr(client.config, "LLM_FALLBACK", True)
+    assert not client.gemma_off()
+    monkeypatch.setattr(client.config, "LLM_FALLBACK", False)
+    monkeypatch.setattr(client.config, "LLM_ROUTE", "answer=alt")
+    assert not client.gemma_off()

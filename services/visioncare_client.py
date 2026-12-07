@@ -199,6 +199,19 @@ def messages_unread() -> list[dict]:
     return (resp.json().get("data") or {}).get("messages", [])
 
 
+def contacts(timeout: float = 1.0) -> list[dict]:
+    """Người thân đang liên kết của chủ kính: `[{display_name, aliases}]` (tách tên khỏi lời nhắn, hotword STT)."""
+    url = f"{config.VISIONCARE_HOST_URL.rstrip('/')}/api/v1/service/messages/contacts"
+    try:
+        resp = _client().get(url, params={"glasses_device_id": device_ctx.current.get()}, headers=_auth_header(),
+                             timeout=timeout)
+    except Exception as exc:  # noqa: BLE001
+        raise VisionCareAPIError(f"Lỗi kết nối VisionCare API: {exc}", connection=True) from exc
+    if resp.status_code >= 400:
+        raise VisionCareAPIError(f"VisionCare API returned status {resp.status_code}", status_code=resp.status_code)
+    return (resp.json().get("data") or {}).get("contacts", [])
+
+
 def message_read(message_id: str) -> dict:
     return _service(f"api/v1/service/messages/{message_id}/read", {"glasses_device_id": device_ctx.current.get()})
 

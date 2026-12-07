@@ -46,6 +46,7 @@ from pipeline import adpcm, cues, device_ctx, guard, metrics, pending_action, sp
 from pipeline import turn as turn_v2
 from pipeline.image_buffer import image_buffer
 from pipeline.reply import Reply
+from services import contacts
 
 logger = logging.getLogger("blind_assist")
 
@@ -296,6 +297,7 @@ class DeviceSession:
             observers.text(self.device, self._glasses_frame(True))
             self.emit_mode()
             self._fetch_unread()
+            contacts.prefetch(self.device)  # danh bạ AB: hotword tên người thân + tách tên/lời nhắn, không chờ
             pending = calls.by_device(self.device)
             if pending is not None and pending.session is None and pending.state != call_bridge.ENDED:
                 self._attach_call(pending)  # chuỗi khẩn cấp còn chuông từ phiên trước: gắn lại đầu kính

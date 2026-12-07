@@ -192,12 +192,26 @@ def _routes() -> dict[str, str]:
     return out
 
 
+def _route(purpose: str) -> str | None:
+    """Nhánh khai cho mục đích: khoá riêng (`ocr=primary`) thắng khoá chung `*=alt` (mọi mục đích)."""
+    routes = _routes()
+    return routes.get(purpose) or routes.get("*")
+
+
+def gemma_off() -> bool:
+    """Bỏ hẳn Gemma (08/12): `LLM_ROUTE=*=alt`, không khoá riêng nào về primary, tắt dự phòng — khi đó không warm,
+    không ping, không prewarm Gemma (giữ code để lùi bằng cấu hình)."""
+    routes = _routes()
+    return (_branches()[1] is not None and routes.get("*") == "alt" and "primary" not in routes.values()
+            and not config.LLM_FALLBACK)
+
+
 def _plan(purpose: str) -> list[_Branch]:
     """Nhánh theo `LLM_ROUTE` (mặc định Gemma), rồi nhánh kia nếu được dự phòng cho mục đích này."""
     primary, alt = _branches()
     if alt is None or purpose == "prewarm":  # prewarm = nạp KV cache của vLLM: chỉ có nghĩa với Gemma
         return [primary]
-    to_alt = _routes().get(purpose) == "alt"
+    to_alt = _route(purpose) == "alt"
     # Đọc tiền trên nhánh phụ không cần logprobs nữa (2026-11-27): read_money cho model tự chấm độ chắc, chỉ nói khi
     # ≥ MONEY_ALT_MIN_CONF (đo Gemini 3.1 Flash-Lite: sai 1,4 % test / 0 % dev, Gemma choice 2,7 %).
     first, other = (alt, primary) if to_alt else (primary, alt)
@@ -556,7 +570,7 @@ async def generate_json(
 async def prewarm(messages: list[dict]) -> None:
     """Nạp prefix vào KV cache của vLLM (`max_tokens=1`), bỏ qua mọi lỗi. Mục đích prewarm ép sang nhánh phụ
     (`LLM_ROUTE=prewarm=alt`) thì bỏ hẳn: Gemini không có KV cache để nạp, gọi chỉ tốn token."""
-    if _routes().get("prewarm") == "alt" and _branches()[1] is not None:
+    if _route("prewarm") == "alt" and _branches()[1] is not None:
         return
     try:
         with llm_usage.purpose("prewarm"):
@@ -576,9 +590,29 @@ async def _ping() -> None:
     await _probe(_order[0])
 
 
+async def _probe_alt(base: str) -> float:
+    started = time.monotonic()
+    resp = await _alt_client.get().get(f"{base}/models", headers=_ALT.headers(), timeout=3.0)
+    resp.raise_for_status()
+    return time.monotonic() - started
+
+
+async def _ping_alt() -> None:
+    await _probe_alt(_alt_order[0])
+
+
 async def warm() -> None:
-    """Đo mọi đường, xếp đường nhanh nhất lên đầu, giữ kết nối nóng."""
+    """Đo mọi đường, xếp đường nhanh nhất lên đầu, giữ kết nối nóng. Bỏ Gemma (`gemma_off`) -> chỉ nhánh phụ."""
     global _ping_task
+    if gemma_off():
+        for base in list(_alt_order):
+            try:
+                logger.info("LLM phụ %s (%s): %.0f ms", base, config.LLM_ALT_MODEL, await _probe_alt(base) * 1000)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("LLM phụ %s lỗi %r", base, exc)
+        if _ping_task is None:
+            _ping_task = asyncio.get_running_loop().create_task(net.keep_warm("llm-alt", _ping_alt))
+        return
     bases = list(_order)
     results = await asyncio.gather(*(_probe(b) for b in bases), return_exceptions=True)
     timed = sorted((r, b) for r, b in zip(results, bases) if isinstance(r, float))

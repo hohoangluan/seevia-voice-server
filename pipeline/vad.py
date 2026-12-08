@@ -44,10 +44,15 @@ def _make_detector():
 class Segmenter:
     """Theo dõi tiếng nói trên luồng PCM float32 16 kHz đang tới (vị trí tính bằng mẫu)."""
 
-    def __init__(self, detector=None, end_silence_s: float | None = None, pad_s: float | None = None) -> None:
+    def __init__(self, detector=None, end_silence_s: float | None = None,
+                 pad_s: float | None = None, *, pre_pad_s: float | None = None) -> None:
         self._det = detector or _make_detector()
         self._end = int((config.VAD_END_SILENCE_S if end_silence_s is None else end_silence_s) * RATE)
         self._pad = int((config.VAD_PAD_S if pad_s is None else pad_s) * RATE)
+        if pre_pad_s is None:
+            # Các caller truyền pad_s từ trước vẫn nhận đệm đối xứng.
+            pre_pad_s = config.VAD_PRE_PAD_S if pad_s is None else pad_s
+        self._pre_pad = max(0, int(pre_pad_s * RATE))
         self._rest = np.zeros(0, np.float32)
         self.n = 0                       # số mẫu đã đưa vào khung xử lý
         self.first_speech: int | None = None
@@ -87,4 +92,4 @@ class Segmenter:
         """Đoạn có tiếng + đệm hai đầu. Cuối đoạn đứng yên khi hết câu."""
         if self.first_speech is None:
             return None
-        return max(0, self.first_speech - self._pad), min(self.n, self.last_speech + self._pad)
+        return max(0, self.first_speech - self._pre_pad), min(self.n, self.last_speech + self._pad)

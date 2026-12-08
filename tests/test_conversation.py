@@ -66,6 +66,7 @@ def test_record_all_lanes_and_callback_to_original_turn():
         if intent == "nav_start":
             nav_capture = capture
     nav_capture.resolve("Đã tìm thấy đường.", "success")
+    nav_capture.resolve("Hết thời gian chờ.", "RESULT_TIMEOUT", provisional=True)
     turns = {item.intent: item for item in ledger.turns()}
     assert turns["space"].result == "Ghế ở bên trái."
     assert turns["ocr"].result == "Cửa mở từ tám giờ."
@@ -96,3 +97,19 @@ def test_live_and_interrupted_stream():
     capture.resolve("Chữ đọc từ ảnh mới.", "success", spoken=True)
     assert ledger.turns()[-1].result == ledger.turns()[-1].reply_text == "Chữ đọc từ ảnh mới."
 
+
+
+def test_cancelled_pending_action_updates_result():
+    from pipeline import pending_action
+    from pipeline.reply import Reply
+
+    device = "ctx-cancel-action"
+    book = conversation.ledger(device)
+    turn = conversation.Capture(book, "Mở nhạc")
+    turn.record(Reply(speech=["Đang mở bài thử."], intent="music_play", lane="D", awaits_action=True))
+    pending_action.schedule(
+        device, None, lambda: None, label="music_play",
+        on_cancel=lambda: turn.resolve("", "cancelled"),
+    )
+    assert pending_action.cancel(device, "lượt mới")
+    assert book.turns()[-1].status == "cancelled"

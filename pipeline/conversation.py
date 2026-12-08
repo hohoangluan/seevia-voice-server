@@ -187,8 +187,11 @@ class Capture:
             result = text or (reply if status == "success" and reply else status)
         return Turn(stamp, intent, lane, self.user_text, reply, result[:4500], status)
 
-    def resolve(self, text: str, status: str, *, spoken: bool = False) -> None:
+    def resolve(self, text: str, status: str, *, spoken: bool = False,
+                provisional: bool = False) -> None:
         with _lock:
+            if provisional and self._resolution is not None:
+                return
             self._resolution = (text.strip()[:4500], status, spoken)
             old = self._turn
             if old is not None:
@@ -243,10 +246,10 @@ class _RecordedSpeech:
             close()
 
 
-def note_action(status: str, text: str = "") -> None:
+def note_action(status: str, text: str = "", *, provisional: bool = False) -> None:
     capture = current_capture.get()
     if capture is not None:
-        capture.resolve(text, status)
+        capture.resolve(text, status, provisional=provisional)
 
 
 _GROUP = {

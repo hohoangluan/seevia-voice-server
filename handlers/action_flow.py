@@ -362,6 +362,6 @@ def run_action(
         lambda: action_callbacks.wait(request_id, left), progress, tts.speaking_seconds(_STILL_WORKING),
     )
     if final is None:
-        conversation.note_action("RESULT_TIMEOUT", speak_result(operation, None))
+        conversation.note_action("RESULT_TIMEOUT", speak_result(operation, None), provisional=True)
         usage_turn.phone_result(attempt, None)  # hết ngân sách: kết quả muộn (nếu có) không đổi lượt đã chốt
     yield speak_result(operation, final)

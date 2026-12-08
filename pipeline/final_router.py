@@ -458,9 +458,10 @@ def _fire_after_readback(ctx: TurnContext, intent: str, text: str, params: dict,
         else:
             ctx.capture.run(phone.run_background, *args, **kwargs)
 
+    capture = ctx.capture
     action = pending_action.schedule(
-        ctx.device, None, run, label=intent,
-        gen=ctx.gen,
+        ctx.device, None, run, label=intent, gen=ctx.gen,
+        on_cancel=(lambda: capture.resolve("", "cancelled")) if capture is not None else None,
     )
     if action is None:
         return None  # lượt đã bị lượt mới thay

@@ -17,6 +17,18 @@ def estimate_tokens(text: str) -> int:
     return (len(text) + 2) // 3
 
 
+@dataclass
+class PhoneAction:
+    """Dấu huỷ dùng chung giữa lệnh và các lượt bổ sung cho lệnh đó."""
+
+    book: "Ledger" = field(repr=False)
+    cancelled: bool = False
+
+    def cancel(self) -> None:
+        with _lock:
+            self.cancelled = True
+
+
 @dataclass(frozen=True)
 class Turn:
     t: float
@@ -26,11 +38,16 @@ class Turn:
     reply_text: str
     result: str = ""
     status: str = "success"
+    _action: PhoneAction | None = field(default=None, repr=False, compare=False)
     tokens: int = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
         size = sum(map(estimate_tokens, (self.intent, self.user_text, self.reply_text, self.result)))
         object.__setattr__(self, "tokens", size + 8)  # Hai vai và dấu phân cách
+
+    @property
+    def cancelled(self) -> bool:
+        return self.status == "cancelled" or (self._action is not None and self._action.cancelled)
 
 
 _lock = threading.RLock()
@@ -143,6 +160,24 @@ class Capture:
         self._resolution: tuple[str, str, bool] | None = None
         self._params = ""
         self._status = ""
+        self._action = PhoneAction(book)
+        self._question_actions: dict[str, PhoneAction] = {}
+
+    def continue_action(self, intent: str, previous: PhoneAction) -> None:
+        if self.book is previous.book:
+            with _lock:
+                self._question_actions[intent] = previous
+
+    def action_for(self, intent: str) -> PhoneAction:
+        with _lock:
+            return self._question_actions.get(intent, self._action)
+
+    def cancel_open_action(self) -> None:
+        """Lượt bị ngắt sau khi đã lấy câu hỏi ra khỏi hàng chờ."""
+        with _lock:
+            self._action.cancelled = True
+            for action in self._question_actions.values():
+                action.cancelled = True
 
     def run(self, fn, *args, **kwargs):
         token = current_capture.set(self)
@@ -163,8 +198,16 @@ class Capture:
             self._params = ""
         self._status = (
             "pending" if reply.awaits_action or reply.live == "ocr"
-            else "reprompt" if reply.reprompt else reply.error_code or reply.outcome
+            else "reprompt" if reply.reprompt
+            else "no_image" if "no_image" in reply.cues
+            else reply.error_code or reply.outcome
         )
+        if reply.lane == "D":
+            with _lock:
+                cancelled = self._action.cancelled or reply.outcome == "cancelled"
+                self._action = self.action_for(reply.intent)
+                if cancelled:
+                    self._action.cancelled = True
         if isinstance(reply.speech, (list, tuple)):
             self._commit(reply.intent, reply.lane, "".join(reply.speech))
         else:
@@ -185,7 +228,8 @@ class Capture:
             result = " | ".join(filter(None, (self._params, status, text or reply)))
         else:
             result = text or (reply if status == "success" and reply else status)
-        return Turn(stamp, intent, lane, self.user_text, reply, result[:4500], status)
+        action = self._action if lane == "D" else None
+        return Turn(stamp, intent, lane, self.user_text, reply, result[:4500], status, action)
 
     def resolve(self, text: str, status: str, *, spoken: bool = False,
                 provisional: bool = False) -> None:
@@ -193,6 +237,8 @@ class Capture:
             if provisional and self._resolution is not None:
                 return
             self._resolution = (text.strip()[:4500], status, spoken)
+            if status == "cancelled":
+                self._action.cancelled = True
             old = self._turn
             if old is not None:
                 self._turn = self._make_turn(old.t, old.intent, old.lane, old.reply_text)
@@ -267,12 +313,19 @@ def is_followup(score: float | None) -> bool:
 
 def context_for(intent: str, followup: float | None, turns) -> list[dict]:
     """Chọn lịch sử theo ý định hiện tại và điểm nối tiếp, không sửa sổ."""
+    from pipeline.intent_early import LANE  # Decision cũng đọc sổ này.
+
+    group = _GROUP.get(intent, intent)
     if followup is None:
         selected = [turn for turn in turns if intent == turn.intent == "chat"]
+    elif group == "vision":
+        # Cảnh mới hoặc lượt xen ngang kết thúc ngữ cảnh của ảnh trước đó.
+        last = turns[-1] if turns else None
+        selected = [last] if (last and _GROUP.get(last.intent) == "vision"
+                              and last.status == "success" and last.reply_text) else []
     elif is_followup(followup):
-        selected = turns
+        selected = turns[-1:] if intent == "chat" and turns and turns[-1].status == "no_image" else turns
     else:
-        group = _GROUP.get(intent, intent)
         selected = []
         for turn in reversed(turns):
             if _GROUP.get(turn.intent, turn.intent) != group:
@@ -281,14 +334,19 @@ def context_for(intent: str, followup: float | None, turns) -> list[dict]:
         selected.reverse()
 
     messages = []
+    for_params = LANE.get(intent) == "D"
     for turn in selected:
+        cancelled = turn.cancelled
+        if for_params and cancelled:
+            continue
         if turn.user_text:
             messages.append({"role": "user", "content": turn.user_text})
         reply = turn.reply_text
-        if turn.result and turn.result != reply:
-            if reply:
-                reply += "\n"
-            reply += f"Kết quả lượt {turn.intent}: {turn.result}"
+        if cancelled:
+            reply = "\n".join(filter(None, (reply, "Lệnh đã huỷ.")))
+        elif turn.result and turn.result != reply and turn.status != "no_image":
+            result = f"Kết quả lượt {turn.intent}: {turn.result}"
+            reply = "\n".join(filter(None, (reply, result)))
         if reply:
             messages.append({"role": "assistant", "content": reply})
     return messages

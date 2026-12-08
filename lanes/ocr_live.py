@@ -10,7 +10,6 @@ import contextlib
 import io
 import logging
 import math
-import threading
 import time
 from collections.abc import AsyncIterator
 
@@ -47,25 +46,14 @@ EXIT_READ = "Thoát đọc chữ."
 EXIT_MONEY = "Thoát đọc tiền."
 STATIC_SPEECH: tuple[str, ...] = (EXIT_READ, EXIT_MONEY)
 
-# device -> (text, lúc lưu); "đọc lại" dùng trong 5 phút.
-_LAST_TEXT: dict[str, tuple[str, float]] = {}
-_LAST_LOCK = threading.Lock()
-
-
 def last_text(device: str) -> str | None:
-    for turn in reversed(conversation.ledger(device).turns()):
-        if turn.intent == "ocr" and turn.status == "success" and turn.result and turn.reply_text:
-            return turn.result
-    with _LAST_LOCK:
-        item = _LAST_TEXT.get(device)
-    if item is None or time.monotonic() - item[1] > config.LAST_TEXT_TTL_S:
-        return None
-    return item[0]
+    return conversation.last_ocr(conversation.ledger(device).turns())
 
 
 def _remember(device: str, text: str) -> None:
-    with _LAST_LOCK:
-        _LAST_TEXT[device] = (text, time.monotonic())
+    conversation.ledger(device).append(
+        conversation.Turn(time.monotonic(), "ocr", "B", "", text[:4500], text[:4500]),
+    )
 
 
 def _prompt(mode: str) -> str:
@@ -122,6 +110,9 @@ async def read_image(jpeg: bytes, mode: str, device: str) -> AsyncIterator[str]:
                 yield head
     if not released:
         if head.strip().strip(".").strip() == prompts.NO_TEXT_SENTINEL or not head.strip():
+            capture = conversation.current_capture.get()
+            if capture is not None:
+                capture.resolve("", "NO_TEXT")
             yield _NO_TEXT
             return
         reply.append(head)

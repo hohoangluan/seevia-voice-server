@@ -247,3 +247,55 @@ def note_action(status: str, text: str = "") -> None:
     capture = current_capture.get()
     if capture is not None:
         capture.resolve(text, status)
+
+
+_GROUP = {
+    "space": "vision", "ask": "vision", "hazard": "vision", "find": "vision",
+    "message_send": "contact", "contact_call": "contact", "message_read": "contact",
+    "music_play": "music", "music_stop": "music", "music_volume": "music",
+    "nav_start": "nav", "nav_stop": "nav", "alert_on": "alert", "alert_off": "alert",
+    "ride_quote": "ride", "ride_confirm": "ride",
+}
+
+
+def is_followup(score: float | None) -> bool:
+    return score is not None and score >= config.CONTEXT_FOLLOWUP_MIN
+
+
+def context_for(intent: str, followup: float | None, turns) -> list[dict]:
+    """Chọn lịch sử theo ý định hiện tại và điểm nối tiếp, không sửa sổ."""
+    if followup is None:
+        selected = [turn for turn in turns if intent == turn.intent == "chat"]
+    elif is_followup(followup):
+        selected = turns
+    else:
+        group = _GROUP.get(intent, intent)
+        selected = []
+        for turn in reversed(turns):
+            if _GROUP.get(turn.intent, turn.intent) != group:
+                break
+            selected.append(turn)
+        selected.reverse()
+
+    messages = []
+    for turn in selected:
+        if turn.user_text:
+            messages.append({"role": "user", "content": turn.user_text})
+        reply = turn.reply_text
+        if turn.result and turn.result != reply:
+            if reply:
+                reply += "\n"
+            reply += f"Kết quả lượt {turn.intent}: {turn.result}"
+        if reply:
+            messages.append({"role": "assistant", "content": reply})
+    return messages
+
+
+def last_ocr(turns) -> str | None:
+    return next((turn.result for turn in reversed(turns)
+                 if turn.intent == "ocr" and turn.status == "success" and turn.result), None)
+
+
+extraction_history: contextvars.ContextVar[tuple[dict, ...]] = contextvars.ContextVar(
+    "phone_extraction_history", default=(),
+)

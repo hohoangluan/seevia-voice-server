@@ -128,7 +128,10 @@ def _speculate(ctx: TurnContext, early: EarlyIntent, text: str) -> None:
             if entry is None or not entry.prepared():
                 return
             image = entry.llm_jpeg()  # đã thu nhỏ sẵn lúc ảnh vào, không chặn loop
-        ctx.spec_answer = Speculation((intent, text), general.answer(intent, text, image))
+        ctx.spec_history = conversation.context_for(intent, 0.0, ctx.context_turns)
+        ctx.spec_answer = Speculation(
+            (intent, text), general.answer(intent, text, image, history=ctx.spec_history),
+        )
     elif intent in phone.SLOT:
         ctx.spec_params = ((intent, text), loop.create_task(phone.extract(intent, text)))
 
@@ -155,6 +158,7 @@ async def run(
     ctx = TurnContext(device, turn_id, prewarmer, loop)
     # `/process` (firmware cũ): toàn bộ lượt trong một request HTTP, không mở live.
     book = conversation.ledger(device)
+    ctx.context_turns = book.turns()
     ctx.single_shot = single_shot
     ctx.device_state = device_state or {}
     prewarmer.live_ok = not single_shot

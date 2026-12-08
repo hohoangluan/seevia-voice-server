@@ -51,32 +51,32 @@ def _chat_system(search_failed: bool = False) -> str:
     )
 
 
-def _history() -> list[dict]:
-    messages = []
-    for user, reply in chat._recent_turns():
-        messages += [{"role": "user", "content": user}, {"role": "assistant", "content": reply}]
-    return messages
-
-
 def prefix_messages(intent: str, image: bytes | None) -> list[dict]:
     """Phần đầu prompt dùng chung giữa prewarm và lượt thật."""
     if intent in VISION_INTENTS and image is not None:
         return [{"role": "system", "content": _VISION_SYSTEM}, llm.user_message("", image)]
-    return [{"role": "system", "content": _chat_system()}, *_history()]
+    return [{"role": "system", "content": _chat_system()}]
 
 
 def messages(intent: str, text: str, image: bytes | None = None,
-             search: list[dict] | None = None, search_failed: bool = False) -> list[dict]:
-    if intent in VISION_INTENTS and image is not None:
-        return [
-            {"role": "system", "content": _VISION_SYSTEM},
-            llm.user_message(f'{_vision_task(intent, text)}\n\nNgười dùng nói: "{text}"', image),
-        ]
+             search: list[dict] | None = None, search_failed: bool = False, *,
+             history: list[dict] | None = None) -> list[dict]:
+    history = history or []
+    if intent in VISION_INTENTS and (image is not None or history):
+        system = _VISION_SYSTEM
+        task = _vision_task(intent, text)
+        if history:
+            system += (
+                " Dùng mô tả từ lượt trước khi câu hỏi nhắc tới cảnh cũ. "
+                "Nếu thiếu chi tiết và không có ảnh hiện tại, hãy nói rõ điều đó."
+            )
+        user = f'{task}\n\nNgười dùng nói: "{text}"'
+        return [{"role": "system", "content": system}, *history, llm.user_message(user, image)]
     user = text
     if search is not None:
         results = "\n".join(f"- {r['title']}: {r['snippet']}" for r in search) or "(không có kết quả)"
         user = _SEARCH_BLOCK.format(results=results) + f'Người dùng hỏi: "{text}"'
-    return [{"role": "system", "content": _chat_system(search_failed)}, *_history(),
+    return [{"role": "system", "content": _chat_system(search_failed)}, *history,
             {"role": "user", "content": user}]
 
 
@@ -130,12 +130,12 @@ async def _stop_on_loop(chunks: AsyncIterator[str]) -> AsyncIterator[str]:
 
 
 async def answer(intent: str, text: str, image: bytes | None = None,
-                 search: list[dict] | None = None, search_failed: bool = False) -> AsyncIterator[str]:
+                 search: list[dict] | None = None, search_failed: bool = False, *,
+                 history: list[dict] | None = None) -> AsyncIterator[str]:
     started = time.monotonic()
-    reply: list[str] = []
-    stream = llm.stream_chat(messages(intent, text, image, search, search_failed))
+    size = 0
+    stream = llm.stream_chat(messages(intent, text, image, search, search_failed, history=history))
     async for piece in short_first_sentence(_stop_on_loop(stream)):
-        reply.append(piece)
+        size += len(piece)
         yield piece
-    full = "".join(reply).strip()
-    logger.info("làn A %s xong %.2fs (%d ký tự)", intent, time.monotonic() - started, len(full))
+    logger.info("làn A %s xong %.2fs (%d ký tự)", intent, time.monotonic() - started, size)

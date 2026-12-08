@@ -8,6 +8,7 @@ Schema: `data/clef/*.schema.json`, cách gọi: `docs/LLM_PROVIDER.md`.
 """
 
 import asyncio
+import json
 import logging
 import time
 from dataclasses import dataclass
@@ -75,11 +76,19 @@ _client = net.LoopClient(
 _ping_task: asyncio.Task | None = None
 
 
+def _google() -> bool:
+    return config.CLEF_PROVIDER == "google"
+
+
 def available() -> bool:
+    if _google():
+        return bool(config.DECISION_API_KEY)
     return bool(config.CLOUDFLARE_API_TOKEN and config.CLOUDFLARE_ACCOUNT_ID)
 
 
 def _url() -> str:
+    if _google():
+        return config.DECISION_URL
     return (
         f"https://api.cloudflare.com/client/v4/accounts/{config.CLOUDFLARE_ACCOUNT_ID}"
         f"/ai/run/{config.CLEF_MODEL_ID}"
@@ -87,7 +96,23 @@ def _url() -> str:
 
 
 def _headers() -> dict:
+    if _google():
+        return {"x-goog-api-key": config.DECISION_API_KEY}
     return {"Authorization": f"Bearer {config.CLOUDFLARE_API_TOKEN}"}
+
+
+def _payload(text: str, device: dict | None) -> dict:
+    """Clef (Cloudflare) nhận `state` là object; Gemini Decision nhận `input` là chữ -> gửi JSON của cùng state."""
+    state = _state(text, device)
+    if _google():
+        return {"model": config.DECISION_MODEL, "input": json.dumps(state, ensure_ascii=False),
+                "questions": _questions()}
+    return {"model": config.CLEF_MODEL, "state": state, "questions": _questions()}
+
+
+def _answers(body: dict) -> dict:
+    """Cloudflare bọc trong `result`; Google trả `answers` ở gốc."""
+    return body["answers"] if _google() else body["result"]["answers"]
 
 
 def _get_client():
@@ -137,14 +162,14 @@ async def classify(text: str, device: dict | None = None) -> ClefResult | None:
     if not available() or not text.strip():
         return None
     started = time.monotonic()
-    payload = {"model": config.CLEF_MODEL, "state": _state(text, device), "questions": _questions()}
+    payload = _payload(text, device)
     try:
         resp = await asyncio.wait_for(
             _get_client().post(_url(), json=payload, headers=_headers()),
             timeout=config.CLEF_TIMEOUT_S,
         )
         resp.raise_for_status()
-        answers = resp.json()["result"]["answers"]
+        answers = _answers(resp.json())
         intent = answers["intent"]
         mode = answers.get("ocr_mode") or {}
         web = answers.get("needs_web") or {}
@@ -170,16 +195,18 @@ async def classify(text: str, device: dict | None = None) -> ClefResult | None:
 
 
 async def _ping() -> None:
-    await _get_client().get(
-        "https://api.cloudflare.com/client/v4/user/tokens/verify", headers=_headers(),
-    )
+    # Lời gọi giữ kết nối nóng KHÔNG được tốn lượt phân loại: Google đọc thông tin model, Cloudflare kiểm token.
+    url = (config.DECISION_URL.rsplit("/decisions", 1)[0] + f"/models/{config.DECISION_MODEL}" if _google()
+           else "https://api.cloudflare.com/client/v4/user/tokens/verify")
+    await _get_client().get(url, headers=_headers())
 
 
 async def warm() -> None:
     """Bắt tay TLS trước và giữ kết nối nóng (lượt Clef đầu khỏi gánh ~0,2 s)."""
     global _ping_task
     if not available():
-        logger.warning("Thiếu CLOUDFLARE_API_TOKEN/ACCOUNT_ID: intent chỉ còn luật từ khoá")
+        logger.warning("Thiếu key bộ phân loại (%s): intent chỉ còn luật từ khoá",
+                       "AI_STUDIO_API_KEY/DECISION_API_KEY" if _google() else "CLOUDFLARE_API_TOKEN/ACCOUNT_ID")
         return
     await classify("xin chào")
     if _ping_task is None:

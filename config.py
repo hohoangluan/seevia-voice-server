@@ -427,6 +427,14 @@ CLEF_MODEL_ID = get("CLEF_MODEL_ID", "@cf/cloudflare/clef-flash")
 CLEF_TIMEOUT_S = float(get("CLEF_TIMEOUT_S", "1"))
 # Dưới ngưỡng này nhãn Clef coi như không chắc -> dùng luật từ khoá nếu khớp.
 CLEF_MIN_CONFIDENCE = float(get("CLEF_MIN_CONFIDENCE", "0.15"))
+# Nơi chạy bộ phân loại kiểu Clef (cùng dạng questions/choice/noul, chỉ chấm nhãn, không sinh chữ):
+# "cloudflare" = Clef trên Workers AI (free 10.000 neuron/ngày DÙNG CHUNG cả tài khoản);
+# "google" = Gemini Decision 1 qua AI Studio `POST /v1beta/decisions` (đo 08/12, 149 câu gold: đúng 98,0 %,
+# p50 0,56 s p90 0,72 s; free tier 200 RPM / 50.000 token/phút / 10.000 lượt/ngày; trả phí $0,10/1M token vào).
+CLEF_PROVIDER = get("CLEF_PROVIDER", "cloudflare")
+DECISION_MODEL = get("DECISION_MODEL", "gemini-decision-1")
+DECISION_API_KEY = get("DECISION_API_KEY", "") or get("AI_STUDIO_API_KEY", "")
+DECISION_URL = get("DECISION_URL", "https://generativelanguage.googleapis.com/v1beta/decisions")
 
 # SerpAPI cho làn A. Trống key (hoặc tra hỏng) thì Gemma nói thẳng là chưa tra được.
 SERPAPI_API_KEY = get("SERPAPI_API_KEY", "")

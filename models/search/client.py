@@ -7,7 +7,10 @@ vì chính là câu trả lời, còn `organic_results` chỉ là nguồn phụ.
 
 import asyncio
 import logging
+import re
 import time
+from datetime import datetime
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import config
 from models import net
@@ -18,11 +21,33 @@ for _name in ("httpx", "httpcore"):
     logging.getLogger(_name).setLevel(logging.WARNING)
 
 _URL = "https://serpapi.com/search.json"
-_client = net.LoopClient(lambda: net.async_client(connect_timeout=1.0, timeout=config.SEARCH_TIMEOUT_S))
+_client = net.LoopClient(lambda: net.async_client(
+    connect_timeout=min(1.5, config.SEARCH_TIMEOUT_S), timeout=config.SEARCH_TIMEOUT_S,
+))
+_NEW_YORK = r"(?:ở|tại) (?:thành phố )?new york(?: (?:bên |nước )?mỹ)?"
+_NOW = r"(?:(?:bây giờ|hiện tại|hiện giờ) )?"
+_HOUR = r"(?:là )?mấy giờ(?: rồi)?"
+_NEW_YORK_CLOCK = re.compile(
+    rf"{_NOW}(?:{_NEW_YORK} {_NOW}{_HOUR}|{_HOUR} {_NEW_YORK})(?: rồi| vậy| ạ| nhỉ)?"
+)
 
 
 def available() -> bool:
     return bool(config.SERPAPI_API_KEY)
+
+
+def _new_york_clock(query: str) -> dict | None:
+    normalized = " ".join(re.sub(r"[?.,!]", " ", query.lower()).split())
+    if not _NEW_YORK_CLOCK.fullmatch(normalized):
+        return None
+    try:
+        now = datetime.now(ZoneInfo("America/New_York"))
+    except ZoneInfoNotFoundError:
+        return None
+    return {
+        "title": "Giờ hiện tại ở New York",
+        "snippet": f"Bây giờ ở New York là {now.hour} giờ {now.minute} phút.",
+    }
 
 
 def _answer_box(box: dict) -> dict | None:
@@ -58,6 +83,8 @@ def parse(data: dict, num: int = 5) -> list[dict]:
 
 
 async def search(query: str, num: int = 5) -> list[dict] | None:
+    if clock := _new_york_clock(query):
+        return [clock][:num]
     if not available():
         return None
     started = time.monotonic()

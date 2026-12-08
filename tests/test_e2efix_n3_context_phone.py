@@ -34,6 +34,9 @@ def glasses(monkeypatch):
         def cancel_prefetch(self):
             pass
 
+        def level_dbfs(self):
+            return None
+
         def dual_info(self):
             return None
 

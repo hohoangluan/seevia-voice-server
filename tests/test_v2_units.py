@@ -917,6 +917,7 @@ def test_record_turn_appends_jsonl(tmp_path, monkeypatch):
 
     from pipeline import device_ctx, metrics
 
+    metrics.flush()  # dòng còn đệm của test trước không được rơi vào file của test này
     monkeypatch.setattr(config, "STORAGE_DIR", str(tmp_path))
     metrics.record_turn({"device": "d1", "turn": "t1", "transport": "ws", "intent": "chat", "glasses": None})
     metrics.record_turn({"turn": "t1", "glasses": {"first_byte_ms": 400, "first_audio_ms": 450}})

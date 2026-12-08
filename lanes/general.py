@@ -31,6 +31,12 @@ _SEARCH_BLOCK = (
     "thay đổi theo ngày; không có thì nói thẳng là chưa tra được):\n{results}\n\n"
 )
 
+_CHAT_REFERENCE = re.compile(
+    r"\b(?:ở đó|chỗ đó|nơi đó|thành phố đó|nước đó|người đó|chị ấy|anh ấy|"
+    r"cái đó|việc đó|bài đó|câu đó|số đó|ảnh đó|vừa rồi|ban nãy|lúc nãy|còn gì nữa|kể tiếp)\b",
+    re.IGNORECASE,
+)
+
 
 def _vision_task(intent: str, text: str) -> str:
     if intent == "space":
@@ -66,18 +72,31 @@ def messages(intent: str, text: str, image: bytes | None = None,
         system = _VISION_SYSTEM
         task = _vision_task(intent, text)
         if history:
-            system += (
-                " Dùng mô tả từ lượt trước khi câu hỏi nhắc tới cảnh cũ. "
-                "Nếu thiếu chi tiết và không có ảnh hiện tại, hãy nói rõ điều đó."
-            )
+            if image is not None:
+                system += " Các mô tả trong lịch sử là về ảnh trước, chỉ dùng để hiểu câu hỏi."
+            else:
+                system += (
+                    " Dùng mô tả của ảnh gần nhất để trả lời câu hỏi tiếp. Chỉ nói điều có trong mô tả đó, "
+                    "không thêm đồ vật hay chi tiết mới. Nếu mô tả thiếu chi tiết được hỏi, hãy nói rõ là chưa thấy."
+                )
         user = f'{task}\n\nNgười dùng nói: "{text}"'
+        if image is not None:
+            user += "\nTrả lời dựa vào ảnh hiện tại. Nếu không thấy chi tiết được hỏi, hãy nói rõ."
         return [{"role": "system", "content": system}, *history, llm.user_message(user, image)]
     user = text
     if search is not None:
         results = "\n".join(f"- {r['title']}: {r['snippet']}" for r in search) or "(không có kết quả)"
         user = _SEARCH_BLOCK.format(results=results) + f'Người dùng hỏi: "{text}"'
-    return [{"role": "system", "content": _chat_system(search_failed)}, *history,
-            {"role": "user", "content": user}]
+    system = _chat_system(search_failed)
+    if history:
+        if not _CHAT_REFERENCE.search(text):
+            pair = len(history) >= 2 and history[-2]["role"] == "user" and history[-1]["role"] == "assistant"
+            history = history[-2:] if pair else history[-1:]
+        system += (
+            "\nNếu câu hiện tại đã rõ chủ đề, hãy trả lời theo chủ đề đó. "
+            "Chỉ dùng lịch sử để hiểu câu nối tiếp. Nếu chưa rõ người dùng nhắc đến gì, hãy hỏi ngắn gọn."
+        )
+    return [{"role": "system", "content": system}, *history, {"role": "user", "content": user}]
 
 
 _MARKUP = re.compile(r"[*#`_]+")

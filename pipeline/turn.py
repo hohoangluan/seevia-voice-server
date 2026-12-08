@@ -210,15 +210,23 @@ async def run(
         llm_usage.bind_attempt(attempt_id)
         ctx.capture = conversation.Capture(book, text)
         if reply is None:
-            reply = await final_router.route(ctx, decision, text)
+            token = conversation.current_capture.set(ctx.capture)
+            try:
+                reply = await final_router.route(ctx, decision, text)
+            finally:
+                conversation.current_capture.reset(token)
         t_route = time.monotonic()
         ctx.cancel_speculation()  # phần chạy trước mà router không dùng tới
     except BaseException as exc:
-        if on_cancel is not None and isinstance(exc, asyncio.CancelledError):
-            on_cancel()  # phiên WS biết lượt này bị huỷ giữa chừng (lượt mới/cancel/ngắt)
+        cancelled = isinstance(exc, asyncio.CancelledError)
+        if cancelled:
+            if on_cancel is not None:
+                on_cancel()  # phiên WS biết lượt này bị huỷ giữa chừng (lượt mới/cancel/ngắt)
+            if ctx.capture is not None:
+                ctx.capture.cancel_open_action()
         # Bị lượt mới/huỷ cắt trước khi có lời đáp, hoặc lỗi: lượt mở theo intent đã đoán rồi chốt.
         usage_turn.aborted(attempt_id, decision.intent if decision is not None else "",
-                           cancelled=isinstance(exc, asyncio.CancelledError))
+                           cancelled=cancelled)
         llm_usage.bind_attempt(attempt_id)  # token đã tốn vẫn phải gửi, kể cả khi lượt hỏng trước begin
         stop.set()
         partials.cancel()

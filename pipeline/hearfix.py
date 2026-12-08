@@ -50,6 +50,21 @@ SPOKEN = {
     "emergency_call": "gọi khẩn cấp",
 }
 
+_PAST_NARRATIVE = re.compile(
+    r"^(?:"
+    r"(?:hôm qua|lúc nãy|hồi (?:nãy|sáng|trưa|chiều|tối)|(?:sáng|trưa|chiều|tối) (?:nay|qua))"
+    r"|(?:(?:tôi|mình|em|con) )?(?:đã|vừa|từng)"
+    r"|(?:tôi|mình|em|con) (?:hôm qua|lúc nãy|hồi (?:nãy|sáng|trưa|chiều|tối))"
+    r")\b"
+)
+_EXPLICIT_REQUEST = re.compile(r"\b(?:hãy|làm ơn|(?:giúp|giùm) (?:tôi|mình|em|con)|được không)\b")
+
+
+def is_past_narrative(text: str) -> bool:
+    """Mốc kể chuyện đứng đầu, không chặn lệnh có mốc thời gian ở phần sau."""
+    words = " ".join(re.sub(r"[^\w\s]", " ", text.lower()).split())
+    return bool(_PAST_NARRATIVE.match(words) and not _EXPLICIT_REQUEST.search(words))
+
 
 # ── chuẩn hoá ────────────────────────────────────────────────────────────────
 

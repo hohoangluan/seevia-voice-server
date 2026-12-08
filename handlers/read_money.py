@@ -1,14 +1,17 @@
 import asyncio
+import io
 import logging
 import math
 import re
 import unicodedata
 from collections.abc import AsyncIterator, Iterator
 
+from PIL import Image
+
 import config
 from models import llm, vlm
 from models.llm.client import prefix_prob
-from pipeline import image_quality
+from pipeline import image_quality, speech
 from pipeline.image_buffer import resize_jpeg
 from services import llm_usage
 
@@ -58,11 +61,18 @@ def choice_messages(image: bytes) -> list[dict]:
     """Cấu hình thắng trên dev: system prompt làn A + prompt đọc tiền + câu hỏi, rồi chọn nhãn.
     (Bỏ system prompt: sai nhiều hơn; dặn "đếm kỹ chữ số 0": sai 43 % — đo 2026-10-21.)"""
     from lanes import general  # nhập muộn: lanes.general nhập module này
-    text = f'{_PROMPT}\n\nNgười dùng nói: "{CHOICE_QUESTION}"\nTrả đúng một nhãn.'
+    text = (
+        f'{_PROMPT}\n\nNgười dùng nói: "{CHOICE_QUESTION}"\n'
+        'Với bài chọn nhãn này, chọn "không có tiền" nếu thấy rõ cảnh trong ảnh không có tờ tiền VND. '
+        'Khi ảnh mờ, bị che, hoặc có thể có tờ tiền nhưng không đọc chắc mệnh giá, chọn "không rõ". '
+        'Chỉ chọn mệnh giá khi thấy rõ tờ tiền và đọc chắc số. Trả đúng một nhãn.'
+    )
     return [{"role": "system", "content": general._VISION_SYSTEM}, llm.user_message(text, image)]
 
-NO_MONEY = "Không thấy tờ tiền nào. Bạn đưa tờ tiền ra trước kính, cách khoảng một gang tay."
+NO_MONEY = "Không thấy tờ tiền nào. Bạn đưa tờ tiền ra trước kính nhé."
 UNSURE = "Chưa đọc rõ mệnh giá. Bạn lật mặt có số to về phía kính và giữ yên tay."
+# Chỉ áp dụng cho nhãn không có tiền. Mệnh giá vẫn dùng ngưỡng của lượt đọc.
+_NO_MONEY_MIN_PROB = 0.6
 
 
 # Nhánh phụ (Gemini qua 9router/API không có logprobs): model chọn nhãn VÀ tự chấm độ chắc 0-100; chỉ coi là chắc khi
@@ -115,13 +125,13 @@ async def choose_raw(messages: list[dict], top_logprobs: int = 1) -> tuple[str, 
         )
     text = (choice["message"].get("content") or "").strip()
     if choice.get("_branch") == "alt":
-        label, conf = parse_alt(text)
+        label, conf = parse_alt(speech.strip_model_tags(text))
         if label is None:
-            raise llm.LLMError(f"{config.LLM_ALT_MODEL} không trả đúng nhãn: {text[:40]!r}")
+            raise llm.LLMError(f"{config.LLM_ALT_MODEL} không trả đúng nhãn")
         sure = conf is not None and conf >= config.MONEY_ALT_MIN_CONF
         return label, {**choice, "logprobs": None, "_self_prob": 1.0 if sure else 0.0}
     if text not in CHOICES:
-        raise llm.LLMError(f"Gemma không trả đúng nhãn: {text[:40]!r}")
+        raise llm.LLMError("Gemma không trả đúng nhãn")
     return text, choice
 
 
@@ -146,7 +156,7 @@ HOLD_STILL = "Giữ yên tay."
 STEP_BACK = "Lùi ra xa một chút, để cả tờ tiền nằm giữa."
 COME_CLOSER = "Đưa tờ tiền lại gần hơn một chút."
 RETRY_FAILED = "Tôi vẫn chưa đọc chắc được tờ này."
-STATIC_SPEECH = (HOLD_STILL, STEP_BACK, COME_CLOSER, RETRY_FAILED)
+STATIC_SPEECH = (HOLD_STILL, STEP_BACK, COME_CLOSER, RETRY_FAILED, NO_MONEY)
 # Mã câu hướng dẫn cho thống kê (`money_uncertain` reason_code) — không bao giờ ghi mệnh giá.
 HINT_CODES = {HOLD_STILL: "hold_still", STEP_BACK: "step_back", COME_CLOSER: "come_closer"}
 
@@ -154,6 +164,16 @@ HINT_CODES = {HOLD_STILL: "hold_still", STEP_BACK: "step_back", COME_CLOSER: "co
 # Laplacian phụ thuộc cỡ ảnh nên khung UXGA/VGA của kính phải thu nhỏ trước khi so với ngưỡng.
 BLUR_REF_SIDE = 192
 _TOP_LOGPROBS = 5  # nhánh x10 thường chỉ đứng hạng 3 ở token chữ số cuối (đo thật 2026-10-21), 2 là không đủ
+
+
+def frame_rejection(jpeg: bytes) -> str | None:
+    """Đo ảnh gốc. Với ảnh đồng màu đủ sáng, để model phân loại cảnh trống."""
+    reason = image_quality.lane_b_reject_reason("money", jpeg)
+    if reason is not None and image_quality.reason_code(reason) == "blurry":
+        with Image.open(io.BytesIO(jpeg)) as image:
+            if all(lo == hi for lo, hi in image.convert("RGB").getextrema()):
+                return None
+    return reason
 
 
 def blur_score(jpeg: bytes) -> float | None:
@@ -250,8 +270,10 @@ def combine(reads: list[tuple[str, float | None]], min_prob: float) -> str:
     sure = {label for label, prob in reads if label in LABELS and prob is not None and prob >= min_prob}
     if len(sure) == 1:
         return sure.pop()
-    if reads and reads[0][0] == NO_MONEY_LABEL and not sure:
-        return NO_MONEY
+    if not sure and reads:
+        label, prob = reads[0]
+        if label == NO_MONEY_LABEL and prob is not None and prob >= _NO_MONEY_MIN_PROB:
+            return NO_MONEY
     return UNSURE
 
 

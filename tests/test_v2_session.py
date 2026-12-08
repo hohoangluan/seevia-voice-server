@@ -191,9 +191,9 @@ def test_message_body_does_not_consume_new_command(world, transition, command, i
             assert not phone.has_pending(device)
         if transition in ("cancel", "new-command"):
             _send_turn(ws, "next")
-            reply, _, _ = _recv_until_end(ws, "next")
+            reply, audio, _ = _recv_until_end(ws, "next")
             if intent == "alert_off":
-                assert "nav_alert_off" in reply["cues"]
+                assert not reply["cues"] and audio > 0  # Cảnh báo đã tắt, trả lời bằng TTS.
             else:
                 assert calls["llm"]
         if transition == "replace":

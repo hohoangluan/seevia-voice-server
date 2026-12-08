@@ -51,6 +51,42 @@ _FIND_VISUAL = (
 )
 _EXPLICIT_FIND = re.compile(_FIND_VISUAL + r"\b")
 
+# Nhận câu hỏi về cách dùng kính, giữ các câu nhờ làm việc ngay như "gọi cho mẹ được không".
+_FEATURE_WORDS = re.compile(
+    r"\b(?:tính năng|chức năng|chế độ|cảnh báo|gọi|cấp cứu|sos|nhắn|tin nhắn|"
+    r"đọc chữ|đọc sách|đọc tiền|nhận diện|chỉ đường|dẫn đường|đặt xe|nhạc|âm lượng)\b"
+)
+_FEATURE_HOW = re.compile(
+    r"^(?:làm sao để|làm thế nào để|cách|các bước để|khi nào (?:thì )?nên)\b"
+    r"|\b(?:bằng cách nào|thế nào|ra sao|để làm gì|thì sao)(?: vậy| ạ)?$"
+    # "là gì" chỉ khi hỏi về tính năng: "Tin nhắn mới là gì?" là lệnh đọc tin.
+    r"|\b(?:tính năng|chức năng|chế độ|cảnh báo(?: vật cản)?)\b.*\blà gì(?: vậy| ạ)?$"
+)
+# Hỏi khả năng của KÍNH ("Kính có đọc được tin nhắn không?"). Câu chủ ngữ người dùng ("Tôi gọi cho mẹ được
+# không?") là lời nhờ lịch sự, và "Kính có tin nhắn mới không" là lệnh đọc tin: đều không thuộc đây.
+_FEATURE_CAN = re.compile(
+    r"^(?:(?:kính|nó|máy|thiết bị)(?: này| của tôi)? "
+    r"(?:có thể|có hỗ trợ|có biết|có tính năng|có chức năng|có (?:\w+ ){1,6}?được)\b|"
+    r"(?:tính năng|chức năng|chế độ)\b.+\bcó\b|"
+    r"(?:(?:tôi|mình|em) )?(?:dùng|sử dụng|có thể nhờ) kính\b)"
+    r".*\bkhông(?: ạ)?$"
+)
+_FEATURE_IF = re.compile(r"^nếu\b.+\bthì\b")
+_MESSAGE_BODY = re.compile(
+    r"^(?:(?:bạn có thể|bạn hãy|hãy|xin|làm ơn) )?"
+    r"(?:nhắn|gửi (?:tin nhắn|lời nhắn))\b.+?\b(?:là|rằng)\b"
+)
+
+
+def is_feature_question(text: str) -> bool:
+    words = " ".join(text.lower().split()).rstrip(" ?!.,")
+    return bool(
+        _FEATURE_WORDS.search(words)
+        and not _MESSAGE_BODY.match(words)
+        and (_FEATURE_HOW.search(words) or _FEATURE_IF.match(words) or _FEATURE_CAN.match(words))
+    )
+
+
 # Luật từ khoá, cụ thể đứng trước chung. (regex, intent, ocr_mode)
 _RULES: tuple[tuple[re.Pattern, str, str], ...] = tuple(
     (re.compile(rf"(?<!\w)(?:{pattern})(?!\w)"), intent, mode)
@@ -165,6 +201,8 @@ class Decision:
 
 def keyword_rule(text: str) -> tuple[str, str] | None:
     lowered = (text or "").strip().lower()
+    if is_feature_question(lowered):
+        return "chat", "read"
     for pattern, intent, mode in _RULES:
         if pattern.search(lowered):
             return intent, mode or "read"
@@ -204,6 +242,7 @@ class EarlyIntent:
         if (
             not classifier.available()
             or len(text.split()) < config.EARLY_CLASSIFY_MIN_WORDS
+            or is_feature_question(text)
             or now - self._stable_since < config.EARLY_CLASSIFY_STABLE_S
             or text in self._classified
             or self._calls >= config.EARLY_CLASSIFY_MAX_CALLS

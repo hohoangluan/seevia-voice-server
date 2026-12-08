@@ -23,7 +23,7 @@ from live import protocol, text_align
 from live.session import LiveSession, sessions
 from models import llm
 from models.ocr import prompts
-from pipeline import conversation, speech, usage_sessions, usage_turn
+from pipeline import conversation, image_quality, speech, usage_sessions, usage_turn
 from pipeline.usage_tasks import tracker
 from pipeline.image_buffer import resize_jpeg
 from services import llm_usage
@@ -44,7 +44,9 @@ DIGIT_HEDGE = "Có con số tôi đọc chưa chắc, bạn đưa lại gần đ
 # tự kết thúc: huỷ bằng lượt mới, kính ngắt kết nối hay phiên bị thay thì im (đã có việc khác đang nói).
 EXIT_READ = "Thoát đọc chữ."
 EXIT_MONEY = "Thoát đọc tiền."
-STATIC_SPEECH: tuple[str, ...] = (EXIT_READ, EXIT_MONEY)
+READ_FAILED = "Chưa đọc được, bạn thử lại nhé."
+STATIC_SPEECH: tuple[str, ...] = (EXIT_READ, EXIT_MONEY, READ_FAILED)
+_FRAME_RECOVERY_S = 2.0
 
 def last_text(device: str) -> str | None:
     return conversation.last_ocr(conversation.ledger(device).turns())
@@ -74,6 +76,13 @@ def pick_image(hi_res: bytes | None, fallback_jpeg: bytes | None, best_vga: byte
 
 async def read_image(jpeg: bytes, mode: str, device: str) -> AsyncIterator[str]:
     """Ảnh high-res -> từng mảnh text đọc lên. Lưu `last_text` khi xong."""
+    if mode == "money":
+        reason = await asyncio.to_thread(read_money.frame_rejection, jpeg)
+    else:
+        reason = await asyncio.to_thread(image_quality.lane_b_reject_reason, "ocr", jpeg)
+    if reason is not None:
+        yield reason
+        return
     image = await asyncio.to_thread(resize_jpeg, jpeg, config.LLM_OCR_IMAGE_MAX_SIDE, 90)
     if mode == "money" and config.MONEY_MODE == "choice":
         async for piece in read_money.read_choice([image]):
@@ -93,8 +102,8 @@ async def read_image(jpeg: bytes, mode: str, device: str) -> AsyncIterator[str]:
         stream = llm.stream_chat([message], max_tokens=1024, temperature=0.0, on_logprobs=seen if hedge else None)
     head, released, reply, so_far = "", False, [], ""
     peek = len(prompts.NO_TEXT_SENTINEL) + 4
-    async with contextlib.aclosing(stream):
-        async for piece in stream:
+    async with contextlib.aclosing(speech.clean_model_stream(stream)) as clean:
+        async for piece in clean:
             so_far += piece
             if repeat_guard.cut_point(so_far) is not None:
                 logger.warning("đọc chữ: Gemma lặp vòng (%d ký tự) -> dừng", len(so_far))
@@ -135,6 +144,9 @@ async def read_image(jpeg: bytes, mode: str, device: str) -> AsyncIterator[str]:
 
 async def read_money_frame(jpeg: bytes, min_prob: float) -> tuple[str, list[tuple[str, float]] | None]:
     """Đọc tiền đúng MỘT khung (cỡ ảnh như `read_image`): (câu nói, top-2 nhãn; None khi lỗi mạng/model)."""
+    reason = await asyncio.to_thread(read_money.frame_rejection, jpeg)
+    if reason is not None:
+        return reason, []
     image = await asyncio.to_thread(resize_jpeg, jpeg, config.LLM_OCR_IMAGE_MAX_SIDE, 90)
     return await read_money.read_ranked(image, min_prob)
 
@@ -251,6 +263,7 @@ async def _money_retry(ws: WebSocket, box: _Mailbox, session: LiveSession) -> bo
     started = time.monotonic()
     settle_end, deadline = started + config.MONEY_RETRY_SETTLE_S, started + config.MONEY_RETRY_TIMEOUT_S
     best, best_score = None, -1.0
+    rejected = None
     while not box.closed and not session.closed.is_set():
         left = deadline - time.monotonic()
         if left <= 0:
@@ -262,18 +275,21 @@ async def _money_retry(ws: WebSocket, box: _Mailbox, session: LiveSession) -> bo
         if score is None:
             continue
         if score > best_score:
+            reason = await asyncio.to_thread(read_money.frame_rejection, frame)
+            if reason is not None:
+                rejected = reason
+                continue
             best, best_score = frame, score
         if score >= config.MONEY_BLUR_HINT:
             break
     if box.closed or session.closed.is_set():
         return None
-    sentence = read_money.RETRY_FAILED
+    sentence = rejected or read_money.RETRY_FAILED
     if best is not None:
         logger.info("đọc tiền đọc lại: dùng khung nét %.0f (ngưỡng %.0f) sau %.1fs", best_score,
                     config.MONEY_BLUR_HINT, time.monotonic() - started)
         said, _ = await read_money_frame(best, config.MONEY_RETRY_PROB)
-        if said in read_money.LABELS:
-            sentence = said
+        sentence = said if said in read_money.LABELS or said == read_money.NO_MONEY else read_money.RETRY_FAILED
     else:
         logger.info("đọc tiền đọc lại: không có khung nào trong %.1fs", config.MONEY_RETRY_TIMEOUT_S)
     if box.closed or session.closed.is_set():
@@ -282,11 +298,12 @@ async def _money_retry(ws: WebSocket, box: _Mailbox, session: LiveSession) -> bo
     if box.closed or session.closed.is_set():
         return None
     capture = session.params.get("conversation_capture")
+    success = sentence in read_money.LABELS
     if capture is not None:
-        capture.resolve(sentence, "success" if sentence != read_money.RETRY_FAILED else "uncertain", spoken=True)
+        capture.resolve(sentence, "success" if success else "uncertain", spoken=True)
     await speak_ws(ws, [EXIT_MONEY])
     await ws.send_text(protocol.end())
-    return sentence != read_money.RETRY_FAILED
+    return success
 
 
 _SIZE_W = {"svga": 800, **dict(text_align.CAPTURE_SIZES)}
@@ -353,18 +370,58 @@ async def _speak_read(ws, session: LiveSession, image: bytes, mode: str, attempt
     token = conversation.current_capture.set(capture)
     try:
         await speak_ws(ws, stream)
+    except asyncio.CancelledError:
+        abort = getattr(stream, "abort", None)
+        if abort is not None:
+            abort()
+        raise
     finally:
         conversation.current_capture.reset(token)
+
+
+async def _usable_image(*images: bytes | None) -> tuple[bytes | None, str | None]:
+    """Giữ thứ tự ưu tiên ảnh, bỏ qua ảnh bị gate từ chối nếu còn ảnh tốt."""
+    first_reason = None
+    for image in images:
+        if image is None:
+            continue
+        reason = await asyncio.to_thread(image_quality.lane_b_reject_reason, "ocr", image)
+        if reason is None:
+            return image, None
+        first_reason = first_reason or reason
+    return None, first_reason
+
+
+async def _finish_read(ws, box, session, image, reason, mode, attempt_id, outcome, *, announce_exit=False) -> None:
+    try:
+        if box.closed or session.closed.is_set():
+            return
+        if reason is not None:
+            outcome.update(status="rejected_image", error_code=image_quality.reason_code(reason), keeps_open=True)
+            await speak_ws(ws, [reason])
+        elif image is None:
+            outcome.update(status="failed", error_code="NO_IMAGE")
+        else:
+            await _speak_read(ws, session, image, mode, attempt_id)
+            if not box.closed and not session.closed.is_set():
+                outcome.update(status="success", error_code=None)
+        if announce_exit and not box.closed and not session.closed.is_set():
+            await speak_ws(ws, [EXIT_READ])
+    except (llm.LLMError, TimeoutError) as exc:
+        outcome.update(status="technical_error", error_code="MODEL_ERROR")
+        logger.warning("OCR live: đọc ảnh lỗi (%s)", type(exc).__name__)
+        if not box.closed and not session.closed.is_set():
+            await speak_ws(ws, [READ_FAILED])
+    finally:
+        # Hủy trong lúc đọc nội dung hay câu báo lỗi đều phải im để nhường lượt mới.
+        if not box.closed and not session.closed.is_set() and not asyncio.current_task().cancelling():
+            await ws.send_text(protocol.end())
 
 
 async def run(ws: WebSocket, session: LiveSession) -> None:
     mode = session.params.get("mode", "read")
     box = _Mailbox()
     receiver = asyncio.create_task(receive_frames(ws, box, session))
-    aligner = text_align.Aligner()
-    det = text_align.detector()
-    started = time.monotonic()
-    deadline = started + config.OCR_ALIGN_TIMEOUT_S
     best_vga: bytes | None = None
     debug = getattr(ws, "debug", None)  # chỉ có trên LiveSocket của phiên bật debug (demo)
     attempt_id = session.params.get("usage_attempt")
@@ -377,21 +434,20 @@ async def run(ws: WebSocket, session: LiveSession) -> None:
             if read is not None:  # None: phiên đóng / kính ngắt trước khi nói -> giữ `cancelled`
                 outcome.update(status="success" if read else "uncertain", error_code=None, keeps_open=not read)
             return
+        fallback = session.params.get("fallback_jpeg")
         one_shot = session.params.get("capture_size")
         if one_shot:
             hi_res = await _capture_once(ws, box, session, one_shot, float(session.params.get("capture_settle_s") or 0))
-            image = hi_res or session.params.get("fallback_jpeg")
-            if box.closed or session.closed.is_set():
-                return
-            if image is not None:
-                await _speak_read(ws, session, image, mode, attempt_id)
-            if box.closed or session.closed.is_set():
-                return
-            outcome.update(status="success" if image is not None else "failed",
-                           error_code=None if image is not None else "NO_IMAGE")
-            await ws.send_text(protocol.end())  # không báo "Thoát đọc chữ": đường nhanh không có câu mở chế độ
+            image, reason = await _usable_image(hi_res, fallback)
+            await _finish_read(ws, box, session, image, reason, mode, attempt_id, outcome)
             return
+        good_fallback, fallback_reason = await _usable_image(fallback)
+        aligner = text_align.Aligner()
+        det = text_align.detector()
+        started = time.monotonic()
+        deadline = started + config.OCR_ALIGN_TIMEOUT_S
         await ws.send_text(protocol.cam("vga", 5))
+        recovery_deadline = time.monotonic() + _FRAME_RECOVERY_S
         capture_sent = False
         capture_started = 0.0
         capture_deadline = 0.0
@@ -401,6 +457,9 @@ async def run(ws: WebSocket, session: LiveSession) -> None:
         last_size = text_align.CAPTURE_SIZES[-1][0]
         while not box.closed and not session.closed.is_set():
             now = time.monotonic()
+            recovering = fallback_reason is not None and not seen_text
+            if recovering and now >= recovery_deadline:
+                break
             if not capture_sent and now >= deadline:
                 logger.info("OCR live: hết trần %.0fs%s", config.OCR_ALIGN_TIMEOUT_S,
                             ", chụp luôn" if seen_text else ", chưa thấy chữ -> đọc ảnh lượt")
@@ -412,7 +471,7 @@ async def run(ws: WebSocket, session: LiveSession) -> None:
                 await ws.send_text(protocol.capture(last_size))
             if capture_sent and now >= capture_deadline:
                 break
-            frame = await box.take(0.5)
+            frame = await box.take(min(0.5, recovery_deadline - now) if recovering else 0.5)
             if frame is None:
                 continue
             w, h = _jpeg_size(frame)
@@ -423,12 +482,17 @@ async def run(ws: WebSocket, session: LiveSession) -> None:
                 break
             if capture_sent:
                 continue
-            best_vga = frame
             decoded = await asyncio.to_thread(text_align.decode_gray, frame)
             if decoded is None:
                 continue
             gray, native_w = decoded
             boxes = await asyncio.to_thread(det.detect, gray)
+            if fallback_reason is None:
+                best_vga = frame
+            elif boxes and (await _usable_image(frame))[0] is not None:
+                best_vga = frame  # giữ khung đọc được nếu chụp lại không thành công
+            elif recovering or boxes:
+                continue  # ảnh lượt hỏng: chờ khung live khác có chữ và đủ sáng
             if boxes:
                 seen_text = True
                 last_size = capture_size_for(boxes, gray.shape[1], gray.shape[0], native_w)
@@ -451,19 +515,17 @@ async def run(ws: WebSocket, session: LiveSession) -> None:
                 min_width = int(_SIZE_W[last_size] * 0.9)
                 await ws.send_text(protocol.capture(last_size))
 
-        image = pick_image(hi_res, session.params.get("fallback_jpeg"), best_vga)
+        image = pick_image(hi_res, fallback, best_vga)
         if box.closed or session.closed.is_set():
             return
         if image is None:  # hết trần mà không có ảnh nào: đừng im lặng như bị treo
             outcome.update(status="failed", error_code="NO_IMAGE")
             await speak_ws(ws, [EXIT_READ])
             return
-        await _speak_read(ws, session, image, mode, attempt_id)
-        if box.closed or session.closed.is_set():
-            return
-        outcome.update(status="success", error_code=None)
-        await speak_ws(ws, [EXIT_READ])
-        await ws.send_text(protocol.end())
+        image, reason = await _usable_image(hi_res, best_vga if fallback is None else None)
+        image = image or good_fallback or (best_vga if fallback_reason is not None else None)
+        reason = None if image is not None else reason or fallback_reason
+        await _finish_read(ws, box, session, image, reason, mode, attempt_id, outcome, announce_exit=True)
     except (WebSocketDisconnect, RuntimeError) as exc:
         logger.info("OCR live: kính ngắt kết nối (%r), huỷ", exc)
     finally:

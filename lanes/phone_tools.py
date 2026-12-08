@@ -90,6 +90,8 @@ def tool_for(intent: str, book: list[str] | None = None) -> dict:
         if book:
             props["contact"]["enum"] = [*dict.fromkeys([*book, NO_CONTACT])]
             props["contact"]["description"] += f" Chọn {NO_CONTACT} khi không khớp. Không chọn người gần nhất."
+            if intent == "contact_call":
+                props["contact"]["description"] += " Nếu nhiều người chung một bí danh, chọn chính bí danh đó."
             required.append("contact")
         else:
             props["contact"]["description"] += " Lặp lại tên nghe được nếu chưa có danh bạ."

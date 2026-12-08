@@ -165,7 +165,9 @@ class HazardTracker:
     def __init__(self) -> None:
         self._prev: dict[tuple[str, str], float] = {}  # (kind, dir) -> diện tích khung trước
         self._areas: dict[tuple[str, str], deque[tuple[float, float]]] = {}
-        self._approach_s = config.HAZARD_APPROACH_MS / 1000
+        # Dung sai 20% như make_anti: khung đến sớm vì lệch nhịp mạng vẫn được so với khung ngay trước
+        # (không nhảy về khung trước nữa, làm tăng báo oan ~8% trên split test có jitter).
+        self._approach_s = 0.8 * config.HAZARD_APPROACH_MS / 1000
 
     def _areas_before(self, t: float) -> dict[tuple[str, str], float]:
         cutoff = t - self._approach_s + 1e-9  # sai số số thực ở biên, không phải dung sai jitter

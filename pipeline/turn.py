@@ -212,12 +212,7 @@ async def run(
         if reply is None:
             token = conversation.current_capture.set(ctx.capture)
             try:
-                choice = phone.cancel_pending_choice(device) if phone.is_no(text) else None
-                if choice is not None:
-                    reply = Reply(speech=[final_router.CANCELLED_MESSAGE], intent=choice,
-                                  lane="D", outcome="cancelled")
-                else:
-                    reply = await final_router.route(ctx, decision, text)
+                reply = await final_router.route(ctx, decision, text)
             finally:
                 conversation.current_capture.reset(token)
         t_route = time.monotonic()

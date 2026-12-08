@@ -658,16 +658,6 @@ def take_pending_choice_full(device: str) -> tuple[str, list[str], dict] | None:
     return (item[0], item[1], item[3]) if item is not None else None
 
 
-def cancel_pending_choice(device: str) -> str | None:
-    """Xử lý lời huỷ khi đang chờ chọn tên, sau ưu tiên của câu hỏi xác nhận."""
-    with _PENDING_LOCK:
-        confirm = _CONFIRM.get(device)
-        if confirm is not None and time.monotonic() - confirm[2] <= _CONFIRM_TTL_S:
-            return None
-    choice = take_pending_choice_full(device)
-    return choice[0] if choice is not None else None
-
-
 def take_pending_choice(device: str) -> tuple[str, list[str]] | None:
     item = take_pending_choice_full(device)
     return None if item is None else (item[0], item[1])

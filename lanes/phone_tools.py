@@ -26,6 +26,20 @@ _FIELDS = {
     "direction": {"type": "string", "enum": ["up", "down"], "description": "hướng chỉnh âm lượng"},
 }
 
+_TOOL_DESCRIPTIONS = {
+    "destination": (
+        "Chỉ chép nguyên văn cụm nơi đến trong câu, kể cả khi chỉ là một cụm chung chung. "
+        "Nếu có nhiều phần, chỉ lấy cụm nơi đến cuối cùng. "
+        "Bỏ điểm đón, phần yêu cầu đi xe hoặc chỉ đường, động từ đi, tới, đến, về ở đầu. "
+        "Không tự bổ sung địa chỉ, tên địa danh hay tiền tố."
+    ),
+    "song": (
+        "Tên bài hát, ca sĩ hoặc thể loại. Chép đúng cụm tên trong câu. "
+        "Bỏ yêu cầu mở, phát, cho nghe và từ dẫn bài, bài hát, nhạc trước tên. "
+        "Giữ từ nhạc nếu thuộc chính tên bài hoặc tên thể loại quen dùng."
+    ),
+}
+
 # Mỗi dòng chứa mô tả, các trường và các trường bắt buộc. Các thao tác dùng luật
 # vẫn có hợp đồng tham số, nhưng không gửi tool lên LLM.
 _TOOLS = {
@@ -33,9 +47,10 @@ _TOOLS = {
     "message_send": ("Trích người nhận và nội dung tin nhắn", ("contact_name", "text"), ("contact_name", "text")),
     "message_read": ("Đọc tin nhắn chưa đọc", (), ()),
     "emergency_call": ("Gọi người thân khẩn cấp đã cài", (), ()),
-    "nav_start": ("Trích điểm đến đi bộ", ("destination",), ("destination",)),
+    "nav_start": ("Trích đúng cụm chỉ nơi đến trong câu, bỏ động từ chỉ đường", ("destination",), ("destination",)),
     "nav_stop": ("Dừng dẫn đường", (), ()),
-    "ride_quote": ("Trích điểm đến của chuyến xe", ("destination",), ("destination",)),
+    "ride_quote": ("Trích đúng cụm chỉ nơi đến sau yêu cầu đi xe, bỏ điểm đón và câu yêu cầu",
+                   ("destination",), ("destination",)),
     "ride_confirm": ("Xác nhận hoặc huỷ chuyến xe", ("confirm",), ("confirm",)),
     "music_play": ("Trích nhạc muốn nghe", ("song",), ("song",)),
     "music_stop": ("Dừng nhạc", (), ()),
@@ -62,6 +77,8 @@ def json_schema(intent: str) -> dict:
 def tool_for(intent: str, book: list[str] | None = None) -> dict:
     description, slots, required = _TOOLS[intent]
     props = {slot: dict(_FIELDS[slot]) for slot in slots}
+    for slot in props.keys() & _TOOL_DESCRIPTIONS.keys():
+        props[slot]["description"] = _TOOL_DESCRIPTIONS[slot]
     required = list(required)
     if "contact_name" in props:
         props["contact_heard"] = props.pop("contact_name")
@@ -78,7 +95,7 @@ def tool_for(intent: str, book: list[str] | None = None) -> dict:
             props["contact"]["description"] += " Lặp lại tên nghe được nếu chưa có danh bạ."
         required[required.index("contact_name")] = "contact_heard"
     return {"type": "function", "function": {
-        "name": intent,
+        "name": f"extract_{intent}",
         "description": description,
         "parameters": {"type": "object", "properties": props, "required": required, "additionalProperties": False},
     }}

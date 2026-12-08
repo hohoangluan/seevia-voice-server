@@ -10,7 +10,7 @@ def test_tool_schema_covers_phone_actions(intent):
     tool = phone_tools.tool_for(intent)
     assert tool["type"] == "function"
     fn = tool["function"]
-    assert fn["name"] == intent
+    assert fn["name"] == f"extract_{intent}"
     schema = fn["parameters"]
     assert schema["type"] == "object"
     assert schema["additionalProperties"] is False
@@ -50,7 +50,9 @@ def test_extract_tools_and_json_fallback(monkeypatch, tool_enabled, tool_reply, 
 
     async def complete_tool(messages, tool):
         seen.append("tool")
-        assert tool["function"]["name"] == "nav_start"
+        assert tool["function"]["name"] == "extract_nav_start"
+        assert messages[0]["role"] == "system" and "extract_nav_start" in messages[0]["content"]
+        assert messages[1] == phone.llm.user_message('"chỉ đường đi bộ về nhà"')
         return tool_reply
 
     async def generate_json(prompt, schema):
@@ -140,3 +142,13 @@ def test_unverified_contact_reprompts_before_scheduling(monkeypatch):
     assert result.reprompt == ["missing_slot"]
     assert not result.awaits_action
     assert phone.take_pending("kinh-thu-tool") == ("contact_call", "contact_name")
+
+
+@pytest.mark.parametrize("intent, slot, hint", [
+    ("ride_quote", "destination", "Bỏ điểm đón"),
+    ("music_play", "song", "từ dẫn bài"),
+])
+def test_tool_field_guidance_keeps_legacy_prompt(intent, slot, hint):
+    field = phone_tools.tool_for(intent)["function"]["parameters"]["properties"][slot]
+    assert hint in field["description"]
+    assert hint not in phone_tools.slot_description(slot)

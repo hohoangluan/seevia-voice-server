@@ -273,12 +273,19 @@ async def extract(intent: str, text: str) -> dict:
 
 async def _tool_args(intent: str, text: str, book: list[str] | None) -> dict | None:
     tool = phone_tools.tool_for(intent, book)
+    name = tool["function"]["name"]
     prompt = (
-        "Trích tham số từ câu lệnh thoại tiếng Việt của người khiếm thị. "
-        "Chỉ để trống khi câu hoàn toàn không nhắc tới. Giữ nguyên cụm chung chung, không tự bịa.\n"
-        f'Câu lệnh: "{text}"'
+        f"Gọi hàm {name} để trích nguyên văn tham số từ câu lệnh tiếng Việt. "
+        "Giữ nguyên cụm chung chung. Dùng chuỗi rỗng khi câu không có thông tin."
     )
-    args = await llm.complete_tool([llm.user_message(prompt)], tool)
+    if book:
+        prompt += (
+            " Trước tiên tách tên người nhận đầy đủ khỏi lời nhắn vào contact_heard. "
+            "Sau đó chọn contact khớp toàn bộ contact_heard, ưu tiên mục giống hệt kể cả dấu. "
+            "Nếu không khớp, chọn KHÔNG_CÓ."
+        )
+    messages = [{"role": "system", "content": prompt}, llm.user_message(f'"{text}"')]
+    args = await llm.complete_tool(messages, tool)
     if args is None:
         return None
     schema = tool["function"]["parameters"]

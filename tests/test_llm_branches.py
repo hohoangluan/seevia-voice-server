@@ -377,10 +377,10 @@ def test_complete_tool_forces_one_alt_function(monkeypatch, alt, calls):
         body = json.loads(req.content)
         assert body["stream"] is False
         assert body["tools"] == [tool]
-        assert body["tool_choice"] == {"type": "function", "function": {"name": "nav_start"}}
+        assert body["tool_choice"] == {"type": "function", "function": {"name": "extract_nav_start"}}
         return httpx.Response(200, json={"choices": [{"message": {"tool_calls": [{
             "type": "function",
-            "function": {"name": "nav_start", "arguments": '{"destination":"Chợ Rẫy"}'},
+            "function": {"name": "extract_nav_start", "arguments": '{"destination":"Chợ Rẫy"}'},
         }]}}]})
 
     _mock(monkeypatch, handler)
@@ -393,8 +393,8 @@ def test_complete_tool_forces_one_alt_function(monkeypatch, alt, calls):
     (200, []),
     (200, [{"message": {"content": "không có tool"}}]),
     (200, [{"message": {"tool_calls": [{"function": {"name": "ride_quote", "arguments": "{}"}}]}}]),
-    (200, [{"message": {"tool_calls": [{"function": {"name": "nav_start", "arguments": "{..."}}]}}]),
-    (200, [{"message": {"tool_calls": [{"function": {"name": "nav_start", "arguments": "[]"}}]}}]),
+    (200, [{"message": {"tool_calls": [{"function": {"name": "extract_nav_start", "arguments": "{..."}}]}}]),
+    (200, [{"message": {"tool_calls": [{"function": {"name": "extract_nav_start", "arguments": "[]"}}]}}]),
 ])
 def test_complete_tool_unusable_reply_returns_none(monkeypatch, alt, calls, status, choices):
     from lanes.phone_tools import tool_for

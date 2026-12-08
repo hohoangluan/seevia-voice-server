@@ -108,7 +108,7 @@ _VOLUME_DOWN = re.compile(
     r"giảm|nhỏ lại|nhỏ đi|nhỏ bớt|nhỏ hơn|nhỏ tiếng|nhỏ xuống|bé lại|bé đi|bé bớt|bé hơn|bé tiếng|vặn nhỏ|vặn bé|"
     r"(?:to|lớn|ồn|ầm|inh)(?: tiếng)? quá|chói tai"
 )
-_VOLUME_UP = re.compile(r"tăng|to lên|lớn lên|to hơn|lớn hơn|to tiếng|lớn tiếng|vặn to|vặn lớn")
+_VOLUME_UP = re.compile(r"tăng|căng (?:âm lượng|tiếng)|to lên|lớn lên|to hơn|lớn hơn|to tiếng|lớn tiếng|vặn to|vặn lớn")
 
 
 def extraction_prefix() -> list[dict]:

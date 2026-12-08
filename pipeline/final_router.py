@@ -151,7 +151,10 @@ _ALERT_RETRACT_ON = re.compile(
 )
 _ALERT_RETRACT_OFF = re.compile(r"\b(?:bật|mở)(?: lại| lên| ngay)?$")
 _STOP_WITHOUT_OBJECT = re.compile(r"(?:tắt|dừng|ngừng)(?: (?:lại|ngay))?")
-_ALERT_CHOICE_ANSWER = re.compile(r"(bật|tắt)(?: (?:lại|lên|ngay))?")
+# Trả lời "Bạn muốn bật hay tắt cảnh báo?": câu chỉ có hai đáp án nên nhận cả biến âm STT hay gặp
+# ("Bật" -> "Mát/Mất/Một/Bịt/Luật", "Tắt" -> "Tắc/Tất"). Họ "tắt" xét trước; ngoài hai họ thì hỏi như lượt mới.
+_ALERT_CHOICE_OFF = re.compile(r"(?:tắt|tắc|tất|tát|tạt|tặc|ngắt|dừng|ngừng|thôi|không|đừng)(?: \w+){0,3}")
+_ALERT_CHOICE_ON = re.compile(r"(?:bật|bậc|bạt|bặt|bất|bắt|bịt|mất|mát|mật|một|mở|phát|luật|vật)(?: \w+){0,3}")
 _REPEAT_OCR = re.compile(r"^(?:(?:bạn|hãy|xin)\s+)?(?:nhắc|lặp|đọc) lại\b", re.IGNORECASE)
 _OCR_INFERENCE = re.compile(
     r"^(?:(?:hãy|xin|giúp tôi) )?(?:nhân (?:đôi|ba|với|cho|\d)|cộng(?: thêm| với)?|"
@@ -159,6 +162,9 @@ _OCR_INFERENCE = re.compile(
     r"|\b(?:mấy (?:giờ|phút|ngày)|bao (?:lâu|nhiêu (?:giờ|phút|ngày))) nữa\b"
     r"|\b(?:rẻ|đắt|nhiều|ít|cao|thấp|dài|ngắn) hơn bao nhiêu\b",
     re.IGNORECASE,
+)
+_RIDE_ANSWER = re.compile(
+    r"(?<!\w)(?:xe|chuyến|cuốc|grab|tài xế|đặt|chốt|nhận|huỷ|hủy|thôi|xác nhận|đồng ý|được|ok|vâng|ừ|đúng)(?!\w)"
 )
 _CHAT_REQUEST = re.compile(
     r"^\s*(?:(?:hãy|xin|làm ơn)\s+)?(?:kể (?:cho (?:tôi|mình) |giúp (?:tôi|mình) )?"
@@ -175,19 +181,25 @@ def _dropped_stop(ctx: TurnContext, d: Decision, text: str) -> str | None:
     return rule[1] if rule[2].fullmatch(words) else None
 
 
+def _answers_alert_choice(ctx: TurnContext) -> bool:
+    """Lượt trước vừa hỏi "Bạn muốn bật hay tắt cảnh báo?"."""
+    return bool(ctx.context_turns and ctx.context_turns[-1].status == "reprompt"
+                and ctx.context_turns[-1].reply_text == ALERT_CHOICE)
+
+
 async def _route_alert(ctx: TurnContext, d: Decision, text: str) -> Reply | None:
     lowered = text.lower()
-    answered_choice = bool(ctx.context_turns and ctx.context_turns[-1].status == "reprompt"
-                           and ctx.context_turns[-1].reply_text == ALERT_CHOICE)
+    answered_choice = _answers_alert_choice(ctx)
     if not answered_choice and d.intent not in _ALERTS and not any(
         phrase in lowered for phrase in ("cảnh báo", "vật cản", "vật chắn", "chướng ngại")
     ):
         return None
     words = " ".join(_BARE_NOISE.sub(" ", lowered).split())
     words = _ALERT_REQUEST_PREFIX.sub("", words)
-    choice = _ALERT_CHOICE_ANSWER.fullmatch(words) if answered_choice else None
-    if choice:
-        words = f"{choice[1]} cảnh báo"
+    if answered_choice and _ALERT_CHOICE_OFF.fullmatch(words):
+        words = "tắt cảnh báo"
+    elif answered_choice and _ALERT_CHOICE_ON.fullmatch(words):
+        words = "bật cảnh báo"
     on, off = _ALERT_ON.search(words), _ALERT_OFF.search(words)
     alerting = ctx.device_state.get("alerting")
     switch = _ALERT_CONFLICT.match(words)
@@ -632,13 +644,22 @@ async def route(ctx: TurnContext, d: Decision, text: str) -> Reply:
         phone.clear_pending(ctx.device)
         return await _lane_a(ctx, replace(d, intent="chat", needs_web=False), text)
 
+    # Chuyến xe đang chờ xác nhận kéo Decision về ride_confirm cả với câu không liên quan ("Còn gì nữa không?" sau
+    # một ảnh). Chỉ nhận khi câu là lời đáp có/không hoặc nói tới xe/chuyến; còn lại là hỏi đáp (E2E 08/12).
+    if (d.intent == "ride_confirm" and not phone.is_bare_reply(text)
+            and not _RIDE_ANSWER.search(text.lower())):
+        last = ctx.context_turns[-1] if ctx.context_turns else None
+        intent = "ask" if last is not None and last.intent in general.VISION_INTENTS else "chat"
+        logger.info("ride_confirm không có lời đáp về chuyến xe -> %s", intent)
+        return await _lane_a(ctx, replace(d, intent=intent, needs_web=False), text)
+
     if d.lane == "D" and conversation.is_followup(d.followup):
         ctx.phone_context = conversation.context_for(d.intent, d.followup, ctx.context_turns)
 
     # Lời đáp có/không đứng một mình mà KHÔNG có câu hỏi nào đang chờ: bộ phân loại hay đoán bừa ra nav_stop /
     # ride_confirm. Không chạy lệnh nào. (Chuyến xe đang chờ xác nhận là một câu hỏi đang chờ.)
     if (phone.is_bare_reply(text) and not phone.has_pending(ctx.device)
-            and not ctx.device_state.get("ride_quote_pending")):
+            and not ctx.device_state.get("ride_quote_pending") and not _answers_alert_choice(ctx)):
         ctx.cancel_speculation()
         # Không phải một lần dùng (lệnh vừa huỷ đã được đếm ở lượt của nó).
         if pending_action.take_recent_cancel(ctx.device) and phone.is_no(text):

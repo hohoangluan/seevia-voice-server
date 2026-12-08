@@ -139,6 +139,8 @@ def _state(text: str, device: dict | None, recent: Sequence[conversation.Turn] =
         },
     }
 
+    # Lệnh đã huỷ không còn là ngữ cảnh: để vào thì "Con sẽ về muộn" sau khi huỷ nhắn tin vẫn thành message_send.
+    recent = [turn for turn in recent if not turn.cancelled]
     if recent:
         lines = []
         # Mỗi dòng tối đa 220 ký tự; kể cả JSON escape vẫn xấp xỉ dưới 300 token.

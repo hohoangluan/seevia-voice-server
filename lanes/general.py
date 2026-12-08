@@ -76,8 +76,8 @@ def messages(intent: str, text: str, image: bytes | None = None,
                 system += " Các mô tả trong lịch sử là về ảnh trước, chỉ dùng để hiểu câu hỏi."
             else:
                 system += (
-                    " Dùng mô tả của ảnh gần nhất để trả lời câu hỏi tiếp. "
-                    "Nếu mô tả thiếu chi tiết được hỏi, hãy nói rõ là chưa thấy."
+                    " Dùng mô tả của ảnh gần nhất để trả lời câu hỏi tiếp. Chỉ nói điều có trong mô tả đó, "
+                    "không thêm đồ vật hay chi tiết mới. Nếu mô tả thiếu chi tiết được hỏi, hãy nói rõ là chưa thấy."
                 )
         user = f'{task}\n\nNgười dùng nói: "{text}"'
         if image is not None:

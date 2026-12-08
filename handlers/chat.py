@@ -275,7 +275,8 @@ _CLOCK_LEAD = r"(?:(?:cho (?:tôi|mình|em|con) hỏi|bạn ơi|ơi|xin hỏi)\s
 _CLOCK_TAIL = r"(?:\s+(?:rồi|nhỉ|vậy|thế|ạ|nhé|bạn|đấy|đó))*"
 _CLOCK_TIME = re.compile(_CLOCK_LEAD + r"(?:(?:bây giờ|giờ|hiện tại|hiện giờ)\s+)?(?:là\s+)?mấy giờ" + _CLOCK_TAIL)
 _CLOCK_DATE = re.compile(
-    _CLOCK_LEAD + r"hôm nay\s+(?:là\s+)?(?:(?P<wd>thứ)\s+mấy|ngày\s+(?:mấy|bao nhiêu))" + _CLOCK_TAIL)
+    _CLOCK_LEAD + r"(?:(?:hôm nay|nay|(?:một\s+)?ngày)\s+)?(?:là\s+)?(?:(?P<wd>thứ)\s+mấy|ngày\s+(?:mấy|bao nhiêu))"
+    + _CLOCK_TAIL)  # STT hay rơi/nghe sai "Hôm nay": "Ngày thứ mấy", "Một ngày thứ mấy" (E2E 08/12)
 
 
 def clock_answer(text: str, now: datetime | None = None) -> str | None:

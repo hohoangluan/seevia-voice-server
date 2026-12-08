@@ -11,6 +11,7 @@ import json
 import logging
 import os
 import time
+from collections import deque
 from dataclasses import dataclass, field
 from functools import lru_cache
 
@@ -163,22 +164,47 @@ class HazardTracker:
 
     def __init__(self) -> None:
         self._prev: dict[tuple[str, str], float] = {}  # (kind, dir) -> diện tích khung trước
+        self._areas: dict[tuple[str, str], deque[tuple[float, float]]] = {}
+        self._approach_s = config.HAZARD_APPROACH_MS / 1000
+
+    def _areas_before(self, t: float) -> dict[tuple[str, str], float]:
+        cutoff = t - self._approach_s + 1e-9  # sai số số thực ở biên, không phải dung sai jitter
+        reference = {}
+        for key, samples in self._areas.items():
+            # Giữ mốc đủ cũ gần nhất và mọi mốc mới hơn cho lần kế tiếp.
+            while len(samples) > 1 and samples[1][0] <= cutoff:
+                samples.popleft()
+            if samples[0][0] <= cutoff:
+                reference[key] = samples[0][1]
+        return reference
 
     def assess(self, detections: list[Detection], t: float | None = None, ego=None) -> Hazard:
-        """`t` (mốc thời gian) và `ego` (chuyển động đầu) chỉ dành cho PredictTracker; luật diện tích bỏ qua."""
+        """`t` là mốc monotonic của khung. Thiếu `t` thì so với khung trước như bản cũ."""
         best = Hazard(0)
         current: dict[tuple[str, str], float] = {}
         levels: list[int] = []
+        reference = self._prev if t is None else self._areas_before(t)
         for det in detections:
             key = (det.kind, direction(det.cx))
-            prev = self._prev.get(key)
-            approaching = prev is not None and det.area > prev * 1.15  # hộp lớn dần
-            current[key] = max(current.get(key, 0.0), det.area)
+            area = det.area
+            prev = reference.get(key)
+            approaching = prev is not None and area > prev * 1.15  # hộp lớn dần
+            current[key] = max(current.get(key, 0.0), area)
             lvl = level_of(det, approaching)
             levels.append(lvl)
             if lvl > best.level:
                 best = Hazard(lvl, key[1], det.kind)
         self._prev = current
+        # Mất detection cùng loại/hướng thì ngắt chuỗi, như so khung ở 8 fps.
+        areas = {}
+        if t is not None:
+            for key, area in current.items():
+                samples = self._areas.get(key)
+                if samples is None:
+                    samples = deque()
+                samples.append((t, area))
+                areas[key] = samples
+        self._areas = areas
         best.levels = levels
         return best
 
@@ -186,7 +212,7 @@ class HazardTracker:
 class AntiAnnoy:
     """Chống làm phiền (§11):
     - chỉ gửi khi mức TĂNG, hoặc nhắc lại mỗi 2 s khi mức >= 2;
-    - mức phải giữ 2 khung liên tiếp mới gửi (trừ level 3: gửi ngay);
+    - mức phải giữ đủ `confirm_s` nếu được đặt, hoặc 2 khung liên tiếp (trừ level 3: gửi ngay);
     - level 1 tối đa 1 lần / 5 s.
 
     Hai nút cho HAZARD_LOGIC=predict (mặc định giữ nguyên hành vi trên):
@@ -196,8 +222,9 @@ class AntiAnnoy:
     """
 
     def __init__(self, clock=time.monotonic, l3_vote: int = 1, down_hold: int = 1, bypass_vote: bool = True,
-                 release_s: float = 0.0) -> None:
+                 release_s: float = 0.0, *, confirm_s: float | None = None) -> None:
         self._clock = clock
+        self._confirm_s = confirm_s
         self.l3_vote, self.down_hold, self.bypass_vote = l3_vote, down_hold, bypass_vote
         self.release_s = release_s
         self._low = 0                       # số khung liên tiếp có mức < 2
@@ -205,6 +232,7 @@ class AntiAnnoy:
         self._muted = False                 # đã nhả xong: im tới khi có mức >= 2
         self._recent: list[int] = []  # mức thô của 3 khung gần nhất
         self._frame_level = -1
+        self._level_since = 0.0
         self._streak = 0
         self.current = 0
         self._last_sent = -1e9
@@ -224,7 +252,10 @@ class AntiAnnoy:
             self._streak += 1
         else:
             self._frame_level, self._streak = level, 1
-        if not (level == 3 or self._streak >= 2):
+            self._level_since = now
+        if level != 3 and (self._streak < 2 or (
+            self._confirm_s is not None and now - self._level_since + 1e-9 < self._confirm_s
+        )):
             return False
         if level == 0:
             self.current = 0
@@ -294,8 +325,9 @@ def make_tracker():
 
 
 def make_anti(clock=time.monotonic) -> AntiAnnoy:
-    """AntiAnnoy theo HAZARD_LOGIC: predict thì bật phiếu mức 3 và giữ khi hạ; area giữ y hệt bản cũ."""
+    """Area xác nhận mức theo thời gian; predict dùng phiếu mức 3 và giữ khi hạ theo khung."""
     if _logic() == "predict":
         return AntiAnnoy(clock, l3_vote=config.HAZARD_L3_VOTE, down_hold=config.HAZARD_DOWN_HOLD,
                          bypass_vote=config.HAZARD_NEW_BYPASS_VOTE == "1", release_s=config.HAZARD_RELEASE_S)
-    return AntiAnnoy(clock)
+    # Dung sai 20% cho jitter quanh nhịp camera danh nghĩa.
+    return AntiAnnoy(clock, confirm_s=0.8 * config.HAZARD_CONFIRM_MS / 1000)

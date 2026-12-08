@@ -7,7 +7,7 @@ import time
 import uuid
 
 import config
-from pipeline import device_ctx, tts, usage_sessions, usage_turn
+from pipeline import conversation, device_ctx, tts, usage_sessions, usage_turn
 from handlers.result_speech import speak_result
 from handlers.waiting import wait_for
 from services.visioncare_client import (
@@ -276,11 +276,15 @@ def run_action(
     # khi `call_service_api` trả). Callback và lần hỏi trạng thái cùng đi qua `action_callbacks.resolve` -> một lần.
     attempt = usage_turn.action_sent(wait_s=budget + config.USAGE_PLAYED_GRACE_S)
 
+    capture = conversation.current_capture.get()
+
     def on_result(data: dict) -> None:
         # Callback tới từ luồng của app server: phải cập nhật đúng kính đã gọi.
         with device_ctx.use(device, per_device):
             note_result(operation, data)
         usage_turn.phone_result(attempt, data)
+        if capture is not None:
+            capture.resolve(speak_result(operation, data), str(data.get("request_state") or "failed"))
 
     action_callbacks.register(
         generated_request_id,
@@ -295,7 +299,8 @@ def run_action(
         device_ctx.action_request.set(request_id)
         logger.info("%s requested, request_id=%s", operation, request_id)
     except VisionCareAPIError as exc:
-        logger.error("%s error: %s", operation, exc)
+        logger.error("%s lỗi HTTP %s", operation, exc.status_code)
+        conversation.note_action("failed", NO_PHONE_CONNECTION if exc.connection else failure)
         if exc.connection:
             usage_turn.action_done(attempt, "technical_error", "AB_UNREACHABLE")
         else:
@@ -303,7 +308,8 @@ def run_action(
         yield NO_PHONE_CONNECTION if exc.connection else failure
         return
     except Exception:
-        logger.exception("%s unexpected error", operation)
+        logger.error("%s lỗi khi gửi lệnh", operation)
+        conversation.note_action("technical_error", failure)
         usage_turn.action_done(attempt, "technical_error", "ACTION_ERROR")
         yield failure
         return
@@ -312,6 +318,7 @@ def run_action(
         usage_turn.bind_request(attempt, request_id)
     yield _utterance(ack)
     if not request_id:
+        conversation.note_action("NO_REQUEST_ID")
         usage_turn.action_done(attempt, "technical_error", "NO_REQUEST_ID")  # không theo dõi được kết quả
         return
 
@@ -355,5 +362,6 @@ def run_action(
         lambda: action_callbacks.wait(request_id, left), progress, tts.speaking_seconds(_STILL_WORKING),
     )
     if final is None:
+        conversation.note_action("RESULT_TIMEOUT", speak_result(operation, None))
         usage_turn.phone_result(attempt, None)  # hết ngân sách: kết quả muộn (nếu có) không đổi lượt đã chốt
     yield speak_result(operation, final)

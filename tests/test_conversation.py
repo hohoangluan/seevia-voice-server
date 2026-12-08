@@ -42,3 +42,57 @@ def test_device_scopes_and_retired_ledger():
     assert first.turns() == ()
     assert conversation.ledger("ctx-a").turns() == ()
     assert [turn.user_text for turn in conversation.ledger("ctx-b").turns()] == ["kính B"]
+
+
+def test_record_all_lanes_and_callback_to_original_turn():
+    from pipeline.reply import Reply
+
+    ledger = conversation.ledger("ctx-record")
+    for intent, lane, say in (
+        ("space", "A", "Ghế ở bên trái."),
+        ("ocr", "B", "Cửa mở từ tám giờ."),
+        ("money", "B", "Hai mươi nghìn đồng."),
+        ("alert_off", "C", ""),
+        ("nav_start", "D", "Đang tìm đường."),
+        ("music_play", "D", "Đang tìm bài."),
+    ):
+        capture = conversation.Capture(ledger, "câu thử")
+        capture.record(Reply(
+            speech=[say] if say else [], intent=intent, lane=lane,
+            params={"destination": "Điểm thử", "image": b"test"} if intent == "nav_start" else
+                   {"song": "Mưa thử"} if intent == "music_play" else {},
+            awaits_action=lane == "D",
+        ))
+        if intent == "nav_start":
+            nav_capture = capture
+    nav_capture.resolve("Đã tìm thấy đường.", "success")
+    turns = {item.intent: item for item in ledger.turns()}
+    assert turns["space"].result == "Ghế ở bên trái."
+    assert turns["ocr"].result == "Cửa mở từ tám giờ."
+    assert turns["money"].result == "Hai mươi nghìn đồng."
+    assert turns["alert_off"].result == "success"
+    assert "Điểm thử" in turns["nav_start"].result
+    assert "Đã tìm thấy đường." in turns["nav_start"].result
+    assert "image" not in turns["nav_start"].result
+    assert "Mưa thử" in turns["music_play"].result
+    assert "pending" in turns["music_play"].result
+
+
+def test_live_and_interrupted_stream():
+    from pipeline.reply import Reply
+
+    def interrupted():
+        yield "Phần đầu"
+        raise RuntimeError
+
+    ledger = conversation.ledger("ctx-live")
+    broken = Reply(speech=interrupted(), intent="space", lane="A")
+    conversation.Capture(ledger, "bị ngắt").record(broken)
+    assert next(iter(broken.speech)) == "Phần đầu"
+    assert ledger.turns() == ()
+    live = Reply(live="ocr", intent="ocr", lane="B")
+    capture = conversation.Capture(ledger, "đọc giúp")
+    capture.record(live)
+    capture.resolve("Chữ đọc từ ảnh mới.", "success", spoken=True)
+    assert ledger.turns()[-1].result == ledger.turns()[-1].reply_text == "Chữ đọc từ ảnh mới."
+

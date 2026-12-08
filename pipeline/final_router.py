@@ -18,7 +18,7 @@ from lanes import general, ocr_live, phone
 from live import call_bridge, text_align
 from live.session import sessions
 from models import search
-from pipeline import device_ctx, hearfix, image_quality, intent_early, pending_action, speech, usage_sessions, usage_turn
+from pipeline import conversation, device_ctx, hearfix, image_quality, intent_early, pending_action, speech, usage_sessions, usage_turn
 from services import usage
 from pipeline.image_buffer import image_buffer
 from pipeline.intent_early import Decision
@@ -82,6 +82,7 @@ class TurnContext:
         self.single_shot = False
         # Trạng thái kính lúc bắt đầu lượt (music_playing, navigating, ride_quote_pending...).
         self.device_state: dict = {}
+        self.capture: conversation.Capture | None = None
         self.gen: int | None = None  # thế hệ lượt (pending_action.begin_turn)
         self.spec_answer: Speculation | None = None
         # (intent, text) -> task trích tham số chạy song song với Clef.
@@ -425,9 +426,16 @@ def _fire_after_readback(ctx: TurnContext, intent: str, text: str, params: dict,
     skip_ack = deliver is None
     if deliver is None:
         deliver = _session_deliver(ctx.device)
+    def run():
+        args = (intent, text, params)
+        kwargs = {"deliver": deliver, "skip_ack": skip_ack}
+        if ctx.capture is None:
+            phone.run_background(*args, **kwargs)
+        else:
+            ctx.capture.run(phone.run_background, *args, **kwargs)
+
     action = pending_action.schedule(
-        ctx.device, None,
-        lambda: phone.run_background(intent, text, params, deliver=deliver, skip_ack=skip_ack), label=intent,
+        ctx.device, None, run, label=intent,
         gen=ctx.gen,
     )
     if action is None:
@@ -525,7 +533,7 @@ async def _hearfix(ctx: TurnContext, text: str) -> Reply | None:
     sug = hearfix.suggest(text, ctx.device_state)
     if sug is None:
         return None
-    logger.info("hearfix: '%s' -> %s %s (%.2f)%s", text, sug.kind, sug.intent, sug.prob,
+    logger.info("hearfix: %s %s (%.2f)%s", sug.kind, sug.intent, sug.prob,
                 f" {sug.options}" if sug.kind == "options" else "")
     ctx.cancel_speculation()
     if sug.kind == "options":
@@ -557,7 +565,7 @@ async def route(ctx: TurnContext, d: Decision, text: str) -> Reply:
         # Không phải một lần dùng (lệnh vừa huỷ đã được đếm ở lượt của nó).
         if pending_action.take_recent_cancel(ctx.device) and phone.is_no(text):
             return Reply(speech=[CANCELLED_MESSAGE], intent="chat", lane="A", counted=False)
-        logger.info("lời đáp có/không không có câu hỏi chờ: '%s' -> không chạy lệnh", text)
+        logger.info("lời đáp có/không không có câu hỏi chờ")
         return Reply(speech=[NO_QUESTION_MESSAGE], intent="chat", lane="A", counted=False)
 
     # Lượt trước hỏi "... phải không?": câu này là có/không.
@@ -655,7 +663,7 @@ async def route(ctx: TurnContext, d: Decision, text: str) -> Reply:
     if stop is not None:
         ctx.cancel_speculation()
         phone.set_pending_confirm(ctx.device, stop, {})
-        logger.info("'%s' không có động từ mà việc đó đang chạy: hỏi lại %s", text, stop)
+        logger.info("thiếu động từ khi việc đang chạy: hỏi lại %s", stop)
         return Reply(speech=[phone.ask_confirm(stop, {})], intent=stop, lane=Decision(stop).lane, reprompt=["confirm"])
     if d.intent == "chat" and not d.needs_web and d.source != "keyword-chat":
         fixed = await _hearfix(ctx, text)

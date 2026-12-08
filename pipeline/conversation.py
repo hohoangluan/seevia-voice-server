@@ -1,5 +1,7 @@
 """Sổ hội thoại trong RAM, theo kính. Không lưu ảnh hay ghi nội dung ra log."""
 
+import contextvars
+import json
 from collections import deque
 from dataclasses import dataclass, field
 import threading
@@ -7,6 +9,7 @@ import time
 
 import config
 from pipeline import device_ctx
+from pipeline.reply import Reply
 
 
 def estimate_tokens(text: str) -> int:
@@ -22,6 +25,7 @@ class Turn:
     user_text: str
     reply_text: str
     result: str = ""
+    status: str = "success"
     tokens: int = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
@@ -63,7 +67,7 @@ class Ledger:
                 self._schedule(remaining)
 
     def _schedule(self, delay: float) -> None:
-        self._expiry = threading.Timer(max(0, delay), self._expire)
+        self._expiry = threading.Timer(max(0, min(delay, config.CHAT_HISTORY_TTL_SECONDS)), self._expire)
         self._expiry.daemon = True
         self._expiry.start()
 
@@ -89,6 +93,16 @@ class Ledger:
             if self._expiry is None and self._turns:
                 self._schedule(self._remaining())
 
+    def replace(self, old: Turn, new: Turn) -> None:
+        with _lock:
+            self.turns()  # Không hồi sinh kết quả đã hết TTL.
+            for index, item in enumerate(self._turns):
+                if item is old:
+                    self._turns[index] = new
+                    self._tokens += new.tokens - old.tokens
+                    self._trim()
+                    break
+
 
 def ledger(device: str | None = None) -> Ledger:
     device = device if device is not None else device_ctx.current.get()
@@ -111,3 +125,125 @@ def reset_all() -> None:
     with _lock:
         for item in list(_ledgers.values()):
             item._retire()
+
+
+current_capture: contextvars.ContextVar["Capture | None"] = contextvars.ContextVar(
+    "conversation_capture", default=None,
+)
+_RESULT_PARAMS = frozenset({"contact_name", "text", "destination", "song", "artist", "volume", "step"})
+
+
+class Capture:
+    """Gom lời đã sinh và cập nhật kết quả bất đồng bộ vào đúng lượt đã mở."""
+
+    def __init__(self, book: Ledger, user_text: str) -> None:
+        self.book = book
+        self.user_text = user_text[:3000]
+        self._turn: Turn | None = None
+        self._resolution: tuple[str, str, bool] | None = None
+        self._params = ""
+        self._status = ""
+
+    def run(self, fn, *args, **kwargs):
+        token = current_capture.set(self)
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            current_capture.reset(token)
+
+    def record(self, reply: Reply) -> None:
+        if not reply.intent or not reply.lane:
+            return
+        self._params = json.dumps({
+            key: value[:1000] if isinstance(value, str) else value
+            for key, value in reply.params.items()
+            if key in _RESULT_PARAMS and isinstance(value, (int, float, str))
+        }, ensure_ascii=False)
+        if self._params == "{}":
+            self._params = ""
+        self._status = (
+            "pending" if reply.awaits_action or reply.live == "ocr"
+            else "reprompt" if reply.reprompt else reply.error_code or reply.outcome
+        )
+        if isinstance(reply.speech, (list, tuple)):
+            self._commit(reply.intent, reply.lane, "".join(reply.speech))
+        else:
+            reply.speech = _RecordedSpeech(self, reply)
+
+    def _commit(self, intent: str, lane: str, text: str) -> None:
+        with _lock:
+            if self._turn is not None:
+                return
+            self._turn = self._make_turn(time.monotonic(), intent, lane, text.strip()[:4500])
+            self.book.append(self._turn)
+
+    def _make_turn(self, stamp: float, intent: str, lane: str, reply: str) -> Turn:
+        text, status, spoken = self._resolution or ("", self._status, False)
+        if spoken and text and text not in reply:
+            reply = "\n".join(filter(None, (reply, text)))[:4500]
+        if lane == "D":
+            result = " | ".join(filter(None, (self._params, status, text or reply)))
+        else:
+            result = text or (reply if status == "success" and reply else status)
+        return Turn(stamp, intent, lane, self.user_text, reply, result[:4500], status)
+
+    def resolve(self, text: str, status: str, *, spoken: bool = False) -> None:
+        with _lock:
+            self._resolution = (text.strip()[:4500], status, spoken)
+            old = self._turn
+            if old is not None:
+                self._turn = self._make_turn(old.t, old.intent, old.lane, old.reply_text)
+                self.book.replace(old, self._turn)
+
+    def finish_live(self, status: str) -> None:
+        with _lock:
+            if self._resolution is None:
+                self.resolve("", status)
+            elif status == "success":
+                text, result_status, _ = self._resolution
+                self.resolve(text, result_status, spoken=True)
+
+
+class _RecordedSpeech:
+    """Giữ giao diện huỷ/đóng của luồng TTS và chỉ ghi khi đã đọc hết nguồn."""
+
+    def __init__(self, capture: Capture, reply: Reply) -> None:
+        self._capture = capture
+        self._intent, self._lane = reply.intent, reply.lane
+        self._source = iter(reply.speech)
+        self._text = ""
+        self._aborted = False
+
+    def __iter__(self):
+        return self
+
+    def __next__(self) -> str:
+        if self._aborted:
+            raise StopIteration
+        try:
+            piece = self._capture.run(next, self._source)
+        except StopIteration:
+            if not self._aborted:
+                self._capture._commit(self._intent, self._lane, self._text)
+            raise
+        if len(self._text) < 4500:
+            self._text += piece[:4500 - len(self._text)]
+        return piece
+
+    def abort(self) -> None:
+        self._aborted = True
+        abort = getattr(self._source, "abort", None)
+        if abort is not None:
+            abort()
+
+    def close(self) -> None:
+        self._aborted = True
+        close = getattr(self._source, "close", None)
+        if close is not None:
+            close()
+
+
+def note_action(status: str, text: str = "") -> None:
+    capture = current_capture.get()
+    if capture is not None:
+        capture.resolve(text, status)

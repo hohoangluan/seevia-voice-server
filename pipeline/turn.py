@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 
 import config
 from lanes import general, phone
-from pipeline import device_ctx, final_router, metrics, pending_action, usage_turn, vad
+from pipeline import conversation, device_ctx, final_router, metrics, pending_action, usage_turn, vad
 from pipeline.final_router import Speculation, TurnContext
 from pipeline.intent_early import Decision
 from pipeline.image_buffer import image_buffer
@@ -154,6 +154,7 @@ async def run(
     stop = asyncio.Event()
     ctx = TurnContext(device, turn_id, prewarmer, loop)
     # `/process` (firmware cũ): toàn bộ lượt trong một request HTTP, không mở live.
+    book = conversation.ledger(device)
     ctx.single_shot = single_shot
     ctx.device_state = device_state or {}
     prewarmer.live_ok = not single_shot
@@ -203,6 +204,7 @@ async def run(
             device, released, transport=transport, glasses=glasses, has_speech=transcriber.has_speech,
         )
         llm_usage.bind_attempt(attempt_id)
+        ctx.capture = conversation.Capture(book, text)
         if reply is None:
             reply = await final_router.route(ctx, decision, text)
         t_route = time.monotonic()
@@ -227,8 +229,9 @@ async def run(
 
     prewarmer.discard(keep=reply.live_token)
     reply.intent = reply.intent or decision.intent
-    if reply.live_token and attempt_id is not None:
-        sessions.tag(reply.live_token, usage_attempt=attempt_id)  # OCR live chốt lượt khi đọc xong
+    ctx.capture.record(reply)
+    if reply.live_token:
+        sessions.tag(reply.live_token, usage_attempt=attempt_id, conversation_capture=ctx.capture)  # OCR live chốt lượt khi đọc xong
     reply.usage_attempt = attempt_id
     usage_turn.routed(attempt_id, reply)
     timings = {
@@ -240,9 +243,9 @@ async def run(
         "release_to_reply_s": t_route - released,
     }
     logger.info(
-        "v2 turn %s | nghe='%s' -> %s/%s (%s) | audio=%.2fs upload=%.2fs final_stt=%.3fs "
+        "v2 turn %s | -> %s/%s (%s) | audio=%.2fs upload=%.2fs final_stt=%.3fs "
         "intent=%.3fs route=%.3fs nhả->quyết=%.3fs cues=%s live=%s",
-        turn_id, text, reply.intent, reply.lane, decision.source, timings["audio_s"],
+        turn_id, reply.intent, reply.lane, decision.source, timings["audio_s"],
         # upload ~ audio: body tới theo từng mảnh (đoán sớm/prewarm có tác dụng);
         # upload ~ 0 với audio dài: proxy (Cloudflare) gom đủ body mới chuyển.
         timings["upload_s"], timings["final_stt_s"], timings["intent_s"], timings["route_s"],

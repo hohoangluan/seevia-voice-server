@@ -138,6 +138,4 @@ async def answer(intent: str, text: str, image: bytes | None = None,
         reply.append(piece)
         yield piece
     full = "".join(reply).strip()
-    logger.info("làn A %s xong %.2fs: %s", intent, time.monotonic() - started, full[:120])
-    if intent == "chat" and full:
-        chat.history().append((text, full, time.monotonic()))
+    logger.info("làn A %s xong %.2fs (%d ký tự)", intent, time.monotonic() - started, len(full))

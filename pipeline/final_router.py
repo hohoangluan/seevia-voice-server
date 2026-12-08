@@ -136,6 +136,7 @@ _ALERT_OFF = re.compile(
     r"ngừng nhắc vật cản|(?:thôi )?đừng (?:báo|nhắc) (?:vật cản|chướng ngại|nữa))\b",
 )
 _STOP_WITHOUT_OBJECT = re.compile(r"(?:tắt|dừng|ngừng)(?: (?:lại|ngay))?")
+_REPEAT_OCR = re.compile(r"^(?:(?:bạn|hãy|xin)\s+)?(?:nhắc|lặp|đọc) lại\b", re.IGNORECASE)
 _CHAT_REQUEST = re.compile(
     r"^\s*(?:(?:hãy|xin|làm ơn)\s+)?(?:kể (?:cho (?:tôi|mình) |giúp (?:tôi|mình) )?"
     r"(?:một (?:câu )?)?(?:chuyện|câu chuyện)|giải thích|so sánh|trò chuyện)\b", re.IGNORECASE,
@@ -283,9 +284,11 @@ async def _lane_b(ctx: TurnContext, d: Decision, text: str) -> Reply:
     if d.intent == "find":
         # Chưa có object detector: một lần, Gemma đọc ảnh buffer.
         return await _lane_a(ctx, d, text)
-    if d.intent == "ocr" and d.ocr_mode == "summarize" and conversation.is_followup(d.followup):
+    if d.intent == "ocr" and conversation.is_followup(d.followup):
         last = conversation.last_ocr(ctx.context_turns)
-        if last:
+        if last and _REPEAT_OCR.match(text.strip()):
+            return Reply(speech=[last], intent="ocr", lane="B")
+        if last and d.ocr_mode == "summarize":
             history = conversation.context_for("ocr", d.followup, ctx.context_turns)
             summary = general.answer("ocr", text, history=history)
             return Reply(speech=_sync(ctx, summary), intent="ocr", lane="B")

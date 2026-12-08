@@ -50,6 +50,8 @@ def test_extract_context_uses_prior_recipient_but_new_message(monkeypatch):
 
     assert asyncio.run(run()) == {"contact_name": "Chị Hoa", "text": "tôi về muộn"}
     assert "Đã gọi cho Chị Hoa." in seen[0] and "tôi về muộn" in seen[0]
+    assert "cụm chung chung vẫn trích nguyên văn" not in seen[0]
+    assert seen[0].index("Đã gọi cho Chị Hoa.") < seen[0].index("Nhắn thêm cho chị ấy")
 
 
 
@@ -75,3 +77,22 @@ def test_ocr_reread_reuses_previous_result_without_camera():
     reply = asyncio.run(run())
     assert list(reply.speech) == ["Giờ mở cửa là tám giờ."]
     assert reply.live is None
+
+
+
+def test_ocr_reminder_with_raw_mode_reuses_previous_text():
+    import asyncio
+
+    from pipeline import final_router
+    from pipeline.intent_early import Decision
+
+    async def run():
+        ctx = final_router.TurnContext("ctx-ocr", "nhac-lai", None, asyncio.get_running_loop())
+        ctx.context_turns = (
+            conversation.Turn(0, "ocr", "B", "Đọc bảng", "Đã đọc.", "Xin giữ yên lặng."),
+        )
+        return await final_router.route(
+            ctx, Decision("ocr", "raw", followup=0.99), "Nhắc lại nguyên văn câu đó cho tôi.",
+        )
+
+    assert list(asyncio.run(run()).speech) == ["Xin giữ yên lặng."]

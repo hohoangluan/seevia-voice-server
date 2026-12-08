@@ -6,6 +6,11 @@ import pytest
 import config
 from pipeline import tts
 
+# .env thật (08/12) trỏ VISIONCARE_HOST_URL vào AB thật 18001: test không được gọi tới đó (từng GET
+# /api/v1/requests/req-late lên AB thật, kể cả từ thread chờ kết quả chạy quá thời gian của test -> phải đặt cho cả
+# tiến trình, không chỉ trong fixture). Cổng 9 (discard) đóng -> lỗi kết nối ngay; test cần AB tự monkeypatch.
+config.VISIONCARE_HOST_URL = "http://127.0.0.1:9"
+
 
 @pytest.fixture(autouse=True)
 def isolated_phrase_cache_dir(tmp_path, monkeypatch):
@@ -155,3 +160,4 @@ def _no_real_contacts(monkeypatch):
 
     monkeypatch.setattr(visioncare_client, "contacts", offline)
     contacts.reset()
+

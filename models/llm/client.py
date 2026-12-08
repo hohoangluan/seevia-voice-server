@@ -437,12 +437,17 @@ async def _complete_once(branch: _Branch, messages: list[dict], max_tokens: int 
                 data = resp.json()
                 choice = data["choices"][0]
                 tokens = llm_usage.normalize_openai(data.get("usage"))
-                out_chars = len(((choice.get("message") or {}).get("content")) or "")
+                message = choice["message"]
+                out_chars = len(message.get("content") or "") + sum(
+                    len(call["function"]["arguments"])
+                    for call in message.get("tool_calls") or ()
+                    if isinstance(call["function"]["arguments"], str)
+                )
                 status = "ok"
                 return choice
             except asyncio.CancelledError:
                 raise
-            except (LLMError, httpx.HTTPError, KeyError, ValueError) as exc:
+            except (LLMError, httpx.HTTPError, IndexError, KeyError, TypeError, AttributeError, ValueError) as exc:
                 last_exc = exc
                 if isinstance(exc, (LLMError, *_RETRYABLE)):
                     branch.demote(base)
@@ -461,6 +466,29 @@ async def _complete_once(branch: _Branch, messages: list[dict], max_tokens: int 
 async def complete(messages: list[dict], max_tokens: int | None = None, **extra) -> str:
     choice = await complete_raw(messages, max_tokens, **extra)
     return choice["message"]["content"] or ""
+
+
+async def complete_tool(messages: list[dict], tool: dict, max_tokens: int = 120) -> dict | None:
+    """Ép nhánh alt trích tham số qua một tool. Trả None để caller lùi về prompt JSON."""
+    purpose = llm_usage.current_purpose("extract")
+    branch = _plan(purpose)[0]
+    if not branch.is_alt:
+        return None
+    name = tool["function"]["name"]
+    extra = {
+        "tools": [tool],
+        "tool_choice": {"type": "function", "function": {"name": name}},
+        "temperature": 0.0,
+    }
+    try:
+        choice = await _complete_once(branch, messages, max_tokens, purpose, llm_usage.current_ledger(), extra)
+        calls = choice["message"]["tool_calls"]
+        if len(calls) != 1 or calls[0]["function"]["name"] != name:
+            return None
+        args = json.loads(calls[0]["function"]["arguments"])
+    except (LLMError, IndexError, KeyError, TypeError, ValueError):
+        return None
+    return args if isinstance(args, dict) else None
 
 
 def value_prob(choice: dict, key: str) -> float | None:

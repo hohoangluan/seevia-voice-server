@@ -1,0 +1,18 @@
+{"id": "unknown-01", "label": "contact_call", "text": "Gọi cho bà ngoại Hai Lựu giúp tôi.", "params": {}, "unknown_contact": "bà ngoại Hai Lựu"}
+{"id": "unknown-02", "label": "contact_call", "text": "Gọi út anh.", "params": {}, "unknown_contact": "út anh"}
+{"id": "unknown-03", "label": "contact_call", "text": "Bấm gọi chị Thiên Lý với.", "params": {}, "unknown_contact": "chị Thiên Lý"}
+{"id": "unknown-04", "label": "contact_call", "text": "Gọi bác Ngọc Sương.", "params": {}, "unknown_contact": "bác Ngọc Sương"}
+{"id": "unknown-05", "label": "contact_call", "text": "Gọi số của anh Tâm Phúc.", "params": {}, "unknown_contact": "anh Tâm Phúc"}
+{"id": "unknown-06", "label": "contact_call", "text": "Gọi điện cho bé Tí Nị nghe.", "params": {}, "unknown_contact": "bé Tí Nị"}
+{"id": "unknown-07", "label": "contact_call", "text": "Gọi cô Bích Vân nha.", "params": {}, "unknown_contact": "cô Bích Vân"}
+{"id": "unknown-08", "label": "contact_call", "text": "Gọi giúp tôi Hoàng Hải Đăng.", "params": {}, "unknown_contact": "Hoàng Hải Đăng"}
+{"id": "unknown-09", "label": "contact_call", "text": "Gọi mẹ à nhầm cho bà cố.", "params": {}, "unknown_contact": "bà cố"}
+{"id": "unknown-10", "label": "message_send", "text": "Nhắn cho chị Hoa Phương là mai tới sớm nhé.", "params": {}, "unknown_contact": "chị Hoa Phương"}
+{"id": "unknown-11", "label": "message_send", "text": "Nhắn anh Nam Quang là em đã về.", "params": {}, "unknown_contact": "anh Nam Quang"}
+{"id": "unknown-12", "label": "message_send", "text": "Nhắn cho em Mai Anh là nhớ lấy chìa khóa.", "params": {}, "unknown_contact": "em Mai Anh"}
+{"id": "unknown-13", "label": "message_send", "text": "Gửi tin nhắn cho út anh rằng mai tôi không qua.", "params": {}, "unknown_contact": "út anh"}
+{"id": "unknown-14", "label": "message_send", "text": "Nhắn tin cho chú Nhật Lam.", "params": {}, "unknown_contact": "chú Nhật Lam"}
+{"id": "unknown-15", "label": "message_send", "text": "Gửi bà ngoại Tư Hương lời nhắn là con về trễ.", "params": {}, "unknown_contact": "bà ngoại Tư Hương"}
+{"id": "unknown-16", "label": "message_send", "text": "Nhắn cô Thuỵ Mi rằng hôm nay lớp nghỉ.", "params": {}, "unknown_contact": "cô Thuỵ Mi"}
+{"id": "unknown-17", "label": "message_send", "text": "Nhắn cho mẹ à nhầm cho bạn Hải Triều là con đợi ở cổng.", "params": {}, "unknown_contact": "bạn Hải Triều"}
+{"id": "unknown-18", "label": "message_send", "text": "Nhắn cho bác sĩ Hồng Nhạn là tôi muốn dời lịch hẹn.", "params": {}, "unknown_contact": "bác sĩ Hồng Nhạn"}

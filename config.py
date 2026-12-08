@@ -345,6 +345,10 @@ LLM_ALT_CONNECT_TIMEOUT_S = float(get("LLM_ALT_CONNECT_TIMEOUT_S", "2.0"))
 # Đường phụ có trả logprobs / tôn trọng response_format json_schema không (9router: không cả hai).
 LLM_ALT_LOGPROBS = get("LLM_ALT_LOGPROBS", "0") in ("1", "true", "yes")
 LLM_ALT_SCHEMA = get("LLM_ALT_SCHEMA", "0") in ("1", "true", "yes")
+# Trích tham số làn D bằng tool calling (enum danh bạ + KHÔNG_CÓ + kiểm chéo tên nghe được). Đo 08/12 (102 gold + 18
+# người lạ, 3.1 FL qua 9router): tool 97/102, người lạ gán nhầm 0/18, p50 787 ms; prompt JSON 98/102 nhưng gán nhầm 10/18
+# ("chị Hoa Phương" -> "chị Hoa" có thật) — bật mặc định vì an toàn. 0 = prompt JSON cũ.
+LLM_EXTRACT_TOOLS = get("LLM_EXTRACT_TOOLS", "1") in ("1", "true", "yes")
 # `service_tier` gửi kèm nhánh phụ. 9router cx/ (GPT Luna/Terra) "priority": trích tham số ~1,6 -> ~1,1 s (đo 08/12).
 # Rỗng = không gửi (AI Studio/Gemini không hiểu khoá này).
 LLM_ALT_SERVICE_TIER = get("LLM_ALT_SERVICE_TIER", "").strip()

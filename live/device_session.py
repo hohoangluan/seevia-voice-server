@@ -44,6 +44,7 @@ from live.session import sessions
 from live.ws_adapter import LiveSocket
 from pipeline import conversation
 from pipeline import adpcm, cues, device_ctx, guard, metrics, pending_action, speech, usage_sessions, usage_turn
+from pipeline import turn_trace
 from pipeline import turn as turn_v2
 from pipeline.image_buffer import image_buffer
 from pipeline.reply import Reply
@@ -95,6 +96,9 @@ class _Turn:
         self.glasses: dict = {}  # t_press_ms / t_release_ms từ turn_start / turn_end
         self.attempt_id: str | None = None  # lượt thống kê (pipeline/usage_turn.py)
         self.first_chunk_at: float | None = None  # lúc gửi khối audio đầu của lời đáp (monotonic)
+        self.marks: turn_trace.Marks | None = None  # None: câu server tự đẩy (`result-*`)
+        self.stt = ""  # chữ nghe được, gửi kèm `reply` cho kính in Serial
+        self.cues: list[str] = []
 
     async def body(self):
         while True:
@@ -117,6 +121,7 @@ class DeviceSession:
         self._usage_playing: dict[str, _Turn] = {}
         self._send_lock = asyncio.Lock()
         self._turn: _Turn | None = None
+        self._spoken: dict[str, list[str]] = {}  # turn id -> câu đã vào TTS, gửi kèm `reply_end`
         self._live_task: asyncio.Task | None = None
         self._live_session = None
         self._live_sock: LiveSocket | None = None
@@ -212,6 +217,9 @@ class DeviceSession:
 
     def _say_hook(self, turn: str, text: str) -> None:
         """Móc của `device_ctx.announce`: gọi từ thread TTS, chuyển về event loop."""
+        spoken = self._spoken.get(turn)
+        if spoken is not None:
+            spoken.append(text)  # append là nguyên tử, và xảy ra trước khi khối audio của câu tới loop
         self._evloop.call_soon_threadsafe(self.emit_debug, {"t": "say", "turn": turn, "text": text})
 
     def _mode_frame(self) -> dict:
@@ -553,6 +561,8 @@ class DeviceSession:
             turn = self._turn
             if turn is not None and str(frame.get("turn", turn.id)) == turn.id:
                 turn.glasses["t_release_ms"] = frame.get("t_release_ms")
+                if turn.marks is not None:
+                    turn.marks.mark("turn_end")
                 turn.audio_q.put_nowait(None)
                 observers.text(self.device, {"t": "turn_end", "turn": turn.id})
         elif kind == "cancel":
@@ -599,6 +609,8 @@ class DeviceSession:
                 await self.error("too_large")
             elif payload:
                 image_buffer.put(self.device, turn.id, payload)
+                if turn.marks is not None:
+                    turn.marks.image(len(payload))
                 observers.binary(self.device, data)  # 0x01 + JPEG: đúng ảnh kính gửi lúc bấm nút
         elif kind == T_TURN_AUDIO:
             if turn is None:
@@ -609,6 +621,8 @@ class DeviceSession:
                     await self.error("too_large")  # báo một lần, các khối sau bỏ lặng lẽ
                 return
             turn.audio_q.put_nowait(payload)
+            if turn.marks is not None:
+                turn.marks.audio(len(payload))
         else:
             await self.error("bad_frame")
 
@@ -618,6 +632,7 @@ class DeviceSession:
 
         if self._shut:
             return
+        marks = turn_trace.Marks()  # TRƯỚC khi huỷ việc cũ: đây là lúc nhận `turn_start`
         call = calls.by_device(self.device)
         if call is not None and call.state in (call_bridge.RINGING_OUT, call_bridge.ACTIVE):
             return  # đang gọi: nút = cúp (`call_hangup`), không mở lượt lệnh (spec §6)
@@ -634,6 +649,7 @@ class DeviceSession:
             await self.error("rate_limited")
             return
         turn = _Turn(str(frame.get("turn", "")))
+        turn.marks = marks
         turn.glasses["t_press_ms"] = frame.get("t_press_ms")
         if self.firmware:
             turn.glasses["fw"] = self.firmware
@@ -652,11 +668,13 @@ class DeviceSession:
                 )
                 reply, released = result.reply, result.released_at
                 turn.attempt_id = result.attempt_id
+                turn.stt = result.transcript
                 if self.debug or self._observed():
                     await self._send_trace(turn, result)
             except Exception:  # noqa: BLE001 - kính luôn phải nghe được gì đó
                 logger.exception("v2 session turn %s thất bại", turn.id)
                 reply, released = Reply(cues=["system_busy"]), time.monotonic()
+            turn.cues = list(reply.cues)
             await self._send_reply(turn, reply, released)
         except (WebSocketDisconnect, RuntimeError) as exc:
             logger.info("v2 session turn %s: socket đứt (%r)", turn.id, exc)
@@ -665,10 +683,20 @@ class DeviceSession:
             usage_turn.interrupted(turn.attempt_id)  # bị cắt giữa lúc đang gửi lời đáp
             raise
         finally:
+            self._log_marks(turn)
             # Task chưa xong ở đây: để vòng sau mới kiểm "kính rảnh" thì tin đang xếp hàng mới được đọc.
             asyncio.get_running_loop().call_soon(self._kick_results)
             if self._turn is turn:  # lượt đã bị lượt mới thay thì `_turn` không còn là nó: để lượt mới tự mở
                 self._turn_idle.set()
+
+    def _log_marks(self, turn: _Turn) -> None:
+        """Một dòng mỗi lượt, kể cả lượt bị huỷ/đứt giữa chừng (mốc chưa tới ghi `-`)."""
+        if turn.marks is None:
+            return
+        device_ctx.turn.set(turn.id)
+        logger.info("%s", turn.marks.line(turn.id, turn.glasses, turn.stt, turn.cues))
+        metrics.record_turn({"device": self.device, "turn": turn.id,
+                             "t_start": round(turn.marks.start_wall, 3), "server_ms": turn.marks.record()})
 
     async def _send_reply(self, turn: _Turn, reply: Reply, released: float) -> None:
         try:
@@ -678,6 +706,7 @@ class DeviceSession:
                 await self._start_live(reply)
             self.emit_mode()  # device_state có thể đã đổi sau lượt
         finally:
+            self._spoken.pop(turn.id, None)  # bị cắt giữa câu: không giữ chữ lại
             if reply.live:
                 sessions.discard(reply.live_token)  # bị huỷ trước khi nhận token live: bỏ luôn (đã claim thì no-op)
 
@@ -692,7 +721,11 @@ class DeviceSession:
             "audio": {"format": "ima_adpcm;rate=16000;channels=1;block=%d" % adpcm.BLOCK_ALIGN,
                       "sample_rate": adpcm.SAMPLE_RATE, "preroll_s": config.V2_AUDIO_PREROLL_SECONDS}
             if has_audio else None,
+            "stt": turn_trace.clip(turn.stt, turn_trace.STT_MAX_BYTES), "intent": reply.intent or "",
         })
+        if turn.marks is not None:
+            turn.marks.mark("reply")
+        spoken = self._spoken[turn.id] = []
         _, body = await self._reply_audio(reply, cue_ok, RESPONSE_FORMAT, released)
         audio_bytes = 0
         if body is not None:
@@ -708,9 +741,15 @@ class DeviceSession:
                     if first:
                         first = False
                         turn.first_chunk_at = time.monotonic()
+                        if turn.marks is not None:
+                            turn.marks.mark("first_audio")
                         if reply.on_audio_start is not None:
                             reply.on_audio_start(0.0)  # câu đọc lại làn D: bắt đầu đếm cửa sổ huỷ
-        await self.send_json({"t": "reply_end", "turn": turn.id})
+        self._spoken.pop(turn.id, None)
+        await self.send_json({"t": "reply_end", "turn": turn.id,
+                              "text": turn_trace.clip(" ".join(spoken), turn_trace.TEXT_MAX_BYTES)})
+        if turn.marks is not None:
+            turn.marks.mark("reply_end")
         if turn.attempt_id is not None:
             # IMA ADPCM 4 bit mono: 2 mẫu / byte.
             usage_turn.audio_sent(turn.attempt_id, turn.first_chunk_at, audio_bytes * 2 / adpcm.SAMPLE_RATE)

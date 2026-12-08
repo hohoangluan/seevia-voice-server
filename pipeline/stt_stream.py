@@ -170,6 +170,16 @@ class StreamingTranscriber:
     def seconds(self) -> float:
         return self._n_samples / float(self._rate or 1)
 
+    def level_dbfs(self) -> tuple[float, float] | None:
+        """(RMS, đỉnh) dBFS của cả lượt, để phân biệt \"mic câm\" với \"có tiếng mà VAD/STT không bắt được\"."""
+        with self._lock:
+            if not self._chunks:
+                return None
+            samples = np.concatenate(self._chunks)
+        rms = float(np.sqrt(np.mean(np.square(samples, dtype=np.float64))))
+        peak = float(np.max(np.abs(samples)))
+        return tuple(round(20 * float(np.log10(max(v, 1e-5))), 1) for v in (rms, peak))
+
     def _key(self):
         """Khoá "nội dung cần giải": số mẫu, hoặc (đầu, cuối) đoạn tiếng khi có VAD.
 

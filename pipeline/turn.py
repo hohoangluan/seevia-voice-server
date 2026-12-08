@@ -246,10 +246,11 @@ async def run(
         "route_s": t_route - t_intent,
         "release_to_reply_s": t_route - released,
     }
+    level = transcriber.level_dbfs()
     logger.info(
-        "v2 turn %s | nghe='%s' -> %s/%s (%s) | audio=%.2fs upload=%.2fs final_stt=%.3fs "
+        "v2 turn %s | nghe='%s' -> %s/%s (%s) | mức=%s dBFS (rms, đỉnh) | audio=%.2fs upload=%.2fs final_stt=%.3fs "
         "intent=%.3fs route=%.3fs nhả->quyết=%.3fs cues=%s live=%s",
-        turn_id, text, reply.intent, reply.lane, decision.source, timings["audio_s"],
+        turn_id, text, reply.intent, reply.lane, decision.source, level, timings["audio_s"],
         # upload ~ audio: body tới theo từng mảnh (đoán sớm/prewarm có tác dụng);
         # upload ~ 0 với audio dài: proxy (Cloudflare) gom đủ body mới chuyển.
         timings["upload_s"], timings["final_stt_s"], timings["intent_s"], timings["route_s"],
@@ -259,6 +260,7 @@ async def run(
         "device": device, "turn": turn_id, "transport": transport, "intent": reply.intent,
         "lane": reply.lane, "source": decision.source, "confidence": decision.confidence,
         **{k: round(v, 4) for k, v in timings.items()}, "glasses": glasses,
+        **({"audio_rms_dbfs": level[0], "audio_peak_dbfs": level[1]} if level else {}),
         **({"stt_dual": transcriber.dual_info()} if transcriber.dual_info() else {}),
     })
     confidence = decision.confidence if decision.backend and decision.confidence_known else None

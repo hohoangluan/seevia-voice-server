@@ -125,6 +125,9 @@ async def run(ws: WebSocket, session: LiveSession) -> None:
     meter = ego_motion.EgoMeter() if config.HAZARD_LOGIC == "predict" else None
     frames, total_ms = 0, 0.0
     try:
+        # Giữ "qvga": firmware đoán kiểu live theo cỡ khi `cam` không đi kèm reply (nav bật lại sau OCR) —
+        # "vga" bị coi là OCR, tự dừng sau 45 s / khi bấm nút => tắt cảnh báo âm thầm. Muốn VGA (model
+        # 11n 480: recall 0,373 -> 0,458) phải sửa firmware trước. Đo 08/12: docs/2026-12-08-ban-giao.md.
         await ws.send_text(protocol.cam("qvga", 8, quality=15))
         while not box.closed and not session.closed.is_set():
             frame = await box.take(0.5)
@@ -145,7 +148,9 @@ async def run(ws: WebSocket, session: LiveSession) -> None:
                 debug({**_det_frame(result, detections, size, bool(sent)), protocol.DEBUG_JPEG: frame})
             frames += 1
             total_ms += (time.perf_counter() - started) * 1000
-        if session.closed.is_set() and not box.closed:
+        # "Tắt cảnh báo": báo kính tắt camera live. Không xét `box.closed`: kính vẫn stream nên luồng nhận
+        # thoát ở khung kế tiếp và đặt cờ đó trước vòng này -> trước đây `end` không bao giờ được gửi.
+        if session.closed.is_set() and not box.disconnected:
             await ws.send_text(protocol.end())
     except (WebSocketDisconnect, RuntimeError) as exc:
         logger.info("Nav live: kính ngắt kết nối (%r)", exc)

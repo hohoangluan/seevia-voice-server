@@ -534,6 +534,9 @@ HAZARD_MIN_LEVEL = int(get("HAZARD_MIN_LEVEL", "2"))
 # Logic hazard: "area" = luật diện tích hộp (hành vi cũ, mặc định); "predict" = ước lượng khoảng cách +
 # dự đoán quỹ đạo, xếp mức theo thời gian tới hành lang (TTE). Chỉ bật bằng env.
 HAZARD_LOGIC = get("HAZARD_LOGIC", "area")
+# Luật area: khoảng nhìn lại diện tích và thời gian xác nhận cùng mức (ms).
+HAZARD_APPROACH_MS = float(get("HAZARD_APPROACH_MS", "125"))
+HAZARD_CONFIRM_MS = float(get("HAZARD_CONFIRM_MS", "130"))
 # Camera danh nghĩa của kính (QVGA 320x240): góc nhìn ngang và độ cao so với mặt đất.
 HAZARD_CAM_HFOV_DEG = float(get("HAZARD_CAM_HFOV_DEG", "66.0"))
 HAZARD_CAM_HEIGHT_M = float(get("HAZARD_CAM_HEIGHT_M", "1.6"))

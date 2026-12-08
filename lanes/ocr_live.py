@@ -184,7 +184,8 @@ class _Mailbox:
         self.received_at = 0.0  # lúc `put` khung đang giữ
         self.taken_at = 0.0     # lúc NHẬN của khung `take` vừa trả (khác lúc xử lý khi vòng lặp bận)
         self.event = asyncio.Event()
-        self.closed = False
+        self.closed = False        # luồng nhận đã dừng (kính ngắt HOẶC phiên đóng)
+        self.disconnected = False  # chỉ khi kính ngắt: khi đó không gửi gì nữa
 
     def put(self, frame: bytes) -> None:
         self.frame = frame
@@ -209,6 +210,7 @@ async def receive_frames(ws: WebSocket, box: _Mailbox, session: LiveSession) -> 
         while not session.closed.is_set():
             msg = await ws.receive()
             if msg["type"] == "websocket.disconnect":
+                box.disconnected = True
                 break
             data = msg.get("bytes")
             if data:
@@ -221,7 +223,7 @@ async def receive_frames(ws: WebSocket, box: _Mailbox, session: LiveSession) -> 
                 if frame is not None:
                     box.put(frame)
     except (WebSocketDisconnect, RuntimeError):
-        pass
+        box.disconnected = True
     finally:
         box.closed = True
         box.event.set()

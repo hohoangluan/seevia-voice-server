@@ -42,6 +42,7 @@ from live.call_bridge import calls
 from live.observers import ANY_DEVICE, observers
 from live.session import sessions
 from live.ws_adapter import LiveSocket
+from pipeline import conversation
 from pipeline import adpcm, cues, device_ctx, guard, metrics, pending_action, speech, usage_sessions, usage_turn
 from pipeline import turn as turn_v2
 from pipeline.image_buffer import image_buffer
@@ -283,6 +284,7 @@ class DeviceSession:
         old = _registry.get(self.device)
         _registry[self.device] = self
         if old is not None and old is not self:
+            conversation.reset(self.device)
             await old.replace()
         self._usage_conn = usage_sessions.open_session(
             "connection", self.device, firmware=usage_sessions.firmware_version(self.firmware), info=self._hello_info)

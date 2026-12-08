@@ -1,13 +1,12 @@
 import logging
 import threading
 import time
-from collections import deque
 from collections.abc import Iterator
 from datetime import UTC, datetime
 
 import config
 from models import vlm
-from pipeline import device_ctx
+from pipeline import conversation, device_ctx
 from services import visioncare_client
 
 logger = logging.getLogger("blind_assist")
@@ -224,43 +223,36 @@ _WEEKDAYS = [
     "thứ Hai", "thứ Ba", "thứ Tư", "thứ Năm", "thứ Sáu", "thứ Bảy", "Chủ nhật",
 ]
 
-# (câu người dùng, câu trả lời, mốc thời gian). deque có maxlen tự bỏ lượt cũ
-# nhất, nên lịch sử không phình vô hạn theo thời gian chạy của server.
-_HISTORIES: dict[str, deque[tuple[str, str, float]]] = {}
-
-
-def history() -> deque[tuple[str, str, float]]:
-    """Lịch sử chat của kính đang phục vụ (mỗi kính một deque riêng)."""
-    return _HISTORIES.setdefault(
-        device_ctx.current.get(), deque(maxlen=config.CHAT_HISTORY_TURNS)
-    )
-
-
 class _HistoryProxy:
-    """`chat._HISTORY` giữ nguyên giao diện deque cho code/test cũ, nhưng trỏ vào
-    lịch sử của kính hiện tại."""
+    """Giao diện lịch sử chat cũ, cùng một sổ với các làn còn lại."""
 
-    def __getattr__(self, name):
-        return getattr(history(), name)
+    def append(self, entry: tuple[str, str, float]) -> None:
+        user, reply, stamp = entry
+        conversation.ledger().append(conversation.Turn(stamp, "chat", "A", user, reply))
+
+    def clear(self) -> None:
+        conversation.reset(device_ctx.current.get())
 
     def __len__(self):
-        return len(history())
+        return sum(1 for _ in self)
 
     def __iter__(self):
-        return iter(history())
+        return ((turn.user_text, turn.reply_text, turn.t)
+                for turn in conversation.ledger().turns() if turn.intent == "chat")
 
     def __getitem__(self, index):
-        return history()[index]
-
-    def __bool__(self):
-        return bool(history())
+        return tuple(self)[index]
 
 
 _HISTORY = _HistoryProxy()
 
 
+def history() -> _HistoryProxy:
+    return _HISTORY
+
+
 def reset_history() -> None:
-    _HISTORIES.clear()
+    conversation.reset_all()
 
 
 def _now_text() -> str:
@@ -282,10 +274,7 @@ def _recent_turns() -> list[tuple[str, str]]:
     Người dùng bỏ máy rồi quay lại sau vài giờ là một cuộc trò chuyện khác;
     kéo theo lượt cũ chỉ khiến model trả lời lạc đề.
     """
-    hist = history()
-    if hist and time.monotonic() - hist[-1][2] > config.CHAT_HISTORY_TTL_SECONDS:
-        hist.clear()
-    return [(user, reply) for user, reply, _ in hist]
+    return [(user, reply) for user, reply, _ in _HISTORY]
 
 
 def _location_text() -> str:

@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 
 import config
 from lanes import general, phone
-from pipeline import device_ctx, final_router, metrics, pending_action, usage_turn, vad
+from pipeline import conversation, device_ctx, final_router, metrics, pending_action, usage_turn, vad
 from pipeline.final_router import Speculation, TurnContext
 from pipeline.intent_early import Decision
 from pipeline.image_buffer import image_buffer
@@ -128,7 +128,10 @@ def _speculate(ctx: TurnContext, early: EarlyIntent, text: str) -> None:
             if entry is None or not entry.prepared():
                 return
             image = entry.llm_jpeg()  # đã thu nhỏ sẵn lúc ảnh vào, không chặn loop
-        ctx.spec_answer = Speculation((intent, text), general.answer(intent, text, image))
+        ctx.spec_history = conversation.context_for(intent, 0.0, ctx.context_turns)
+        ctx.spec_answer = Speculation(
+            (intent, text), general.answer(intent, text, image, history=ctx.spec_history),
+        )
     elif intent in phone.SLOT:
         ctx.spec_params = ((intent, text), loop.create_task(phone.extract(intent, text)))
 
@@ -154,6 +157,8 @@ async def run(
     stop = asyncio.Event()
     ctx = TurnContext(device, turn_id, prewarmer, loop)
     # `/process` (firmware cũ): toàn bộ lượt trong một request HTTP, không mở live.
+    book = conversation.ledger(device)
+    ctx.context_turns = book.turns()
     ctx.single_shot = single_shot
     ctx.device_state = device_state or {}
     prewarmer.live_ok = not single_shot
@@ -203,6 +208,7 @@ async def run(
             device, released, transport=transport, glasses=glasses, has_speech=transcriber.has_speech,
         )
         llm_usage.bind_attempt(attempt_id)
+        ctx.capture = conversation.Capture(book, text)
         if reply is None:
             reply = await final_router.route(ctx, decision, text)
         t_route = time.monotonic()
@@ -227,8 +233,9 @@ async def run(
 
     prewarmer.discard(keep=reply.live_token)
     reply.intent = reply.intent or decision.intent
-    if reply.live_token and attempt_id is not None:
-        sessions.tag(reply.live_token, usage_attempt=attempt_id)  # OCR live chốt lượt khi đọc xong
+    ctx.capture.record(reply)
+    if reply.live_token:
+        sessions.tag(reply.live_token, usage_attempt=attempt_id, conversation_capture=ctx.capture)  # OCR live chốt lượt khi đọc xong
     reply.usage_attempt = attempt_id
     usage_turn.routed(attempt_id, reply)
     timings = {

@@ -11,10 +11,14 @@ import asyncio
 import json
 import logging
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
+
+import httpx
 
 import config
 from models import net
+from pipeline import conversation
 
 logger = logging.getLogger("blind_assist")
 
@@ -68,6 +72,7 @@ class ClefResult:
     # False: không đo được xác suất nhãn (Gemma không trả logprobs). `confidence` khi đó chỉ để định tuyến
     # làn; cổng làn D (`final_router._trusted`) coi như CHƯA đủ tin cậy -> hỏi lại.
     confidence_known: bool = True
+    followup: float | None = None
 
 
 _client = net.LoopClient(
@@ -101,9 +106,9 @@ def _headers() -> dict:
     return {"Authorization": f"Bearer {config.CLOUDFLARE_API_TOKEN}"}
 
 
-def _payload(text: str, device: dict | None) -> dict:
+def _payload(text: str, device: dict | None, recent: Sequence[conversation.Turn] = ()) -> dict:
     """Clef (Cloudflare) nhận `state` là object; Gemini Decision nhận `input` là chữ -> gửi JSON của cùng state."""
-    state = _state(text, device)
+    state = _state(text, device, recent)
     if _google():
         return {"model": config.DECISION_MODEL, "input": json.dumps(state, ensure_ascii=False),
                 "questions": _questions()}
@@ -119,9 +124,9 @@ def _get_client():
     return _client.get()
 
 
-def _state(text: str, device: dict | None) -> dict:
+def _state(text: str, device: dict | None, recent: Sequence[conversation.Turn] = ()) -> dict:
     device = device or {}
-    return {
+    state = {
         "câu_lệnh_của_người_khiếm_thị": text,
         "bối_cảnh_thiết_bị": {
             "đang_phát_nhạc": bool(device.get("music_playing")),
@@ -130,6 +135,16 @@ def _state(text: str, device: dict | None) -> dict:
             "chuyến_xe_chờ_xác_nhận": bool(device.get("ride_quote_pending")),
         },
     }
+
+    if recent:
+        lines = []
+        # Mỗi dòng tối đa 220 ký tự; kể cả JSON escape vẫn xấp xỉ dưới 300 token.
+        for turn in recent[-2:]:
+            user = " ".join(turn.user_text.split())[:75]
+            reply = " ".join((turn.result or turn.reply_text).split())
+            lines.append(f"{turn.intent}: {user} → {reply}"[:220])
+        state["lượt_trước"] = lines
+    return state
 
 
 def _questions() -> dict:
@@ -147,6 +162,16 @@ def _questions() -> dict:
             "instructions": "Nếu là yêu cầu về chữ/văn bản: muốn đọc, tóm tắt hay đọc lại?",
             "criteria": _OCR_MODES,
         },
+        "followup": {
+            "type": "noul",
+            "instructions": (
+                "Có phải câu hiện tại dựa vào nội dung của lượt trước để hiểu đúng hoặc trả lời đúng? "
+                "Có nếu trỏ tới thứ/người/kết quả vừa nhắc (cái đó, người ấy, đọc lại, bên trái thì sao), "
+                "nói tiếp, sửa hoặc yêu cầu làm lại việc vừa rồi. "
+                "Không nếu câu đã đủ nghĩa và chỉ tình cờ cùng chủ đề, hoặc chuyển sang việc mới. "
+                "Chỉ xét câu hiện tại và các lượt được liệt kê, không có lượt trước thì trả không."
+            ),
+        },
         "needs_web": {
             "type": "noul",
             "instructions": (
@@ -157,12 +182,22 @@ def _questions() -> dict:
     }
 
 
+def _followup(answer: object) -> float | None:
+    if not isinstance(answer, dict):
+        return None
+    try:
+        score = float(answer.get("noul"))
+    except (ValueError, TypeError):
+        return None
+    return score if 0 <= score <= 1 else None
+
+
 async def classify(text: str, device: dict | None = None) -> ClefResult | None:
     """Gọi Clef. `None` khi thiếu key, lỗi, hoặc quá `CLEF_TIMEOUT_S`."""
     if not available() or not text.strip():
         return None
     started = time.monotonic()
-    payload = _payload(text, device)
+    payload = _payload(text, device, conversation.ledger().turns())
     try:
         resp = await asyncio.wait_for(
             _get_client().post(_url(), json=payload, headers=_headers()),
@@ -179,17 +214,21 @@ async def classify(text: str, device: dict | None = None) -> ClefResult | None:
             ocr_mode=mode.get("choice", "read"),
             needs_web=float(web.get("noul", 0.0)) >= 0.5,
             seconds=time.monotonic() - started,
+            followup=_followup(answers.get("followup")),
         )
     except asyncio.CancelledError:
         raise
+    except httpx.HTTPStatusError as exc:
+        logger.warning("Clef HTTP %d sau %.2fs", exc.response.status_code, time.monotonic() - started)
+        return None
     except Exception as exc:  # noqa: BLE001 - Clef lỗi thì router tự xử
-        logger.warning("Clef lỗi sau %.2fs: %r", time.monotonic() - started, exc)
+        logger.warning("Clef lỗi %s sau %.2fs", type(exc).__name__, time.monotonic() - started)
         return None
     if result.intent not in LABELS:
         return None
     logger.info(
-        "Clef '%s' -> %s (conf=%.2f mode=%s web=%s) %.2fs",
-        text, result.intent, result.confidence, result.ocr_mode, result.needs_web, result.seconds,
+        "Clef -> %s (conf=%.2f mode=%s web=%s) %.2fs",
+        result.intent, result.confidence, result.ocr_mode, result.needs_web, result.seconds,
     )
     return result
 

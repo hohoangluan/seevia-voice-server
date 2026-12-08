@@ -152,3 +152,34 @@ def test_tool_field_guidance_keeps_legacy_prompt(intent, slot, hint):
     field = phone_tools.tool_for(intent)["function"]["parameters"]["properties"][slot]
     assert hint in field["description"]
     assert hint not in phone_tools.slot_description(slot)
+
+
+@pytest.mark.parametrize("history, heard, contact, want", [
+    # "gọi lại người đó" sau lượt đã gọi chị Hoa: tên lấy từ lịch sử, có căn cứ -> chạy.
+    ([{"role": "assistant", "content": "contact_call: gọi chị Hoa → đã gọi chị Hoa"}], "chị Hoa", "Chị Hoa",
+     {"contact_name": "chị Hoa"}),
+    # Không có lịch sử: tên LLM tự bịa không có căn cứ -> hỏi lại.
+    ([], "chị Hoa", "Chị Hoa", {}),
+])
+def test_contact_tool_resolves_reference_from_history(monkeypatch, history, heard, contact, want):
+    import asyncio
+
+    from pipeline import conversation
+
+    groups = [("Chị Hoa",), ("anh Tâm",)]
+    seen: list[str] = []
+
+    async def tool(messages, spec):
+        seen.append(messages[0]["content"])
+        return {"contact": contact, "contact_heard": heard}
+
+    monkeypatch.setattr(phone.config, "LLM_EXTRACT_TOOLS", True)
+    monkeypatch.setattr(phone.contacts, "cached_names", lambda: [n for g in groups for n in g])
+    monkeypatch.setattr(phone.contacts, "cached_groups", lambda: groups, raising=False)
+    monkeypatch.setattr(phone.llm, "complete_tool", tool)
+    token = conversation.extraction_history.set(tuple(history))
+    try:
+        assert asyncio.run(phone.extract("contact_call", "gọi lại người đó")) == want
+    finally:
+        conversation.extraction_history.reset(token)
+    assert ("Lịch sử" in seen[0]) == bool(history)

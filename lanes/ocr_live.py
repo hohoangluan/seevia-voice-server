@@ -10,7 +10,6 @@ import contextlib
 import io
 import logging
 import math
-import threading
 import time
 from collections.abc import AsyncIterator
 
@@ -24,7 +23,7 @@ from live import protocol, text_align
 from live.session import LiveSession, sessions
 from models import llm
 from models.ocr import prompts
-from pipeline import speech, usage_sessions, usage_turn
+from pipeline import conversation, speech, usage_sessions, usage_turn
 from pipeline.usage_tasks import tracker
 from pipeline.image_buffer import resize_jpeg
 from services import llm_usage
@@ -47,22 +46,14 @@ EXIT_READ = "Thoát đọc chữ."
 EXIT_MONEY = "Thoát đọc tiền."
 STATIC_SPEECH: tuple[str, ...] = (EXIT_READ, EXIT_MONEY)
 
-# device -> (text, lúc lưu); "đọc lại" dùng trong 5 phút.
-_LAST_TEXT: dict[str, tuple[str, float]] = {}
-_LAST_LOCK = threading.Lock()
-
-
 def last_text(device: str) -> str | None:
-    with _LAST_LOCK:
-        item = _LAST_TEXT.get(device)
-    if item is None or time.monotonic() - item[1] > config.LAST_TEXT_TTL_S:
-        return None
-    return item[0]
+    return conversation.last_ocr(conversation.ledger(device).turns())
 
 
 def _remember(device: str, text: str) -> None:
-    with _LAST_LOCK:
-        _LAST_TEXT[device] = (text, time.monotonic())
+    conversation.ledger(device).append(
+        conversation.Turn(time.monotonic(), "ocr", "B", "", text[:4500], text[:4500]),
+    )
 
 
 def _prompt(mode: str) -> str:
@@ -119,6 +110,9 @@ async def read_image(jpeg: bytes, mode: str, device: str) -> AsyncIterator[str]:
                 yield head
     if not released:
         if head.strip().strip(".").strip() == prompts.NO_TEXT_SENTINEL or not head.strip():
+            capture = conversation.current_capture.get()
+            if capture is not None:
+                capture.resolve("", "NO_TEXT")
             yield _NO_TEXT
             return
         reply.append(head)
@@ -132,7 +126,11 @@ async def read_image(jpeg: bytes, mode: str, device: str) -> AsyncIterator[str]:
         logger.info("đọc chữ: không có logprobs, có chữ số -> cảnh báo")
         yield " " + DIGIT_HEDGE
     if text and mode != "money":
-        _remember(device, text)
+        capture = conversation.current_capture.get()
+        if capture is not None:
+            capture.resolve(text, "success")
+        else:
+            _remember(device, text)
 
 
 async def read_money_frame(jpeg: bytes, min_prob: float) -> tuple[str, list[tuple[str, float]] | None]:
@@ -281,6 +279,9 @@ async def _money_retry(ws: WebSocket, box: _Mailbox, session: LiveSession) -> bo
     await speak_ws(ws, [sentence])
     if box.closed or session.closed.is_set():
         return None
+    capture = session.params.get("conversation_capture")
+    if capture is not None:
+        capture.resolve(sentence, "success" if sentence != read_money.RETRY_FAILED else "uncertain", spoken=True)
     await speak_ws(ws, [EXIT_MONEY])
     await ws.send_text(protocol.end())
     return sentence != read_money.RETRY_FAILED
@@ -343,6 +344,17 @@ async def _capture_once(ws: WebSocket, box: _Mailbox, session: LiveSession, size
     return frame
 
 
+async def _speak_read(ws, session: LiveSession, image: bytes, mode: str, attempt_id: str | None) -> None:
+    pieces = _timed_ocr(spoken(image, mode, session.device), attempt_id)
+    stream = speech.sync_iter(pieces, asyncio.get_running_loop())
+    capture = session.params.get("conversation_capture")
+    token = conversation.current_capture.set(capture)
+    try:
+        await speak_ws(ws, stream)
+    finally:
+        conversation.current_capture.reset(token)
+
+
 async def run(ws: WebSocket, session: LiveSession) -> None:
     mode = session.params.get("mode", "read")
     box = _Mailbox()
@@ -370,8 +382,7 @@ async def run(ws: WebSocket, session: LiveSession) -> None:
             if box.closed or session.closed.is_set():
                 return
             if image is not None:
-                loop = asyncio.get_running_loop()
-                await speak_ws(ws, speech.sync_iter(_timed_ocr(spoken(image, mode, session.device), attempt_id), loop))
+                await _speak_read(ws, session, image, mode, attempt_id)
             if box.closed or session.closed.is_set():
                 return
             outcome.update(status="success" if image is not None else "failed",
@@ -445,8 +456,7 @@ async def run(ws: WebSocket, session: LiveSession) -> None:
             outcome.update(status="failed", error_code="NO_IMAGE")
             await speak_ws(ws, [EXIT_READ])
             return
-        loop = asyncio.get_running_loop()
-        await speak_ws(ws, speech.sync_iter(_timed_ocr(spoken(image, mode, session.device), attempt_id), loop))
+        await _speak_read(ws, session, image, mode, attempt_id)
         if box.closed or session.closed.is_set():
             return
         outcome.update(status="success", error_code=None)
@@ -460,4 +470,7 @@ async def run(ws: WebSocket, session: LiveSession) -> None:
                                      align_ms=outcome["align_ms"])
         receiver.cancel()
         sessions.release(session)
+        capture = session.params.get("conversation_capture")
+        if capture is not None:
+            capture.finish_live(outcome["status"])
         usage_turn.live_done(attempt_id, **outcome)

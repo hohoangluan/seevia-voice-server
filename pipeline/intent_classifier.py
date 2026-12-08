@@ -141,7 +141,7 @@ async def _json_reply(text: str, device: dict | None, started: float) -> dict | 
     except asyncio.CancelledError:
         raise
     except Exception as exc:  # noqa: BLE001
-        logger.warning("Gemma phân loại lỗi sau %.2fs: %r", time.monotonic() - started, exc)
+        logger.warning("Gemma phân loại lỗi sau %.2fs: %s", time.monotonic() - started, type(exc).__name__)
         return None
 
 
@@ -153,10 +153,10 @@ async def _gemma(text: str, device: dict | None) -> ClefResult | None:
         except asyncio.CancelledError:
             raise
         except llm.LLMError as exc:  # server không hiểu structured_outputs -> JSON như cũ
-            logger.warning("Gemma nhãn lỗi (%r), dùng JSON", exc)
+            logger.warning("Gemma nhãn lỗi (%s), dùng JSON", type(exc).__name__)
             reply = await _json_reply(text, device, started)
         except Exception as exc:  # noqa: BLE001
-            logger.warning("Gemma phân loại lỗi sau %.2fs: %r", time.monotonic() - started, exc)
+            logger.warning("Gemma phân loại lỗi sau %.2fs: %s", time.monotonic() - started, type(exc).__name__)
             return None
     else:
         reply = await _json_reply(text, device, started)
@@ -183,8 +183,8 @@ async def _gemma(text: str, device: dict | None) -> ClefResult | None:
         source="gemma",
     )
     logger.info(
-        "Gemma intent '%s' -> %s (mode=%s web=%s) %.2fs",
-        text, result.intent, result.ocr_mode, result.needs_web, result.seconds,
+        "Gemma intent -> %s (mode=%s web=%s) %.2fs",
+        result.intent, result.ocr_mode, result.needs_web, result.seconds,
     )
     return result
 

@@ -59,7 +59,7 @@ def _ctx(single_shot=True):
         jpeg = _jpeg(sharp=True)
         return SimpleNamespace(jpeg=jpeg, llm_jpeg=lambda: jpeg)
 
-    return SimpleNamespace(device=DEV, single_shot=single_shot, prewarmer=_Warmer(), image=image, spec_answer=None)
+    return SimpleNamespace(device=DEV, single_shot=single_shot, prewarmer=_Warmer(), image=image, spec_answer=None, context_turns=())
 
 
 def _turn(route, consume=True):
@@ -186,7 +186,7 @@ def test_web_topic(text, topic):
 
 
 def test_chat_needs_web_rate_inputs(monkeypatch, events):
-    async def fake_answer(intent, text, image=None, search=None, search_failed=False):
+    async def fake_answer(intent, text, image=None, search=None, search_failed=False, *, history=None):
         yield "Trả lời.\n"
 
     monkeypatch.setattr(general, "answer", fake_answer)
@@ -213,7 +213,7 @@ def test_chat_needs_web_rate_inputs(monkeypatch, events):
     ("hazard", "Không nhìn rõ phía trước, ảnh bị mờ.", "failed", "UNREADABLE"),
 ])
 def test_find_not_found_is_failed(monkeypatch, events, intent, first, status, code):
-    async def fake_answer(intent_, text, image=None, search=None, search_failed=False):
+    async def fake_answer(intent_, text, image=None, search=None, search_failed=False, *, history=None):
         yield first + "\n"
         yield "Câu sau."
 

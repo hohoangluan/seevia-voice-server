@@ -105,7 +105,7 @@ def call_service_api(endpoint_path: str, payload: dict, bare: bool = False) -> d
         raise VisionCareAPIError(f"Lỗi kết nối VisionCare API: {exc}", connection=True) from exc
 
     if resp.status_code >= 400:
-        logger.error("VisionCare API HTTPError [%d]: %s", resp.status_code, resp.text)
+        logger.error("VisionCare API HTTPError [%d]", resp.status_code)
         try:
             err_json = resp.json()
         except Exception:  # noqa: BLE001
@@ -117,7 +117,7 @@ def call_service_api(endpoint_path: str, payload: dict, bare: bool = False) -> d
         )
 
     response_json = resp.json() if resp.content else {}
-    logger.info("VisionCare API response [%d]: %s", resp.status_code, response_json)
+    logger.info("VisionCare API response [%d]", resp.status_code)
     return response_json
 
 
@@ -231,7 +231,7 @@ def get_request_status(request_id: str) -> dict:
         raise VisionCareAPIError(f"Lỗi kết nối khi tra trạng thái: {exc}", connection=True) from exc
 
     if resp.status_code >= 400:
-        logger.error("VisionCare status HTTPError [%d]: %s", resp.status_code, resp.text)
+        logger.error("VisionCare status HTTPError [%d]", resp.status_code)
         raise VisionCareAPIError(
             f"Không tra được trạng thái request {request_id}", status_code=resp.status_code
         )

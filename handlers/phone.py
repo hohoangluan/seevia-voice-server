@@ -4,7 +4,7 @@ from collections.abc import Iterator
 import config
 from handlers.action_flow import run_action
 from live import call_bridge, messages
-from pipeline import device_ctx, usage_turn
+from pipeline import conversation, device_ctx, usage_turn
 from services import usage, visioncare_client
 
 logger = logging.getLogger("blind_assist")
@@ -143,6 +143,7 @@ def _ended_early(call) -> bool:
 
 def _report(status: str, code: str | None = None, reprompt: str | None = None) -> None:
     """Thống kê: kết quả bắt đầu cuộc gọi / gửi tin của lượt đang chạy (mã lỗi AB, không tên người)."""
+    conversation.note_action(code or status)
     usage_turn.action_done(usage.current_attempt.get(), status, code, reprompt=reprompt)
 
 

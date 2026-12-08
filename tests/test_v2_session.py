@@ -135,10 +135,14 @@ def test_new_turn_cancels_previous(world, cancelled_turns):  # noqa: F811
 
 def test_new_session_replaces_old(world, cancelled_turns):  # noqa: F811
     _chat(world)
+    from pipeline import conversation
+
     fired = []
     with client.websocket_connect("/v2/session") as old:
         _hello(old, device="ws-replace")
         old.receive_text()
+        ledger = conversation.ledger("ws-replace")
+        ledger.append(conversation.Turn(time.monotonic(), "chat", "A", "lượt cũ", "đáp cũ"))
         _send_turn(old, "A", end=False)
         _sync(old)
         pending_action.schedule("ws-replace", 30, lambda: fired.append(1), "gọi mẹ",
@@ -150,6 +154,8 @@ def test_new_session_replaces_old(world, cancelled_turns):  # noqa: F811
             # Phiên mới chưa gửi lượt nào: chính việc thay phiên phải huỷ lệnh chờ + lượt A.
             assert pending_action.generation("ws-replace") > gen_before
             assert fired == [] and not pending_action.cancel("ws-replace", "kiểm")
+            assert conversation.ledger("ws-replace").turns() == ()
+            assert ledger.turns() == ()
             assert cancelled_turns == ["A"]
             msg = old.receive()
             assert msg["type"] == "websocket.close" and msg["code"] == 4000

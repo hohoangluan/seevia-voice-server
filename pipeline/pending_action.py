@@ -59,7 +59,8 @@ def generation(device: str) -> int:
 
 
 class PendingAction:
-    def __init__(self, device: str, fn: Callable[[], None], label: str):
+    def __init__(self, device: str, fn: Callable[[], None], label: str,
+                 on_cancel: Callable[[], None] | None = None):
         self.device = device
         self.label = label
         # Chụp lúc tạo: Timer chạy ở thread mới, mất ContextVar. Chỉ giữ khi lệnh đặt cho đúng kính của luồng này.
@@ -69,6 +70,7 @@ class PendingAction:
         self.fired = threading.Event()
         self.cancelled = threading.Event()
         self._fn = fn
+        self._on_cancel = on_cancel
         self._timer: threading.Timer | None = None
 
     def _run(self) -> None:
@@ -108,13 +110,14 @@ class PendingAction:
 
 
 def schedule(device: str, delay_s: float | None, fn: Callable[[], None],
-             label: str, gen: int | None = None) -> PendingAction | None:
+             label: str, gen: int | None = None, *,
+             on_cancel: Callable[[], None] | None = None) -> PendingAction | None:
     """Đặt lệnh chờ. `gen` cũ (đã có lượt mới hơn) -> từ chối, trả None.
 
     `delay_s=None`: lệnh nằm trong hàng chờ (huỷ được, bị lệnh mới thay) nhưng CHƯA đếm ngược; `arm()` mới
     bắt đầu đếm. Không bao giờ armed (audio đọc lại không tới kính) thì lệnh không chạy — fail closed.
     """
-    action = PendingAction(device, fn, label)
+    action = PendingAction(device, fn, label, on_cancel)
     with _lock:
         if gen is not None and gen != _generation.get(device, 0):
             log.info("làn D bỏ %s: lượt đã cũ", label)
@@ -139,6 +142,8 @@ def _cancel_locked(action: PendingAction, reason: str) -> None:
     action.cancelled.set()
     if action._timer is not None:
         action._timer.cancel()
+    if action._on_cancel is not None:
+        action._on_cancel()
     log.info("làn D huỷ %s: %s", action.label, reason)
 
 

@@ -149,10 +149,10 @@ GEMINI_INTENT_MODEL = get("GEMINI_INTENT_MODEL", "gemini-3.1-flash-lite")
 # quyết định (cùng lệnh gọi đó dao động 2.7s tới 12.3s trong một buổi), không
 # do thinking. Đừng kết luận từ một lần đo đơn lẻ — nhiễu lớn hơn hiệu ứng.
 GEMINI_THINKING_BUDGET = int(get("GEMINI_THINKING_BUDGET", "-1"))
-# Số lượt hỏi-đáp gần nhất được nhắc lại cho Gemini ở intent `chat`, để câu
-# tiếp theo ("còn cái kia thì sao?") vẫn hiểu được bối cảnh. Giữ nhỏ: mỗi lượt
-# thêm vào prompt là thêm token phải gửi lại ở MỌI lượt sau.
-CHAT_HISTORY_TURNS = int(get("CHAT_HISTORY_TURNS", "6"))
+# Trần phụ số lượt và trần chính số token ước lượng của sổ hội thoại theo kính.
+CHAT_HISTORY_TURNS = int(get("CHAT_HISTORY_TURNS", "200"))
+CONTEXT_MAX_TOKENS = int(get("CONTEXT_MAX_TOKENS", "30000"))
+CONTEXT_FOLLOWUP_MIN = float(get("CONTEXT_FOLLOWUP_MIN", "0.5"))
 # Quá ngần này giây không nói gì thì coi như cuộc trò chuyện mới, xoá lịch sử.
 CHAT_HISTORY_TTL_SECONDS = float(get("CHAT_HISTORY_TTL_SECONDS", "600"))
 # Ngưỡng lọc ảnh đầu vào (xem pipeline/image_quality.py để biết cách đo và vì
@@ -519,7 +519,6 @@ OCR_BLUR_RATIO = float(get("OCR_BLUR_RATIO", "3.5"))
 OCR_BLUR_SETTLE_S = float(get("OCR_BLUR_SETTLE_S", "1.0"))
 # Chờ ảnh `capture` tới tối đa bao lâu (kính 4G: UXGA ~14 s) trước khi dùng ảnh lượt.
 OCR_CAPTURE_WAIT_S = float(get("OCR_CAPTURE_WAIT_S", "12"))
-LAST_TEXT_TTL_S = float(get("LAST_TEXT_TTL_S", "300"))
 # "auto" = PP-OCR det (ONNX, `TEXT_DET_MODEL_PATH`) nếu có file, không thì bộ dò hình thái OpenCV.
 TEXT_DETECTOR = get("TEXT_DETECTOR", "auto")
 

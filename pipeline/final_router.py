@@ -10,6 +10,7 @@ import contextlib
 import logging
 import re
 from collections.abc import AsyncIterator, Callable
+from dataclasses import replace
 
 import config
 from handlers import phone as phone_handlers
@@ -113,8 +114,11 @@ NO_LIVE_MESSAGE = "Kính bản này chưa hỗ trợ cảnh báo liên tục."
 NO_QUESTION_MESSAGE = "Mình chưa hỏi gì cả. Bạn cần mình giúp gì?"
 CANCELLED_MESSAGE = "Đã huỷ."
 KEEP_MESSAGE = "Vẫn giữ nguyên."
+ALERT_CHOICE = "Bạn muốn bật hay tắt cảnh báo?"
+ALERT_ALREADY_OFF = "Cảnh báo đang tắt rồi"
 STATIC_SPEECH: tuple[str, ...] = (
     NO_LIVE_MESSAGE, NO_QUESTION_MESSAGE, CANCELLED_MESSAGE, KEEP_MESSAGE, phone.ALERT_ON_QUESTION,
+    ALERT_CHOICE, ALERT_ALREADY_OFF,
     *phone.STOP_QUESTIONS.values(),
     *read_money.STATIC_SPEECH,
 )
@@ -127,16 +131,35 @@ _BARE_FEATURE = {
 _BARE_NOISE = re.compile(r"[^\w\s]|\b(?:xin|làm ơn|hãy|đi|nhé|nha|ạ|giúp tôi|cho tôi|giùm tôi)\b")
 _ALERTS = {"alert_on", "alert_off"}
 _BARE_ALERT = re.compile(r"(?:(?:mất|bất) )?cảnh báo(?: (?:vật|bất|vất|bậc) cản| chướng ngại(?: vật)?)?")
+_ALERT_ON_COMMAND = r"(?:bật|mở|nhận|kích hoạt) (?:lại )?(?:chức năng |chế độ )?cảnh báo"
 _ALERT_ON = re.compile(
-    r"\b(?:(?:bật|mở|nhận|kích hoạt) (?:chức năng |chế độ )?cảnh báo|"
-    r"theo dõi đường và báo chỗ vướng|(?:vật chắn đường thì nhắc))\b",
+    rf"\b(?:{_ALERT_ON_COMMAND}|theo dõi đường và báo chỗ vướng|(?:gặp |ở )?vật chắn đường thì nhắc)\b",
 )
 _ALERT_OFF = re.compile(
     r"\b(?:(?:tắt|tắc|tất|tát|ngắt|huỷ|hủy|dừng|ngừng|thôi) (?:chức năng |chế độ )?cảnh báo|"
     r"ngừng nhắc vật cản|(?:thôi )?đừng (?:báo|nhắc) (?:vật cản|chướng ngại|nữa))\b",
 )
+_ALERT_REQUEST_PREFIX = re.compile(r"^(?:(?:bạn|kính)(?: ơi)?(?: có thể)?|(?:tôi|mình) muốn|giúp (?:tôi|mình)) ")
+_ALERT_NEGATION = r"\b(?:thôi )?(?:đừng|không|thôi|chớ) (?:(?:nên|được|muốn|cần|bao giờ|có cần|có) )*"
+_ALERT_NEGATED_ON = re.compile(_ALERT_NEGATION + "$")
+_ALERT_CONFLICT = re.compile(
+    r"\b(?:bật|mở) (?:hay|hoặc|rồi|và) (?:tắt|dừng|ngừng)\b"
+    r"|\b(?:tắt|dừng|ngừng) (?:hay|hoặc|rồi|và) (?:bật|mở)\b"
+)
+_ALERT_RETRACT_ON = re.compile(
+    rf"\b(?:tắt|dừng|ngừng|ngắt)(?: lại| ngay| nữa)?$|{_ALERT_NEGATION}(?:{_ALERT_ON_COMMAND}\b|(?:bật|mở)(?: nữa)?$)"
+)
+_ALERT_RETRACT_OFF = re.compile(r"\b(?:bật|mở)(?: lại| lên| ngay)?$")
 _STOP_WITHOUT_OBJECT = re.compile(r"(?:tắt|dừng|ngừng)(?: (?:lại|ngay))?")
+_ALERT_CHOICE_ANSWER = re.compile(r"(bật|tắt)(?: (?:lại|lên|ngay))?")
 _REPEAT_OCR = re.compile(r"^(?:(?:bạn|hãy|xin)\s+)?(?:nhắc|lặp|đọc) lại\b", re.IGNORECASE)
+_OCR_INFERENCE = re.compile(
+    r"^(?:(?:hãy|xin|giúp tôi) )?(?:nhân (?:đôi|ba|với|cho|\d)|cộng(?: thêm| với)?|"
+    r"trừ(?: đi| bớt)?|chia (?:đôi|ba|cho)|tính|so sánh)\b"
+    r"|\b(?:mấy (?:giờ|phút|ngày)|bao (?:lâu|nhiêu (?:giờ|phút|ngày))) nữa\b"
+    r"|\b(?:rẻ|đắt|nhiều|ít|cao|thấp|dài|ngắn) hơn bao nhiêu\b",
+    re.IGNORECASE,
+)
 _CHAT_REQUEST = re.compile(
     r"^\s*(?:(?:hãy|xin|làm ơn)\s+)?(?:kể (?:cho (?:tôi|mình) |giúp (?:tôi|mình) )?"
     r"(?:một (?:câu )?)?(?:chuyện|câu chuyện)|giải thích|so sánh|trò chuyện)\b", re.IGNORECASE,
@@ -154,30 +177,45 @@ def _dropped_stop(ctx: TurnContext, d: Decision, text: str) -> str | None:
 
 async def _route_alert(ctx: TurnContext, d: Decision, text: str) -> Reply | None:
     lowered = text.lower()
-    if d.intent not in _ALERTS and not any(phrase in lowered for phrase in ("cảnh báo", "vật cản", "chướng ngại")):
+    answered_choice = bool(ctx.context_turns and ctx.context_turns[-1].status == "reprompt"
+                           and ctx.context_turns[-1].reply_text == ALERT_CHOICE)
+    if not answered_choice and d.intent not in _ALERTS and not any(
+        phrase in lowered for phrase in ("cảnh báo", "vật cản", "vật chắn", "chướng ngại")
+    ):
         return None
     words = " ".join(_BARE_NOISE.sub(" ", lowered).split())
+    words = _ALERT_REQUEST_PREFIX.sub("", words)
+    choice = _ALERT_CHOICE_ANSWER.fullmatch(words) if answered_choice else None
+    if choice:
+        words = f"{choice[1]} cảnh báo"
     on, off = _ALERT_ON.search(words), _ALERT_OFF.search(words)
-    ambiguous = (d.intent in _ALERTS or _BARE_ALERT.fullmatch(words) is not None
-                 or (on is not None and off is not None and min(on.start(), off.start()) == 0))
-    clear_on = on is not None and on.start() == 0 and off is None
-    clear_off = off is not None and off.start() == 0 and on is None
     alerting = ctx.device_state.get("alerting")
-    if d.intent == "alert_off" and alerting and _STOP_WITHOUT_OBJECT.fullmatch(words):
-        clear_off = not (ctx.device_state.get("music_playing") or ctx.device_state.get("navigating"))
-    if not (clear_on or clear_off or ambiguous):
+    switch = _ALERT_CONFLICT.match(words)
+    conflict = bool(switch or (on and (off or _ALERT_RETRACT_ON.search(words, on.end())))
+                    or (off and _ALERT_RETRACT_OFF.search(words, off.end())))
+    negation = _ALERT_NEGATED_ON.search(words[:on.start()]) if on else None
+    starts_on = on is not None and on.start() == 0
+    starts_off = (
+        (off and off.start() == 0) or (negation and negation.start() == 0)
+        or (d.intent == "alert_off" and alerting and _STOP_WITHOUT_OBJECT.fullmatch(words)
+            and not (ctx.device_state.get("music_playing") or ctx.device_state.get("navigating")))
+    )
+    if not (starts_on or starts_off or switch or d.intent in _ALERTS or _BARE_ALERT.fullmatch(words)):
         return None
     ctx.cancel_speculation()
     phone.clear_pending(ctx.device)
-    if clear_on or clear_off:
-        # Chỉ chốt chiều theo bản ghi cuối, đoán trên partial chỉ dùng để làm nóng tài nguyên.
-        return await _lane_c(ctx, Decision("alert_on" if clear_on else "alert_off"), text)
-    if not alerting:
-        # Đang tắt: bật là an toàn và là ý hay gặp nhất ("Cảnh báo vật cản", STT rơi chữ "Bật") -> bật luôn, khỏi hỏi.
+    if starts_on and not conflict:
         return await _lane_c(ctx, Decision("alert_on"), text)
-    intent = "alert_off"
-    phone.set_pending_confirm(ctx.device, intent, {})
-    return Reply(speech=[phone.ask_confirm(intent, {})], intent=intent, lane="C", reprompt=["confirm"])
+    if not conflict:
+        if not alerting and (starts_off or (d.intent == "alert_off" and (negation or not (on or off)))):
+            return Reply(speech=[ALERT_ALREADY_OFF], intent="alert_off", lane="C")
+        if starts_off:
+            return await _lane_c(ctx, Decision("alert_off"), text)
+    if alerting:
+        phone.set_pending_confirm(ctx.device, "alert_off", {})
+        return Reply(speech=[phone.STOP_QUESTIONS["alert_off"]], intent="alert_off", lane="C", reprompt=["confirm"])
+    intent = d.intent if d.intent in _ALERTS else "alert_on"
+    return Reply(speech=[ALERT_CHOICE], intent=intent, lane="C", reprompt=["clarify_alert"])
 
 
 def _sync(ctx: TurnContext, agen: AsyncIterator[str]):
@@ -582,6 +620,17 @@ async def route(ctx: TurnContext, d: Decision, text: str) -> Reply:
     if d.source == "no_speech":
         return Reply(cues=["no_speech"])
 
+    # Câu hỏi mới không điền vào chỗ trống của một hành động đang chờ.
+    if intent_early.is_feature_question(text):
+        phone.clear_pending(ctx.device)
+        return await _lane_a(ctx, replace(d, intent="chat", needs_web=False), text)
+
+    if (d.lane in ("A", "B") and conversation.is_followup(d.followup)
+            and not _REPEAT_OCR.match(text.strip()) and _OCR_INFERENCE.search(text.strip())
+            and conversation.last_ocr(ctx.context_turns)):
+        phone.clear_pending(ctx.device)
+        return await _lane_a(ctx, replace(d, intent="chat", needs_web=False), text)
+
     if d.lane == "D" and conversation.is_followup(d.followup):
         ctx.phone_context = conversation.context_for(d.intent, d.followup, ctx.context_turns)
 
@@ -693,7 +742,9 @@ async def route(ctx: TurnContext, d: Decision, text: str) -> Reply:
         phone.set_pending_confirm(ctx.device, stop, {})
         logger.info("thiếu động từ khi việc đang chạy: hỏi lại %s", stop)
         return Reply(speech=[phone.ask_confirm(stop, {})], intent=stop, lane=Decision(stop).lane, reprompt=["confirm"])
-    if d.intent == "chat" and not d.needs_web and d.source != "keyword-chat":
+    if (d.intent == "chat" and not d.needs_web and d.source != "keyword-chat"
+            and not (d.source in ("model", "model-cache") and d.confidence_known
+                     and d.confidence >= 0.5 and hearfix.is_past_narrative(text))):
         fixed = await _hearfix(ctx, text)
         if fixed is not None:
             return fixed

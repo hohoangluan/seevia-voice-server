@@ -1,0 +1,239 @@
+"""Hồi quy router và Decision sau E2E kính 08/12."""
+
+import asyncio
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+
+from lanes import phone
+from models.clef import client as clef
+from pipeline import conversation, final_router, hearfix, intent_early
+from pipeline.intent_early import Decision
+from pipeline.reply import Reply
+
+
+FEATURE_QUESTIONS = [
+    ("Nếu bật cảnh báo vật cản thì kính báo bằng cách nào?", "alert_on"),
+    ("Cảnh báo vật cản hoạt động thế nào?", "alert_on"),
+    ("Làm sao để biết kính đang bật cảnh báo vật cản?", "alert_on"),
+    ("Khi nào thì nên dùng tính năng cấp cứu của kính?", "emergency_call"),
+    ("Bật cảnh báo vật cản là gì?", "alert_on"),
+    ("Kính có thể bật cảnh báo vật cản không?", "alert_on"),
+    ("Kính có đọc được tin nhắn không?", "message_read"),
+    ("Nếu đeo kính thì mình gọi cho người thân bằng cách nào?", "contact_call"),
+    ("Tính năng gọi người thân hoạt động thế nào?", "contact_call"),
+    ("Kính có gửi tin nhắn cho người thân được không?", "message_send"),
+    ("Nó có thể phát nhạc được không?", "music_play"),
+    ("Máy có thể chỉ đường cho tôi không?", "nav_start"),
+    ("Chế độ đọc chữ là gì?", "ocr"),
+    ("Cách tắt cảnh báo vật cản là gì?", "alert_off"),
+    ("Làm sao để đặt xe bằng kính?", "ride_quote"),
+    ("Mình có thể nhờ kính mở nhạc được không?", "music_play"),
+    ("Tôi dùng kính để đọc tin nhắn được không?", "message_read"),
+    ("Dùng kính để gọi điện được không?", "contact_call"),
+    ("Các bước để chỉnh âm lượng trên kính là gì?", "music_volume"),
+    ("Chức năng đọc tin nhắn có hoạt động khi không có mạng không?", "message_read"),
+]
+
+POLITE_COMMANDS = [
+    ("Gọi cho mẹ được không?", "contact_call"),
+    ("Bật cảnh báo giúp tôi được không?", "alert_on"),
+    ("Bạn có thể tắt cảnh báo vật cản giúp tôi được không?", "alert_off"),
+    ("Làm ơn đọc tin nhắn mới cho tôi được không?", "message_read"),
+    ("Bạn có thể nhắn cho anh Nam là tôi về trễ được không?", "message_send"),
+    ("Mở nhạc Trịnh cho mình được không?", "music_play"),
+    ("Tắt nhạc giúp tôi được không?", "music_stop"),
+    ("Làm ơn chỉ đường cho tôi tới thư viện được không?", "nav_start"),
+    ("Đặt xe giúp mình tới ga Sài Gòn được không?", "ride_quote"),
+    ("Giúp tôi chỉnh nhỏ âm lượng được không?", "music_volume"),
+]
+
+
+@pytest.fixture
+def ctx():
+    ctx = final_router.TurnContext("e2efix-n2", "test", Mock(), None)
+    ctx.prewarmer.session.return_value = SimpleNamespace(token="test-token")
+    ctx.image = AsyncMock(return_value=None)
+    phone.clear_pending(ctx.device)
+    yield ctx
+    phone.clear_pending(ctx.device)
+
+
+@pytest.fixture
+def lanes(monkeypatch):
+    mocks = {}
+    for lane in "abd":
+        async def fake_lane(ctx, d, text, lane=lane.upper()):
+            return Reply(intent=d.intent, lane=lane)
+        mocks[lane] = AsyncMock(side_effect=fake_lane)
+        monkeypatch.setattr(final_router, "_lane_" + lane, mocks[lane])
+    return mocks
+
+
+def label(intent, **kwargs):
+    return Decision(intent, source="model", backend="clef", confidence=0.99, **kwargs)
+
+
+def test_n21_missing_alert_verb_always_asks(ctx):
+    for alerting, prompt in ((False, "Bạn muốn bật hay tắt cảnh báo?"),
+                            (True, "Bạn muốn tắt cảnh báo phải không?")):
+        ctx.device_state["alerting"] = alerting
+        reply = asyncio.run(final_router.route(ctx, label("alert_on"), "Cảnh báo vật cản"))
+        assert list(reply.speech) == [prompt]
+        assert reply.lane == "C" and reply.live is None
+    ctx.prewarmer.session.assert_not_called()
+
+
+@pytest.mark.parametrize("text", [
+    "Đừng bật cảnh báo vật cản", "Không bật cảnh báo vật cản", "Thôi bật cảnh báo",
+    "Bật hay tắt cảnh báo vật cản", "Tắt cảnh báo rồi bật cảnh báo",
+    "Bật cảnh báo vật cản, tắt đi", "Bật cảnh báo nhưng đừng mở cảnh báo nữa",
+])
+def test_n22_negation_and_conflict_never_enable(ctx, text):
+    for intent in ("alert_off", "alert_on"):
+        reply = asyncio.run(final_router.route(ctx, label(intent), text))
+        assert reply.live is None and reply.speech
+        if intent == "alert_off" and text.startswith(("Đừng", "Không")):
+            assert list(reply.speech) == ["Cảnh báo đang tắt rồi"]
+    ctx.prewarmer.session.assert_not_called()
+
+
+def test_n22_decision_off_idle_without_verb(ctx):
+    reply = asyncio.run(final_router.route(ctx, label("alert_off"), "Cảnh báo"))
+    assert list(reply.speech) == ["Cảnh báo đang tắt rồi"]
+    assert reply.live is None
+    ctx.prewarmer.session.assert_not_called()
+
+
+def test_n22_contextual_stop_clears_active_alert(ctx, monkeypatch):
+    ctx.device_state["alerting"] = True
+    close = Mock()
+    monkeypatch.setattr(final_router.sessions, "close_device", close)
+    reply = asyncio.run(final_router.route(ctx, label("alert_off"), "Thôi đừng báo nữa"))
+    assert reply.cues == ["nav_alert_off"]
+    close.assert_called_once_with(ctx.device, "nav")
+
+
+def test_n21_alert_clarification_accepts_short_answer(ctx):
+    ctx.context_turns = (
+        conversation.Turn(0, "alert_on", "C", "Cảnh báo", "Bạn muốn bật hay tắt cảnh báo?", status="reprompt"),
+    )
+    reply = asyncio.run(final_router.route(ctx, label("chat"), "Bật"))
+    assert reply.live == "nav"
+
+
+def test_n21_explicit_obstacle_reminder_survives_stt_variant(ctx):
+    reply = asyncio.run(final_router.route(ctx, label("alert_on"), "Ở vật chắn đường thì nhắc tôi ngay"))
+    assert reply.live == "nav"
+
+
+@pytest.mark.parametrize("text,wrong", FEATURE_QUESTIONS)
+def test_n23_n25_feature_questions_override_action(ctx, lanes, monkeypatch, text, wrong):
+    monkeypatch.setattr(hearfix, "suggest", Mock(return_value=hearfix.Suggestion("act", "alert_on", 0.99)))
+    reply = asyncio.run(final_router.route(ctx, label(wrong), text))
+    assert (reply.intent, reply.lane) == ("chat", "A")
+    assert reply.live is None and not phone.has_pending(ctx.device)
+    ctx.prewarmer.session.assert_not_called()
+    ctx.image.assert_not_awaited()
+    lanes["d"].assert_not_awaited()
+
+
+@pytest.mark.parametrize("text,intent", POLITE_COMMANDS + [
+    ("Nhắn cho mẹ là nếu mai mưa thì mình đi bằng cách nào?", "message_send"),
+    ("Nhắn cho mẹ là bật cảnh báo rồi tắt cảnh báo.", "message_send"),
+])
+def test_n23_n25_polite_commands_still_dispatch(ctx, lanes, text, intent):
+    ctx.device_state["alerting"] = intent == "alert_off"
+    reply = asyncio.run(final_router.route(ctx, label(intent), text))
+    assert reply.intent == intent
+    assert reply.lane == intent_early.LANE[intent]
+    if intent == "alert_on":
+        assert reply.live == "nav"
+    elif intent == "alert_off":
+        assert reply.cues == ["nav_alert_off"]
+
+
+def test_n25_feature_question_does_not_fill_pending_message(ctx, lanes):
+    phone.set_pending_body(ctx.device, "mẹ")
+    text = "Kính có đọc được tin nhắn không?"
+    reply = asyncio.run(final_router.route(ctx, label("chat"), text))
+    assert (reply.intent, reply.lane) == ("chat", "A")
+    lanes["d"].assert_not_awaited()
+
+
+@pytest.mark.parametrize("text,intent,prob", [
+    ("Hôm qua tôi gọi cho mẹ", "contact_call", 0.87),
+    ("Lúc nãy mở bài Lạc Trôi trên đài", "music_play", 0.95),
+    ("Hồi sáng mình gọi điện cho anh Nam", "contact_call", 0.9),
+    ("Tôi đã phát nhạc lúc đang đi bộ", "music_play", 0.9),
+])
+def test_n24_hearfix_does_not_turn_narrative_into_action(ctx, lanes, monkeypatch, text, intent, prob):
+    suggest = Mock(return_value=hearfix.Suggestion("confirm", intent, prob))
+    monkeypatch.setattr(hearfix, "suggest", suggest)
+    monkeypatch.setattr(phone, "extract", AsyncMock(return_value={}))
+    reply = asyncio.run(final_router.route(ctx, label("chat"), text))
+    assert (reply.intent, reply.lane) == ("chat", "A")
+    suggest.assert_not_called()
+    phone.extract.assert_not_awaited()
+    assert not phone.has_pending(ctx.device)
+
+
+def test_n24_hearfix_still_rescues_a_command_with_a_time_reference(ctx, monkeypatch):
+    monkeypatch.setattr(hearfix, "suggest", Mock(return_value=hearfix.Suggestion("confirm", "contact_call", 0.9)))
+    monkeypatch.setattr(phone, "extract", AsyncMock(return_value={"contact_name": "mẹ"}))
+    reply = asyncio.run(final_router.route(ctx, label("chat"), "Tội lại cho mẹ như hôm qua"))
+    assert reply.reprompt == ["hearfix"]
+    assert phone.take_pending_confirm(ctx.device) == ("contact_call", {"contact_name": "mẹ"})
+
+
+@pytest.mark.parametrize("text,intent,mode,prior", [
+    ("Nhân đôi", "ocr", "reread", "Số phòng là 27."),
+    ("Cộng thêm 5", "ocr", "read", "Số phòng là 27."),
+    ("Còn mấy giờ nữa mới mở?", "ocr", "read", "Giờ mở cửa là tám giờ."),
+    ("Bao lâu nữa đến giờ đóng cửa?", "chat", "read", "Giờ đóng cửa là mười bảy giờ."),
+    ("Cái đầu rẻ hơn bao nhiêu?", "money", "read", "Món đầu 20 nghìn, món sau 30 nghìn."),
+])
+def test_n26_inference_after_ocr_uses_history_without_an_image(ctx, monkeypatch, text, intent, mode, prior):
+    ctx.context_turns = (conversation.Turn(0, "ocr", "B", "Đọc bảng", "Đã đọc.", prior),)
+    answer = Mock(return_value=())
+    monkeypatch.setattr(final_router.general, "answer", answer)
+    monkeypatch.setattr(final_router, "_sync", lambda ctx, stream: stream)
+    monkeypatch.setattr(hearfix, "suggest", Mock())
+    reply = asyncio.run(final_router.route(ctx, label(intent, ocr_mode=mode, followup=0.95, needs_web=True), text))
+    assert (reply.intent, reply.lane) == ("chat", "A")
+    assert reply.live is None and not reply.cues
+    ctx.image.assert_not_awaited()
+    hearfix.suggest.assert_not_called()
+    answer.assert_called_once_with(
+        "chat", text, None, history=conversation.context_for("chat", 0.95, ctx.context_turns),
+    )
+    assert prior in answer.call_args.kwargs["history"][-1]["content"]
+
+
+def test_n26_ocr_repeat_still_reads_the_result(ctx):
+    prior = "Số phòng là 27."
+    ctx.context_turns = (conversation.Turn(0, "ocr", "B", "Đọc bảng", prior, prior),)
+    reply = asyncio.run(final_router.route(ctx, label("ocr", ocr_mode="reread", followup=0.95), "Đọc lại giúp tôi"))
+    assert list(reply.speech) == [prior]
+    ctx.image.assert_not_awaited()
+
+
+def test_n23_n25_decision_prompt_distinguishes_features_and_polite_commands():
+    question = clef._questions()["intent"]
+    assert "câu hỏi về tính năng" in question["criteria"]["chat"]
+    assert "Gọi cho mẹ được không" in question["instructions"]
+    assert "Kính có đọc được tin nhắn không" in question["criteria"]["message_read"]
+
+
+def test_n27_clef_log_includes_followup(monkeypatch, caplog):
+    body = {"answers": {"intent": {"choice": "chat", "confidence": 0.99}, "followup": {"noul": 0.87}}}
+    response = Mock()
+    response.json.return_value = body
+    monkeypatch.setattr(clef, "available", lambda: True)
+    monkeypatch.setattr(clef, "_google", lambda: True)
+    monkeypatch.setattr(clef, "_get_client", lambda: SimpleNamespace(post=AsyncMock(return_value=response)))
+    with caplog.at_level("INFO", logger="blind_assist"):
+        result = asyncio.run(clef.classify("Nhân đôi"))
+    assert result.followup == 0.87
+    assert "followup=0.87" in caplog.text

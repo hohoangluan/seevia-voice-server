@@ -26,6 +26,8 @@ logger = logging.getLogger("blind_assist")
 LABELS: dict[str, str] = {
     "chat": "hỏi đáp, trò chuyện, hỏi giờ, thời tiết, tin tức, hỏi mình đang ở đâu, "
             "hỏi một nơi nào đó Ở ĐÂU/chỗ nào (chỉ hỏi vị trí, không nhờ dẫn), "
+            "câu hỏi về tính năng của kính: kính có làm được gì, cách dùng hoặc điều gì xảy ra nếu dùng, "
+            "kể cả khi câu nhắc đúng tên một hành động; tính toán/suy luận từ kết quả vừa đọc, "
             "nói chuyện về việc gọi/nhắn cho ai đó mà không ra lệnh, hoặc câu không thuộc nhóm nào khác",
     "space": "hỏi phía trước/xung quanh CÓ GÌ, tả khung cảnh",
     "hazard": "hỏi/kiểm tra MỘT LẦN phía trước có AN TOÀN không, có vật cản/chướng ngại vật không "
@@ -36,11 +38,12 @@ LABELS: dict[str, str] = {
     "nav_start": "nhờ dẫn đường / chỉ đường đi bộ tới một địa điểm CỤ THỂ (phải có điểm đến; "
                  "chỉ hỏi 'X ở đâu' thì là chat)",
     "nav_stop": "dừng chỉ đường",
-    "alert_on": "bật chế độ cảnh báo vật cản liên tục khi đi đường (câu có 'bật'/'mở', không có điểm đến)",
-    "alert_off": "tắt cảnh báo vật cản",
+    "alert_on": "yêu cầu bật chế độ cảnh báo vật cản liên tục ngay; hỏi cách cảnh báo hoặc nếu bật thì sao là chat",
+    "alert_off": "yêu cầu tắt hoặc đừng bật cảnh báo vật cản",
     "contact_call": "gọi điện cho một người trong danh bạ",
     "message_send": "nhắn tin / gửi lời nhắn cho người thân (ra lệnh nhắn ngay; kể chuyện đã nhắn thì là chat)",
-    "message_read": "đọc / nghe tin nhắn mới, hỏi có ai nhắn gì không",
+    "message_read": "yêu cầu đọc/nghe tin nhắn mới, hoặc hỏi có ai nhắn gì không. "
+                    "'Kính có đọc được tin nhắn không?' hỏi khả năng của kính, là chat",
     "emergency_call": "gọi cấp cứu, khẩn cấp, SOS, cứu tôi",
     "ride_quote": "đặt xe, gọi Grab đi đâu đó",
     "ride_confirm": "xác nhận hoặc huỷ chuyến xe vừa báo giá",
@@ -152,7 +155,10 @@ def _questions() -> dict:
         "intent": {
             "type": "choice",
             "instructions": (
-                "Người khiếm thị đeo kính hỗ trợ vừa nói câu lệnh này. Họ muốn gì? "
+                "Người khiếm thị đeo kính hỗ trợ vừa nói câu này. Họ muốn hỏi đáp hay nhờ làm một việc? "
+                "Hỏi khả năng, cách dùng, ý nghĩa hay tình huống giả định về tính năng của kính: chat. "
+                "Yêu cầu lịch sự làm việc cụ thể ngay vẫn là lệnh, ví dụ 'Gọi cho mẹ được không?' là contact_call, "
+                "'Bật cảnh báo giúp tôi được không?' là alert_on. Nội dung gửi trong lệnh nhắn tin có thể là một câu hỏi. "
                 "Câu tắt/dừng nói trống không thì dựa vào bối cảnh thiết bị."
             ),
             "criteria": LABELS,
@@ -167,7 +173,7 @@ def _questions() -> dict:
             "instructions": (
                 "Có phải câu hiện tại dựa vào nội dung của lượt trước để hiểu đúng hoặc trả lời đúng? "
                 "Có nếu trỏ tới thứ/người/kết quả vừa nhắc (cái đó, người ấy, đọc lại, bên trái thì sao), "
-                "nói tiếp, sửa hoặc yêu cầu làm lại việc vừa rồi. "
+                "tính toán từ kết quả vừa đọc, nói tiếp, sửa hoặc yêu cầu làm lại việc vừa rồi. "
                 "Không nếu câu đã đủ nghĩa và chỉ tình cờ cùng chủ đề, hoặc chuyển sang việc mới. "
                 "Chỉ xét câu hiện tại và các lượt được liệt kê, không có lượt trước thì trả không."
             ),
@@ -227,8 +233,8 @@ async def classify(text: str, device: dict | None = None) -> ClefResult | None:
     if result.intent not in LABELS:
         return None
     logger.info(
-        "Clef -> %s (conf=%.2f mode=%s web=%s) %.2fs",
-        result.intent, result.confidence, result.ocr_mode, result.needs_web, result.seconds,
+        "Clef -> %s (conf=%.2f mode=%s web=%s followup=%s) %.2fs",
+        result.intent, result.confidence, result.ocr_mode, result.needs_web, result.followup, result.seconds,
     )
     return result
 

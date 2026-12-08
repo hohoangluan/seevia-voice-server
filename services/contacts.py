@@ -37,8 +37,16 @@ def _set_hotwords(names: list[str]) -> None:
         from pipeline import stt
 
         stt.set_user_hotwords(names)
-    except Exception as exc:  # noqa: BLE001 - hotword chỉ là phụ
-        logger.debug("hotword tên người thân lỗi: %r", exc)
+    except Exception:  # noqa: BLE001 - hotword chỉ là phụ
+        logger.debug("hotword tên người thân lỗi")
+
+
+def cached_names(device: str | None = None) -> list[str] | None:
+    """Chỉ đọc tên đang còn hạn trong RAM của kính."""
+    hit = _cache.get(device or device_ctx.current.get())
+    if hit is not None and time.monotonic() - hit[1] < _TTL_S:
+        return hit[0]
+    return None
 
 
 async def names(device: str | None = None, timeout: float = 1.0) -> list[str] | None:
@@ -53,8 +61,8 @@ async def names(device: str | None = None, timeout: float = 1.0) -> list[str] | 
     token = device_ctx.current.set(device)  # to_thread chép ContextVar: client gửi đúng mã kính
     try:
         rows = await asyncio.to_thread(visioncare_client.contacts, timeout)
-    except Exception as exc:  # noqa: BLE001
-        logger.info("danh bạ AB chưa lấy được (%s): giữ tham số LLM", exc)
+    except Exception:  # noqa: BLE001
+        logger.info("danh bạ AB chưa lấy được")
         stale = hit[0] if hit is not None else None
         _cache[device] = (stale, now if stale is None else hit[1])
         return stale

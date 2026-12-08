@@ -345,6 +345,8 @@ LLM_ALT_CONNECT_TIMEOUT_S = float(get("LLM_ALT_CONNECT_TIMEOUT_S", "2.0"))
 # Đường phụ có trả logprobs / tôn trọng response_format json_schema không (9router: không cả hai).
 LLM_ALT_LOGPROBS = get("LLM_ALT_LOGPROBS", "0") in ("1", "true", "yes")
 LLM_ALT_SCHEMA = get("LLM_ALT_SCHEMA", "0") in ("1", "true", "yes")
+# Chỉ bật mặc định sau khi bộ đo làn D đạt đủ độ đúng và độ trễ.
+LLM_EXTRACT_TOOLS = get("LLM_EXTRACT_TOOLS", "0") in ("1", "true", "yes")
 # `service_tier` gửi kèm nhánh phụ. 9router cx/ (GPT Luna/Terra) "priority": trích tham số ~1,6 -> ~1,1 s (đo 08/12).
 # Rỗng = không gửi (AI Studio/Gemini không hiểu khoá này).
 LLM_ALT_SERVICE_TIER = get("LLM_ALT_SERVICE_TIER", "").strip()

@@ -5,10 +5,10 @@ lo phần đầu: lấy tham số NHANH NHẤT có thể.
 
 - Tham số là bài phân loại (`ride_confirm` đồng ý/huỷ, `music_volume` hướng,
   số khẩn cấp) -> luật trên mặt chữ, 0 ms.
-- Tham số là chuỗi tự do (`destination`, `contact_name`, `song`) -> Gemma
-  `generate_json`. Lượt này được khởi chạy SONG SONG với Clef cuối khi đoán sớm
+- Tham số là chuỗi tự do (`destination`, `contact_name`, `song`) -> tool LLM
+  hoặc prompt JSON. Lượt này được khởi chạy SONG SONG với Clef cuối khi đoán sớm
   ra làn D (`pipeline/turn.py`), nên thời gian của nó nằm dưới thời gian Clef.
-  Gemma lỗi thì rơi về luật cắt cụm sau động từ.
+  LLM lỗi thì rơi về luật cắt cụm sau động từ.
 """
 
 import asyncio
@@ -20,6 +20,7 @@ import unicodedata
 from collections.abc import Iterator
 
 import config
+from lanes import phone_tools
 from pipeline import device_ctx, hearfix
 from handlers import music, navigation, phone, result_speech, ride
 from models import llm
@@ -58,17 +59,9 @@ def handler_for(intent: str):
     return HANDLERS[intent]
 
 
-# intent -> slot chuỗi tự do cần Gemma trích.
-SLOT = {
-    "contact_call": "contact_name",
-    "message_send": "contact_name",
-    "nav_start": "destination",
-    "ride_quote": "destination",
-    "music_play": "song",
-}
-
-# Slot phụ phải có trước khi chạy (hỏi bằng câu riêng, xem `route`): lời nhắn của `message_send`.
-EXTRA_SLOT = {"message_send": "text"}
+# Các slot tự do là đầu vào của luồng hỏi lại trong final_router.
+SLOT = {intent: slots[0] for intent in HANDLERS if (slots := phone_tools.extraction_slots(intent))}
+EXTRA_SLOT = {intent: slots[1] for intent in SLOT if len(slots := phone_tools.extraction_slots(intent)) > 1}
 
 ASK_CUE = {
     "contact_call": "ask_contact_name",
@@ -79,16 +72,6 @@ ASK_CUE = {
 
 # Câu hỏi slot không có clip cue (thêm cue = sinh clip + tăng CUE_VERSION); đọc qua TTS, đã dựng sẵn (STATIC_SPEECH).
 ASK_TEXT = {"message_send": "Bạn muốn nhắn cho ai?"}
-
-_SLOT_DESC = {
-    "contact_name": "người cần gọi hoặc nhận tin nhắn, đúng như người dùng nói: tên hoặc từ chỉ quan hệ (vd. "
-                    "\"mẹ\", \"anh Nam\", \"người thân\", \"bác sĩ\")",
-    "destination": "tên/địa chỉ điểm đến, đúng như người dùng nói, kể cả khi chung chung "
-                   "(vd. \"địa chỉ này\", \"nhà\")",
-    "text": "nội dung lời nhắn muốn gửi, đúng như người dùng nói, KHÔNG gồm phần \"nhắn cho X\"; "
-            "để chuỗi rỗng nếu chưa nói nội dung (vd. \"nhắn tin cho mẹ\")",
-    "song": "tên bài hát, ca sĩ hoặc thể loại nhạc, đúng như người dùng nói (vd. \"nhạc trữ tình\")",
-}
 
 _EXTRACT_PROMPT = (
     "Trích tham số từ câu lệnh thoại tiếng Việt của người khiếm thị.\n"
@@ -245,41 +228,67 @@ async def extract(intent: str, text: str) -> dict:
     if slot is None:
         return params
 
-    slots = [slot, *([EXTRA_SLOT[intent]] if intent in EXTRA_SLOT else [])]
     started = time.monotonic()
-    # Danh bạ lấy song song với LLM (cache 5 phút): không thêm độ trễ; chậm/lỗi -> bỏ qua bước sửa theo danh bạ.
-    book_task = asyncio.ensure_future(contacts.names()) if slot == "contact_name" else None
-    schema = {"type": "object", "properties": {k: {"type": "string"} for k in slots}, "required": slots}
+    uses_contacts = slot == "contact_name"
+    book = contacts.cached_names() if uses_contacts else None
+    # Làm mới cache song song. Khi tool trả kết quả chỉ dùng ảnh chụp cache lúc gửi tool.
+    book_task = asyncio.create_task(contacts.names()) if uses_contacts and not book else None
+    if config.LLM_EXTRACT_TOOLS:
+        reply = await _tool_args(intent, text, book)
+        if reply is not None:
+            if uses_contacts:
+                reply["contact_name"] = reply["contact_heard"]
+            params.update(repair(intent, _extracted_values(intent, reply), book))
+            logger.info("làn D %s: tool (%.0f ms)", intent, (time.monotonic() - started) * 1000)
+            return params
+
     try:
-        fields = "; ".join(f"{k} = {_SLOT_DESC[k]}" for k in slots)
+        schema = phone_tools.json_schema(intent)
+        fields = "; ".join(f"{k} = {phone_tools.slot_description(k)}" for k in schema["required"])
         reply = await llm.generate_json(_EXTRACT_PROMPT.format(fields=fields, text=text), schema)
-        values = {k: (_clean_text if k == "text" else _clean)(str(reply.get(k) or "")) for k in slots}
-        source = "gemma"
-    except llm.LLMError as exc:
-        logger.warning("Gemma trích %s lỗi (%r), dùng luật", slots, exc)
+        found = _extracted_values(intent, reply)
+        source = "JSON"
+    except llm.LLMError:
         if intent == "message_send":
-            values = {k: fallback_message(text).get(k, "") for k in slots}
+            found = fallback_message(text)
         else:
-            values = {slot: fallback_slot(slot, text)}
+            value = fallback_slot(slot, text)
+            found = {slot: value} if value else {}
         source = "luật"
-    found = {k: v for k, v in values.items() if v}
     if book_task is not None:
-        book = None
         try:
             book = await asyncio.wait_for(book_task, 0.3)
-        except Exception as exc:  # noqa: BLE001 - danh bạ là phụ
-            logger.debug("danh bạ chưa kịp: %r", exc)
-        fixed = repair(intent, found, book)
-        if fixed.get("contact_name") != found.get("contact_name") or fixed.get("text") != found.get("text"):
-            logger.info("làn D %s: sửa tên theo danh bạ/luật %r -> %r", intent, found.get("contact_name"),
-                        fixed.get("contact_name"))
-        found = fixed
-        values = {k: found.get(k, "") for k in slots}
-    params.update(found)
-    # Lời nhắn là nội dung riêng tư: chỉ log tên người, không log `text`.
-    logger.info("làn D %s: %s (%s, %.2fs)", intent, {k: v for k, v in values.items() if k != "text"} |
-                ({"text": bool(values["text"])} if "text" in values else {}), source, time.monotonic() - started)
+        except Exception:  # noqa: BLE001 - danh bạ là phụ
+            logger.debug("danh bạ chưa kịp")
+    params.update(repair(intent, found, book))
+    logger.info("làn D %s: %s (%.0f ms)", intent, source, (time.monotonic() - started) * 1000)
     return params
+
+
+async def _tool_args(intent: str, text: str, book: list[str] | None) -> dict | None:
+    tool = phone_tools.tool_for(intent, book)
+    prompt = (
+        "Trích tham số từ câu lệnh thoại tiếng Việt của người khiếm thị. "
+        "Chỉ để trống khi câu hoàn toàn không nhắc tới. Giữ nguyên cụm chung chung, không tự bịa.\n"
+        f'Câu lệnh: "{text}"'
+    )
+    args = await llm.complete_tool([llm.user_message(prompt)], tool)
+    if args is None:
+        return None
+    schema = tool["function"]["parameters"]
+    if any(key not in args for key in schema["required"]) or any(
+        key not in schema["properties"] or not isinstance(value, str) for key, value in args.items()
+    ):
+        return None
+    return args
+
+
+def _extracted_values(intent: str, reply: dict) -> dict:
+    values = {
+        k: (_clean_text if k == "text" else _clean)(str(reply.get(k) or ""))
+        for k in phone_tools.extraction_slots(intent)
+    }
+    return {k: v for k, v in values.items() if v}
 
 
 # ── pending slot: "Bạn muốn đi đâu?" -> lượt sau nói thẳng tên điểm đến ────────

@@ -44,7 +44,7 @@ from live.session import sessions
 from live.ws_adapter import LiveSocket
 from pipeline import conversation
 from pipeline import adpcm, cues, device_ctx, guard, metrics, pending_action, speech, usage_sessions, usage_turn
-from pipeline import turn_trace
+from pipeline import turn_audit, turn_trace
 from pipeline import turn as turn_v2
 from pipeline.image_buffer import image_buffer
 from pipeline.reply import Reply
@@ -92,6 +92,7 @@ class _Turn:
         self.audio_q: asyncio.Queue = asyncio.Queue()  # bytes | None (None = nhả nút)
         self.audio_bytes = 0
         self.task: asyncio.Task | None = None
+        self.started = False
         self.cancelled_in_run = False
         self.glasses: dict = {}  # t_press_ms / t_release_ms từ turn_start / turn_end
         self.attempt_id: str | None = None  # lượt thống kê (pipeline/usage_turn.py)
@@ -99,6 +100,9 @@ class _Turn:
         self.marks: turn_trace.Marks | None = None  # None: câu server tự đẩy (`result-*`)
         self.stt = ""  # chữ nghe được, gửi kèm `reply` cho kính in Serial
         self.cues: list[str] = []
+        self.audit: turn_audit.Audit | None = None
+        self.intent = ""
+        self.spoken = ""
 
     async def body(self):
         while True:
@@ -456,6 +460,10 @@ class DeviceSession:
         turn, self._turn = self._turn, None
         if turn is not None and turn.task is not None:
             turn.task.cancel()
+            if turn.audit is not None and not turn.started:
+                # Khung huỷ đến liền sau turn_start thì task có thể chưa vào khối finally.
+                turn.audit.event("cancelled")
+                self._log_marks(turn)
             tasks.append(turn.task)
         if not (keep_nav and self._live_session is not None and self._live_session.mode == "nav"):
             tasks.extend(self._stop_live())
@@ -560,6 +568,8 @@ class DeviceSession:
         elif kind == "turn_end":
             turn = self._turn
             if turn is not None and str(frame.get("turn", turn.id)) == turn.id:
+                if turn.audit is not None:
+                    turn.audit.event("ws_in", frame=frame)
                 turn.glasses["t_release_ms"] = frame.get("t_release_ms")
                 if turn.marks is not None:
                     turn.marks.mark("turn_end")
@@ -570,14 +580,23 @@ class DeviceSession:
                 await self._cancel_work("kính huỷ", keep_nav=True)
         elif kind == "played":
             marks = metrics.glasses_marks(frame)
-            waiting = self._usage_playing.pop(str(frame.get("turn", "")), None)
+            turn_id = str(frame.get("turn", ""))
+            waiting = self._usage_playing.pop(turn_id, None)
             if waiting is not None:  # `played` lặp / của lượt không đo: bỏ qua
                 usage_turn.played(waiting.attempt_id, waiting.first_chunk_at,
                                   {**marks, "aborted": frame.get("aborted") is True})
+            audit = waiting.audit if waiting is not None else turn_audit.find(self.device, turn_id)
+            if audit is None:
+                # Lượt kết quả không có attempt_id, nên kính báo đã phát qua mã request AB.
+                request_id = turn_audit.result_request_id(turn_id)
+                if request_id:
+                    audit = turn_audit.for_request(request_id)
+            if audit is not None and audit.device == self.device:
+                audit.event("played", turn=turn_id, **marks, aborted=frame.get("aborted") is True)
             logger.info("v2 played: %s", {"turn": frame.get("turn"), **marks})
             # Dòng bổ sung (lượt đã ghi xong từ lâu); ghép với dòng chính theo turn id.
             metrics.record_turn({
-                "device": self.device, "turn": str(frame.get("turn", "")),
+                "device": self.device, "turn": turn_id,
                 "glasses": {k: v for k, v in marks.items() if k in ("first_byte_ms", "first_audio_ms")},
             })
         elif kind in ("call_answer", "call_hangup"):
@@ -609,6 +628,9 @@ class DeviceSession:
                 await self.error("too_large")
             elif payload:
                 image_buffer.put(self.device, turn.id, payload)
+                if turn.audit is not None:
+                    turn.audit.event("image", bytes=len(payload))
+                    turn.audit.save("image.jpg", payload)
                 if turn.marks is not None:
                     turn.marks.image(len(payload))
                 observers.binary(self.device, data)  # 0x01 + JPEG: đúng ảnh kính gửi lúc bấm nút
@@ -649,6 +671,9 @@ class DeviceSession:
             await self.error("rate_limited")
             return
         turn = _Turn(str(frame.get("turn", "")))
+        turn.audit = turn_audit.begin(self.device, turn.id, "ws", device_state=state, fw=self.firmware)
+        if turn.audit is not None:
+            turn.audit.event("ws_in", frame=frame)
         turn.marks = marks
         turn.glasses["t_press_ms"] = frame.get("t_press_ms")
         if self.firmware:
@@ -659,6 +684,8 @@ class DeviceSession:
         turn.task = asyncio.create_task(self._run_turn(turn, state, gen))
 
     async def _run_turn(self, turn: _Turn, state: dict, gen: int) -> None:
+        turn.started = True
+        sending = False
         try:
             try:
                 result = await turn_v2.run(
@@ -675,10 +702,14 @@ class DeviceSession:
                 logger.exception("v2 session turn %s thất bại", turn.id)
                 reply, released = Reply(cues=["system_busy"]), time.monotonic()
             turn.cues = list(reply.cues)
+            turn.intent = reply.intent
+            sending = True
             await self._send_reply(turn, reply, released)
         except (WebSocketDisconnect, RuntimeError) as exc:
             logger.info("v2 session turn %s: socket đứt (%r)", turn.id, exc)
         except asyncio.CancelledError:
+            if turn.audit is not None and not (sending or turn.cancelled_in_run):
+                turn.audit.event("cancelled")
             logger.info("v2 session turn %s: bị huỷ (trong run=%s)", turn.id, turn.cancelled_in_run)
             usage_turn.interrupted(turn.attempt_id)  # bị cắt giữa lúc đang gửi lời đáp
             raise
@@ -693,10 +724,18 @@ class DeviceSession:
         """Một dòng mỗi lượt, kể cả lượt bị huỷ/đứt giữa chừng (mốc chưa tới ghi `-`)."""
         if turn.marks is None:
             return
-        device_ctx.turn.set(turn.id)
-        logger.info("%s", turn.marks.line(turn.id, turn.glasses, turn.stt, turn.cues))
+        token = device_ctx.turn.set(turn.id)
+        try:
+            logger.info("%s", turn.marks.line(turn.id, turn.glasses, turn.stt, turn.cues))
+        finally:
+            device_ctx.turn.reset(token)
+        server_ms = turn.marks.record()
         metrics.record_turn({"device": self.device, "turn": turn.id,
-                             "t_start": round(turn.marks.start_wall, 3), "server_ms": turn.marks.record()})
+                             "t_start": round(turn.marks.start_wall, 3), "server_ms": server_ms})
+        if turn.audit is not None:
+            turn.audit.event("marks", server_ms=server_ms)
+            turn.audit.index({"transport": "ws", "transcript": turn.stt, "intent": turn.intent,
+                              "cues": turn.cues, "spoken": turn.spoken})
 
     async def _send_reply(self, turn: _Turn, reply: Reply, released: float) -> None:
         try:
@@ -705,6 +744,10 @@ class DeviceSession:
             if reply.live:
                 await self._start_live(reply)
             self.emit_mode()  # device_state có thể đã đổi sau lượt
+        except asyncio.CancelledError:
+            if turn.audit is not None:
+                turn.audit.event("cancelled", where="send")
+            raise
         finally:
             self._spoken.pop(turn.id, None)  # bị cắt giữa câu: không giữ chữ lại
             if reply.live:
@@ -712,44 +755,72 @@ class DeviceSession:
 
     async def _send_reply_locked(self, turn: _Turn, reply: Reply, released: float) -> None:
         device_ctx.turn.set(turn.id)  # móc `say` ghi đúng id lượt (cả `result-<id>`)
+        request_id = turn_audit.result_request_id(turn.id) if turn.audit is None else None
         cue_ok = self.cue_version >= cues.CUE_VERSION
         has_audio = _audio_expected(reply, cue_ok)
         # `reply` đi NGAY (cue phát từ flash trong lúc TTS dựng mảnh đầu).
-        await self.send_json({
+        frame = {
             "t": "reply", "turn": turn.id, "cues": reply.cues if cue_ok else [],
             "live": reply.live,
             "audio": {"format": "ima_adpcm;rate=16000;channels=1;block=%d" % adpcm.BLOCK_ALIGN,
                       "sample_rate": adpcm.SAMPLE_RATE, "preroll_s": config.V2_AUDIO_PREROLL_SECONDS}
             if has_audio else None,
             "stt": turn_trace.clip(turn.stt, turn_trace.STT_MAX_BYTES), "intent": reply.intent or "",
-        })
-        if turn.marks is not None:
-            turn.marks.mark("reply")
+        }
+        if request_id is not None:
+            parent = turn_audit.for_request(request_id)
+            if parent is not None and parent.device == self.device:
+                turn.audit = parent
+        audit = turn.audit
+        sent = bytearray() if audit is not None else None
         spoken = self._spoken[turn.id] = []
-        _, body = await self._reply_audio(reply, cue_ok, RESPONSE_FORMAT, released)
-        audio_bytes = 0
-        if body is not None:
-            first = True
-            # aclosing: bị huỷ/ngắt giữa câu thì generator được đóng NGAY trong task này, không để GC
-            # lên lịch `aclose()` lúc nó còn đang chạy ("asynchronous generator is already running").
-            async with contextlib.aclosing(
-                _iter_in_thread(body, getattr(reply.speech, "abort", None))
-            ) as chunks:
-                async for chunk in chunks:
-                    await self.send_bytes(protocol.audio(chunk))
-                    audio_bytes += len(chunk)
-                    if first:
-                        first = False
-                        turn.first_chunk_at = time.monotonic()
-                        if turn.marks is not None:
-                            turn.marks.mark("first_audio")
-                        if reply.on_audio_start is not None:
-                            reply.on_audio_start(0.0)  # câu đọc lại làn D: bắt đầu đếm cửa sổ huỷ
-        self._spoken.pop(turn.id, None)
-        await self.send_json({"t": "reply_end", "turn": turn.id,
-                              "text": turn_trace.clip(" ".join(spoken), turn_trace.TEXT_MAX_BYTES)})
-        if turn.marks is not None:
-            turn.marks.mark("reply_end")
+        try:
+            await self.send_json(frame)
+            if audit is not None:
+                audit.event("ws_out", frame=frame)
+            if turn.marks is not None:
+                turn.marks.mark("reply")
+            _, body = await self._reply_audio(reply, cue_ok, RESPONSE_FORMAT, released)
+            audio_bytes = 0
+            if body is not None:
+                first = True
+                # aclosing: bị huỷ/ngắt giữa câu thì generator được đóng NGAY trong task này, không để GC
+                # lên lịch `aclose()` lúc nó còn đang chạy ("asynchronous generator is already running").
+                async with contextlib.aclosing(
+                    _iter_in_thread(body, getattr(reply.speech, "abort", None))
+                ) as chunks:
+                    async for chunk in chunks:
+                        await self.send_bytes(protocol.audio(chunk))
+                        if sent is not None:
+                            sent.extend(chunk)
+                        audio_bytes += len(chunk)
+                        if first:
+                            first = False
+                            turn.first_chunk_at = time.monotonic()
+                            if turn.marks is not None:
+                                turn.marks.mark("first_audio")
+                            if reply.on_audio_start is not None:
+                                reply.on_audio_start(0.0)  # câu đọc lại làn D: bắt đầu đếm cửa sổ huỷ
+            self._spoken.pop(turn.id, None)
+            frame = {"t": "reply_end", "turn": turn.id,
+                     "text": turn_trace.clip(" ".join(spoken), turn_trace.TEXT_MAX_BYTES)}
+            await self.send_json(frame)
+            if audit is not None:
+                audit.event("ws_out", frame=frame)
+            if turn.marks is not None:
+                turn.marks.mark("reply_end")
+        finally:
+            if audit is not None:
+                turn.spoken = " ".join(spoken)
+                if request_id is None:
+                    audit.event("spoken", text=turn.spoken)
+                    filename = "reply.wav"
+                else:
+                    audit.event("result_spoken", request_id=request_id, turn=turn.id, text=turn.spoken)
+                    filename = f"result-{turn_audit.safe_component(request_id)}.wav"
+                # Chỉ audio đã qua send_bytes mới có trong hồ sơ, kể cả khi lượt mới cắt lời.
+                if sent:
+                    audit.save_adpcm(filename, sent, append=request_id is not None)
         if turn.attempt_id is not None:
             # IMA ADPCM 4 bit mono: 2 mẫu / byte.
             usage_turn.audio_sent(turn.attempt_id, turn.first_chunk_at, audio_bytes * 2 / adpcm.SAMPLE_RATE)
@@ -969,7 +1040,14 @@ def push_result(device: str, text: str, request_id: str = "") -> bool:
     session = _registry.get(device)
     if session is None or session._shut or not text.strip():
         return False
-    session._evloop.call_soon_threadsafe(session._enqueue_result, request_id or secrets.token_hex(4), text.strip())
+    request_id = request_id or secrets.token_hex(4)
+    audit = turn_audit.current()
+    if audit is not None and audit.device == device:
+        # Lỗi kết nối có thể được đọc khi AB chưa trả mã; nối luôn mã WS vừa sinh với lượt gốc.
+        parent_id = turn_audit.result_request_id(f"result-{request_id}") or request_id
+        if turn_audit.for_request(parent_id) is None:
+            turn_audit.link_request(request_id, audit)
+    session._evloop.call_soon_threadsafe(session._enqueue_result, request_id, text.strip())
     return True
 
 

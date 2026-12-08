@@ -96,6 +96,7 @@ class StreamingTranscriber:
         self._text = ""
         self.bytes_in = 0
         self.capped = False
+        self.fallback_info: tuple[str, float | None, bool] | None = None  # (chữ, log-prob TB, nhận?) của `fallback`
 
     # ── nhận audio ──────────────────────────────────────────────────────
 
@@ -202,6 +203,34 @@ class StreamingTranscriber:
     @property
     def has_speech(self) -> bool:
         return self._vad is None or self._vad.speech_started
+
+    def fallback(self) -> str:
+        """VAD không thấy tiếng nào: mức âm không im thì giải cả đoạn, trả chữ khi đủ tin cậy, không thì "".
+
+        Firmware khuếch đại tự động (đỉnh ~ -12 dBFS mọi lượt) nên tạp âm nền lên -25…-31 dBFS; lời phát qua loa
+        PC méo tới mức Silero bỏ sót cả câu. Gọi trên thread (giải ~0,1 s). Ghi `fallback_info` cho log.
+        """
+        from pipeline import stt_filter
+
+        self.fallback_info = None
+        level = self.level_dbfs()
+        if level is None or level[0] < config.STT_VAD_FALLBACK_MIN_DBFS:
+            return ""
+        samples, _, _ = self._snapshot()
+        raw, mean_lp = stt.decode_scored(stt._resample(samples, self._rate), self._hotwords)
+        text = stt._normalize(raw)
+        ok = stt_filter.accept_fallback(text, mean_lp)
+        self.fallback_info = (text, mean_lp, ok)
+        return text if ok else ""
+
+    def pcm16(self) -> np.ndarray:
+        """Toàn bộ audio đã nhận (PCM16, tần số gốc) — để lưu khi chẩn đoán."""
+        samples, _, _ = self._snapshot()
+        return (np.clip(samples, -1, 1) * 32767).astype("<i2")
+
+    @property
+    def rate(self) -> int:
+        return self._rate or 16000
 
     @property
     def decoded_key(self):

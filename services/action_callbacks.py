@@ -13,6 +13,8 @@ import threading
 import time
 from collections.abc import Callable
 
+from pipeline import turn_audit
+
 logger = logging.getLogger("blind_assist")
 
 _ENTRY_TTL_SECONDS = 15 * 60
@@ -65,6 +67,10 @@ class ActionCallbackRegistry:
             entry = self._entries.pop(old_request_id, None)
             if entry is not None:
                 self._entries[new_request_id] = entry
+                audit = turn_audit.for_request(old_request_id)
+                if audit is not None:
+                    # AB cũ có thể trả mã khác mã gửi trong POST; câu kết quả dùng mã trả về.
+                    turn_audit.link_request(new_request_id, audit)
 
     def resolve(self, request_id: str, data: dict) -> bool:
         """Store one terminal result; duplicate callbacks are idempotent."""
@@ -86,6 +92,9 @@ class ActionCallbackRegistry:
             entry.result = resolved
             entry.resolved_at = now
             callback = entry.on_result
+            audit = turn_audit.for_request(request_id)
+            if audit is not None:
+                audit.event("ab_callback", request_id=request_id, data=resolved)
             entry.event.set()
 
         if callback is not None and resolved is not None:

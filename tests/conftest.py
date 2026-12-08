@@ -161,3 +161,22 @@ def _no_real_contacts(monkeypatch):
     monkeypatch.setattr(visioncare_client, "contacts", offline)
     contacts.reset()
 
+
+
+@pytest.fixture(autouse=True)
+def isolated_turn_audit(monkeypatch, tmp_path):
+    """Lượt giả không ghi vào hồ sơ thật. Test audit tự bật tính năng."""
+    monkeypatch.setattr(config, "TURN_AUDIT", False)
+    monkeypatch.setattr(config, "TURN_AUDIT_DIR", str(tmp_path / "turns"))
+
+
+@pytest.fixture
+def audit_root(isolated_turn_audit, monkeypatch, tmp_path):
+    from pipeline import turn_audit
+
+    monkeypatch.setattr(config, "TURN_AUDIT", True)
+    monkeypatch.setattr(config, "TURN_AUDIT_DIR", str(tmp_path))
+    turn_audit.reset()
+    yield tmp_path
+    turn_audit.flush()
+    turn_audit.reset()

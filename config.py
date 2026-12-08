@@ -476,6 +476,15 @@ VAD_PAD_S = float(get("VAD_PAD_S", "0.2"))  # đệm cuối đoạn tiếng
 # 15,15→14,76 %, p90 final_stt +7 ms (docs/2026-12-08-ban-giao-sua-loi-e2e.md, reports/fix-n1.md).
 VAD_PRE_PAD_S = float(get("VAD_PRE_PAD_S", "0.4"))
 VAD_EARLY_FINAL = get("VAD_EARLY_FINAL", "1") != "0"
+# VAD báo cả lượt im mà mức âm ≥ ngưỡng dBFS (kính 08/12: "Bật cảnh báo vật cản" ra no_speech ở -27 dBFS) -> vẫn giải
+# cả đoạn, nhận khi đủ tin cậy (pipeline/stt_filter.py). Im thật (< ngưỡng) vẫn no_speech ngay. Tắt: =0.
+STT_VAD_FALLBACK = get("STT_VAD_FALLBACK", "1") != "0"
+STT_VAD_FALLBACK_MIN_DBFS = float(get("STT_VAD_FALLBACK_MIN_DBFS", "-45"))
+STT_FALLBACK_MIN_LOGPROB = float(get("STT_FALLBACK_MIN_LOGPROB", "-1.5"))      # log-prob TB token, ≥ 2 từ
+STT_FALLBACK_MIN_LOGPROB_1W = float(get("STT_FALLBACK_MIN_LOGPROB_1W", "-1.0"))  # câu một từ
+# Bật hồ sơ lượt trong giai đoạn demo để giữ dữ liệu tái hiện lỗi. Khi chạy thật cần tắt hoặc có hạn lưu.
+TURN_AUDIT = get("TURN_AUDIT", "1") != "0"
+TURN_AUDIT_DIR = get("TURN_AUDIT_DIR", os.path.join(STORAGE_DIR, "turns"))
 
 # Đệm audio trước byte đầu cho /v2/turn. Đo 2026-10-19 (TTS GPU, RTF 0,76),
 # `tools/bench_live.py` cột `starve`, 15 lượt với đệm 0: loa đói tối đa 177 ms

@@ -380,7 +380,7 @@ mọi hành vi khác giữ nguyên. Khung debug **không chờ khoá audio** (xe
 ## 16. Cuộc gọi và tin nhắn (qua internet, như Messenger)
 
 Gọi điện/nhắn tin đi qua server (kính ↔ VH ↔ app server ↔ app người thân), **không dùng SIM, SMS hay số điện thoại, không video**. Chỉ chạy khi phiên
-xác thực bằng **token RIÊNG của kính** (mục 2; token dùng chung vẫn vào được nhưng bị từ chối gọi/nhắn bằng câu "Kính cần token riêng để gọi điện.") và
+xác thực bằng **token RIÊNG của kính** (mục 2; token dùng chung vẫn vào được nhưng bị từ chối gọi/nhắn bằng câu "Kính chưa sẵn sàng để gọi điện, cần được cài đặt lại." — nhắn tin: "…để nhắn tin, …" (`live/call_bridge.py` NEED_OWN_TOKEN; tránh chữ "token" với người dùng)) và
 đang có phiên `WS /v2/session` (kính chỉ dùng POST thì nghe "Kính cần cập nhật để gọi điện."). Kính KHÔNG cần biết ai là người thân: nói "gọi cho mẹ" như mọi
 lệnh khác, server khớp tên.
 

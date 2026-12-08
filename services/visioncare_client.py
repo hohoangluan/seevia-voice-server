@@ -7,7 +7,7 @@ import uuid
 import httpx
 
 import config
-from pipeline import device_ctx
+from pipeline import device_ctx, turn_audit
 
 logger = logging.getLogger("blind_assist")
 
@@ -92,7 +92,13 @@ def call_service_api(endpoint_path: str, payload: dict, bare: bool = False) -> d
         if "request_id" not in request_payload:
             request_payload["request_id"] = str(uuid.uuid4())
 
-    logger.info("Calling VisionCare API: POST %s with request_id=%s", url, request_payload.get("request_id"))
+    request_id = request_payload.get("request_id")
+    audit = turn_audit.current()
+    if audit is not None:
+        # Callback có thể đến trước phản hồi POST, nên nối mã ngay trước lúc gửi.
+        turn_audit.link_request(request_id, audit)
+        audit.event("ab_request", path=endpoint_path, request_id=request_id, payload=request_payload)
+    logger.info("Calling VisionCare API: POST %s with request_id=%s", url, request_id)
 
     try:
         resp = _client().post(
@@ -101,6 +107,9 @@ def call_service_api(endpoint_path: str, payload: dict, bare: bool = False) -> d
             headers={**_auth_header(), "Content-Type": "application/json"},
         )
     except Exception as exc:  # noqa: BLE001 - gộp mọi lỗi mạng thành một loại
+        if audit is not None:
+            audit.event("ab_error", path=endpoint_path, request_id=request_id, status=None,
+                        details={"detail": str(exc)}, connection=True)
         logger.error("VisionCare API connection error: %s", exc)
         raise VisionCareAPIError(f"Lỗi kết nối VisionCare API: {exc}", connection=True) from exc
 
@@ -110,12 +119,17 @@ def call_service_api(endpoint_path: str, payload: dict, bare: bool = False) -> d
             err_json = resp.json()
         except Exception:  # noqa: BLE001
             err_json = {"detail": resp.text}
+        if audit is not None:
+            audit.event("ab_error", path=endpoint_path, request_id=request_id, status=resp.status_code,
+                        details=err_json, connection=False)
         raise VisionCareAPIError(
             f"VisionCare API returned status {resp.status_code}",
             status_code=resp.status_code,
             details=err_json,
         )
 
+    if audit is not None:
+        audit.event("ab_response", path=endpoint_path, request_id=request_id, status=resp.status_code)
     response_json = resp.json() if resp.content else {}
     logger.info("VisionCare API response [%d]", resp.status_code)
     return response_json

@@ -19,7 +19,7 @@ from lanes import general, ocr_live, phone
 from live import call_bridge, text_align
 from live.session import sessions
 from models import search
-from pipeline import conversation, device_ctx, hearfix, image_quality, intent_early, pending_action, speech, usage_sessions, usage_turn
+from pipeline import conversation, device_ctx, hearfix, image_quality, intent_early, pending_action, speech, turn_audit, usage_sessions, usage_turn
 from services import usage
 from pipeline.image_buffer import image_buffer
 from pipeline.intent_early import Decision
@@ -501,13 +501,22 @@ def _fire_after_readback(ctx: TurnContext, intent: str, text: str, params: dict,
     skip_ack = deliver is None
     if deliver is None:
         deliver = _session_deliver(ctx.device)
+    audit = turn_audit.current() or turn_audit.find(ctx.device, ctx.turn_id)
+
     def run():
-        args = (intent, text, params)
-        kwargs = {"deliver": deliver, "skip_ack": skip_ack}
-        if ctx.capture is None:
-            phone.run_background(*args, **kwargs)
-        else:
-            ctx.capture.run(phone.run_background, *args, **kwargs)
+        # Timer giữ kính nhưng không thừa kế mã lượt và hồ sơ đã xếp lệnh.
+        token = device_ctx.turn.set(ctx.turn_id)
+        audit_token = turn_audit.bound.set(audit)
+        try:
+            args = (intent, text, params)
+            kwargs = {"deliver": deliver, "skip_ack": skip_ack}
+            if ctx.capture is None:
+                phone.run_background(*args, **kwargs)
+            else:
+                ctx.capture.run(phone.run_background, *args, **kwargs)
+        finally:
+            turn_audit.bound.reset(audit_token)
+            device_ctx.turn.reset(token)
 
     capture = ctx.capture
     action = pending_action.schedule(
@@ -565,10 +574,14 @@ async def _lane_d(ctx: TurnContext, d: Decision, text: str, params: dict | None 
             return Reply(speech=[blocked], intent=intent, lane="D", outcome="failed", error_code="CALL_UNAVAILABLE")
     if params is None:
         params = await _params(ctx, intent, text)
+    unknown = params.pop(phone.UNKNOWN_CONTACT, None)
     slot = phone.SLOT.get(intent)
     if slot and not params.get(slot) and intent != "music_play":
         # music_play tự hỏi bằng câu riêng (gợi ý ca sĩ), giữ nguyên hành vi cũ.
         phone.set_pending(ctx.device, intent)
+        if unknown:
+            return Reply(speech=[phone.unknown_contact_question(intent, unknown)], intent=intent, lane="D",
+                         reprompt=["missing_slot"])
         if intent in phone.ASK_TEXT:  # câu hỏi không có clip cue: đọc qua TTS (đã dựng sẵn)
             return Reply(speech=[phone.ASK_TEXT[intent]], intent=intent, lane="D", reprompt=["missing_slot"])
         return Reply(cues=[phone.ASK_CUE[intent]], intent=intent, lane="D", reprompt=["missing_slot"])
@@ -624,6 +637,7 @@ async def _hearfix(ctx: TurnContext, text: str) -> Reply | None:
         params = await phone.extract(sug.intent, text)
     except Exception:  # noqa: BLE001 — trích lỗi thì hỏi chung ("Bạn muốn gọi điện phải không?")
         params = {}
+    params.pop(phone.UNKNOWN_CONTACT, None)
     phone.set_pending_confirm(ctx.device, sug.intent, params)
     return Reply(speech=[phone.ask_confirm(sug.intent, params)], intent=sug.intent, lane="D", params=params,
                  reprompt=["hearfix"])

@@ -96,7 +96,7 @@ def test_extract_uses_only_instant_book_for_tool(monkeypatch, book):
     ("gọi út anh", "út anh", "út", {}),
     ("gọi chị hoa", "chị hoa", "Chị Hoa", {"contact_name": "chị hoa"}),
     ("gọi chi hoa", "chi hoa", "Chị Hoa", {"contact_name": "chi hoa"}),
-    ("gọi bà ngoại", "bà ngoại", "KHÔNG_CÓ", {}),
+    ("gọi bà ngoại", "bà ngoại", "KHÔNG_CÓ", {phone.UNKNOWN_CONTACT: "bà ngoại"}),  # làn D nói "Danh bạ chưa có…"
     ("gọi bà ngoại", "mẹ", "mẹ", {}),
     ("gọi chị Ba", "chị Ba", "Chị Hoa", {"contact_name": "chị Ba"}),
     ("gọi chú Sơn", "chú Sơn", "chú Xơn", {}),

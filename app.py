@@ -4,6 +4,7 @@ import onnxruntime  # noqa: F401, I001
 import asyncio
 import concurrent.futures
 import contextlib
+import faulthandler
 import glob
 import io
 import logging
@@ -11,6 +12,7 @@ import os
 import re
 import hmac
 import ipaddress
+import signal
 import time
 import wave
 from collections.abc import Callable, Iterable, Iterator
@@ -23,7 +25,7 @@ from starlette.concurrency import run_in_threadpool
 import config
 from handlers import chat
 from pipeline import adpcm, cues, device_ctx, final_router, guard, phrases, stt, tts
-from pipeline import metrics, usage_turn
+from pipeline import metrics, turn_audit, usage_turn
 from pipeline import turn as turn_v2
 from pipeline.image_buffer import image_buffer
 from pipeline.reply import Reply
@@ -31,10 +33,16 @@ from services.action_callbacks import action_callbacks
 
 logger = logging.getLogger("blind_assist")
 
+# Gỡ lỗi treo/trễ trên server thật: `kill -USR1 <pid>` in stack MỌI thread ra stderr (storage/server.log), không dừng
+# tiến trình. Cần vì ptrace bị khoá trên máy dùng chung (không gắn py-spy/gdb được).
+if hasattr(signal, "SIGUSR1"):
+    faulthandler.register(signal.SIGUSR1, all_threads=True)
+
 # Uvicorn chỉ cấu hình logger của riêng nó; không có dòng này thì log INFO đo
 # thời gian bên dưới bị root logger (mặc định WARNING) nuốt mất.
 # Mỗi dòng mang [device turn] của lượt đang chạy (pipeline/metrics.py).
 logging.basicConfig(level=logging.INFO, format=metrics.LOG_FORMAT)
+turn_audit.install_log_handler()
 # httpx ghi URL ĐẦY ĐỦ (cả query) ở INFO: SerpAPI truyền `api_key` trên query nên khoá lọt vào log.
 for _noisy in ("httpx", "httpcore"):
     logging.getLogger(_noisy).setLevel(logging.WARNING)

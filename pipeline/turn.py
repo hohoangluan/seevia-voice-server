@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 
 import config
 from lanes import general, phone
-from pipeline import conversation, device_ctx, final_router, metrics, pending_action, usage_turn, vad
+from pipeline import conversation, device_ctx, final_router, metrics, pending_action, stt_filter, turn_audit, usage_turn, vad
 from pipeline.final_router import Speculation, TurnContext
 from pipeline.intent_early import Decision
 from pipeline.image_buffer import image_buffer
@@ -96,7 +96,8 @@ def _discard_speculation(ctx: TurnContext) -> None:
 
 
 async def _partial_loop(transcriber: StreamingTranscriber, early: EarlyIntent, stop: asyncio.Event,
-                        ctx: TurnContext | None = None, ef: _EarlyFinal | None = None) -> None:
+                        ctx: TurnContext | None = None, ef: _EarlyFinal | None = None,
+                        audit: turn_audit.Audit | None = None) -> None:
     text = ""
     loop = asyncio.get_running_loop()
     while not stop.is_set():
@@ -106,7 +107,10 @@ async def _partial_loop(transcriber: StreamingTranscriber, early: EarlyIntent, s
         except asyncio.TimeoutError:
             pass
         if transcriber.has_new_audio():
-            text = await transcriber.partial_async()
+            partial = await transcriber.partial_async()
+            if audit is not None and partial != text:
+                audit.event("partial", text=partial)
+            text = partial
         if text:
             early.on_partial(text)
         if (ef is not None and ctx is not None and transcriber.speech_ended
@@ -144,6 +148,14 @@ async def run(
 ) -> TurnResult:
     """`glasses`: dict mốc kính (t_press_ms/t_release_ms) do phiên điền; đọc lúc ghi metrics."""
     device_ctx.turn.set(turn_id)  # mọi log của lượt (kể cả thread nền copy context) mang turn id
+    # WS đã mở hồ sơ khi nhận turn_start. Mỗi request HTTP là một lượt riêng, kể cả khi thiếu mã.
+    audit = turn_audit.find(device, turn_id) if transport == "ws" else None
+    audit = audit or turn_audit.begin(device, turn_id, transport, device_state=device_state)
+    turn_audit.bound.set(audit)  # cùng ngữ cảnh với turn id, cả lúc transport kéo audio sau run
+    if audit is not None and not audit.has("image.jpg"):
+        entry = image_buffer.get(device, turn_id)
+        if entry is not None:
+            audit.save("image.jpg", entry.jpeg)
     llm_usage.start_turn()  # sổ token: prewarm/speculation chạy trước khi lượt có attempt_id
     started = time.monotonic()
     loop = asyncio.get_running_loop()
@@ -153,7 +165,13 @@ async def run(
     prewarmer = Prewarmer(device, turn_id)
     segmenter = vad.Segmenter() if vad.available() else None
     transcriber = StreamingTranscriber(content_type, segmenter, device_state=device_state)
-    early = EarlyIntent(device_state, on_guess=prewarmer.on_guess)
+
+    def on_guess(intent: str, mode: str, source: str) -> None:
+        if audit is not None:
+            audit.event("early_guess", intent=intent, mode=mode)
+        prewarmer.on_guess(intent, mode, source)
+
+    early = EarlyIntent(device_state, on_guess=on_guess)
     stop = asyncio.Event()
     ctx = TurnContext(device, turn_id, prewarmer, loop)
     # `/process` (firmware cũ): toàn bộ lượt trong một request HTTP, không mở live.
@@ -164,7 +182,9 @@ async def run(
     prewarmer.live_ok = not single_shot
     ctx.gen = pending_action.generation(device) if gen is None else gen
     ef = _EarlyFinal() if segmenter is not None and config.VAD_EARLY_FINAL else None
-    partials = loop.create_task(_partial_loop(transcriber, early, stop, ctx, ef))
+    partials = loop.create_task(_partial_loop(transcriber, early, stop, ctx, ef, audit))
+    text = ""
+    failure = None
     attempt_id: str | None = None
     decision: Decision | None = None
 
@@ -182,10 +202,27 @@ async def run(
                 logger.exception("v2 turn %s: chốt sớm lỗi, làm lại", turn_id)
                 ef.key = None
 
+        level = transcriber.level_dbfs()
+        if audit is not None:
+            audit.event("vad", span=transcriber.span_key() if segmenter is not None else None, level_dbfs=level)
+
         if not transcriber.has_speech:
-            text, decision = "", Decision("", source="no_speech")  # không tiếng: khỏi giải, khỏi Gemma
-            t_final = t_intent = time.monotonic()
-        elif ef is not None and ef.decision is not None and ef.key == transcriber.span_key():
+            # VAD không thấy tiếng. Im thật -> no_speech ngay; có âm (VAD bỏ sót lời méo qua loa/mic) -> giải cả đoạn,
+            # chỉ nhận khi đủ tin cậy. Đang nhạc/dẫn đường thì giữ "bấm không lời = dừng", không đoán chữ từ ồn.
+            text = ""
+            if config.STT_VAD_FALLBACK and segmenter is not None and not button_stop:
+                text = await asyncio.to_thread(transcriber.fallback)
+                if transcriber.fallback_info is not None:
+                    heard, mean_lp, ok = transcriber.fallback_info
+                    if audit is not None:
+                        audit.event("stt_fallback", text=heard, mean_log_prob=mean_lp, accepted=ok)
+                    logger.info("v2 turn %s: VAD báo im, giải cả đoạn -> '%s' (log-prob TB %s) %s", turn_id, heard,
+                                "-" if mean_lp is None else f"{mean_lp:.2f}", "nhận" if ok else "bỏ")
+            t_final = time.monotonic()
+            decision = await early.decide(text) if text else Decision("", source="no_speech")
+            t_intent = time.monotonic()
+        elif ef is not None and ef.decision is not None and ef.key == transcriber.span_key() \
+                and not stt_filter.is_noise(ef.text):
             text, decision = ef.text, ef.decision  # không có tiếng mới từ lúc chốt sớm
             t_final = t_intent = time.monotonic()
             logger.info("v2 turn %s: dùng bản chốt sớm", turn_id)
@@ -194,16 +231,29 @@ async def run(
                 _discard_speculation(ctx)
             text = await transcriber.final_async()
             t_final = time.monotonic()
-            _speculate(ctx, early, text)
-            decision = await early.decide(text)
+            if stt_filter.is_noise(text):
+                # "Đây"/"Đấy" bịa từ tạp âm: không cho vào bộ phân loại (từng ra music_play -> "Mở nhạc phải không?").
+                logger.info("v2 turn %s: bỏ chữ STT không có nội dung '%s'", turn_id, text)
+                if audit is not None:
+                    audit.event("stt_filtered", text=text)
+                text, decision = "", Decision("", source="no_speech")
+            else:
+                _speculate(ctx, early, text)
+                decision = await early.decide(text)
             t_intent = time.monotonic()
 
+        if audit is not None:
+            audit.event("stt_final", text=text)
         reply = None
         if button_stop and (decision.source == "no_speech" or not text.strip()):
             reply = _bypass(device, device_state)  # chỉ bấm nút, không nói: dừng nhạc/chỉ đường
             if reply is not None:
                 decision = Decision(reply.intent, source="bypass")
                 logger.info("v2 turn %s: bấm nút không lời -> %s", turn_id, reply.intent)
+        if audit is not None:
+            audit.event("decision", intent=decision.intent, lane=decision.lane, mode=decision.ocr_mode,
+                        source=decision.source, backend=decision.backend, confidence=decision.confidence,
+                        needs_web=decision.needs_web, followup=decision.followup)
         attempt_id = usage_turn.begin(
             device, released, transport=transport, glasses=glasses, has_speech=transcriber.has_speech,
         )
@@ -219,6 +269,9 @@ async def run(
         ctx.cancel_speculation()  # phần chạy trước mà router không dùng tới
     except BaseException as exc:
         cancelled = isinstance(exc, asyncio.CancelledError)
+        failure = "cancelled" if cancelled else "error"
+        if audit is not None:
+            audit.event(failure, **({} if cancelled else {"type": type(exc).__name__, "message": str(exc)}))
         if cancelled:
             if on_cancel is not None:
                 on_cancel()  # phiên WS biết lượt này bị huỷ giữa chừng (lượt mới/cancel/ngắt)
@@ -238,6 +291,17 @@ async def run(
     finally:
         early.cancel()
         transcriber.cancel_prefetch()
+        if audit is not None:
+            # Giữ cả phần audio đã nhận khi lượt bị cắt giữa chừng.
+            audit.save_pcm16("input.wav", transcriber.pcm16(), transcriber.rate)
+            if not audit.has("image.jpg"):
+                entry = image_buffer.get(device, turn_id)
+                if entry is not None:
+                    audit.save("image.jpg", entry.jpeg)
+            if failure is not None and transport != "ws":
+                audit.index({"transport": transport, "transcript": text, "outcome": failure,
+                             "intent": decision.intent if decision else "", "lane": decision.lane if decision else "",
+                             "cues": [], "speech": None})
 
     prewarmer.discard(keep=reply.live_token)
     reply.intent = reply.intent or decision.intent
@@ -254,7 +318,16 @@ async def run(
         "route_s": t_route - t_intent,
         "release_to_reply_s": t_route - released,
     }
-    level = transcriber.level_dbfs()
+    if audit is not None:
+        # Speech có thể là generator của LLM, chỉ luồng TTS được kéo nó.
+        speech = list(reply.speech) if isinstance(reply.speech, (list, tuple)) else None
+        audit.event("reply", intent=reply.intent, lane=reply.lane, cues=reply.cues, live=reply.live,
+                    speech=speech, params=reply.params, outcome=reply.outcome, error_code=reply.error_code,
+                    reprompt=reply.reprompt)
+        audit.event("timings", **timings)
+        if transport != "ws":
+            audit.index({"transport": transport, "transcript": text, "intent": reply.intent,
+                         "lane": reply.lane, "cues": reply.cues, "speech": speech})
     logger.info(
         "v2 turn %s | nghe='%s' -> %s/%s (%s) | mức=%s dBFS (rms, đỉnh) | audio=%.2fs upload=%.2fs final_stt=%.3fs "
         "intent=%.3fs route=%.3fs nhả->quyết=%.3fs cues=%s live=%s",

@@ -154,6 +154,19 @@ def decode_samples(samples: np.ndarray, hotwords=None) -> str:
     return stream.result.text
 
 
+def decode_scored(samples: np.ndarray, hotwords=None) -> tuple[str, float | None]:
+    """Như `decode_samples` + log-prob trung bình các token (`None` khi model không trả `ys_log_probs`)."""
+    recognizer = _load_asr()
+    if hotwords and _biasing and config.STT_USER_HOTWORDS:
+        stream = recognizer.create_stream("\n".join(hotwords))
+    else:
+        stream = recognizer.create_stream()
+    stream.accept_waveform(_TARGET_SAMPLE_RATE, samples)
+    recognizer.decode_stream(stream)
+    probs = list(getattr(stream.result, "ys_log_probs", None) or ())
+    return stream.result.text, (float(np.mean(probs)) if probs else None)
+
+
 _TARGET_SAMPLE_RATE = 16000
 
 

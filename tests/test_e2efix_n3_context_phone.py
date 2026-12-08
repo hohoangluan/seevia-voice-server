@@ -223,9 +223,12 @@ def test_unknown_contact_reprompts_without_post(glasses, monkeypatch, name, choi
         return {"contact": choice, "contact_heard": name}
 
     monkeypatch.setattr(llm, "complete_tool", extract)
-    reply, _ = asyncio.run(submit(f"Gọi cho {name}", "contact_call"))
-    assert reply.params == {}
-    assert reply.cues == ["ask_contact_name"]
+    reply, spoken = asyncio.run(submit(f"Gọi cho {name}", "contact_call"))
+    assert not reply.params
+    if choice == phone_tools.NO_CONTACT:  # nghe rõ tên nhưng danh bạ không có: nói thẳng, không hỏi như chưa nghe
+        assert spoken == [f"Danh bạ chưa có {name}. Bạn muốn gọi cho ai?"]
+    else:
+        assert reply.cues == ["ask_contact_name"]
     assert reply.on_audio_start is None
     assert posts == []
 

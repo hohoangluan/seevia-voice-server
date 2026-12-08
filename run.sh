@@ -13,6 +13,12 @@ WEB=${WEB:-1}
 WEB_PORT=${WEB_PORT:-18443}
 WEB_LOG=storage/demo-web.log
 WEB_LOCAL_PORT=${WEB_LOCAL_PORT:-18080}
+# Kính có token RIÊNG (VISIONCARE_DEVICE_TOKENS) thì token chung .env bị từ chối (4401) khi xem/đóng vai kính đó:
+# trang demo phải mang token riêng. WEB_DEVICE=... để đổi kính, WEB_TOKEN_FILE= (rỗng) để dùng token chung.
+WEB_DEVICE=${WEB_DEVICE:-glasses-123}
+WEB_TOKEN_FILE=${WEB_TOKEN_FILE-$HOME/.config/seevia/$WEB_DEVICE.token}
+WEB_ARGS=()
+[ -n "$WEB_TOKEN_FILE" ] && [ -r "$WEB_TOKEN_FILE" ] && WEB_ARGS=(--token-file "$WEB_TOKEN_FILE" --device "$WEB_DEVICE")
 
 case "${1:-start}" in
   stop)
@@ -45,6 +51,10 @@ fi
 
 mkdir -p storage
 echo "Bật server trên GPU $GPU, cổng $PORT, venv $VENV, log: $LOG"
+# Giữ log của tiến trình cũ để còn đối chiếu lỗi sau khi bật lại.
+if [ -s "$LOG" ]; then
+  mv "$LOG" "$LOG.$(date +%Y%m%d-%H%M%S)" || exit 1
+fi
 CUDA_VISIBLE_DEVICES=$GPU ONNX_DEVICE=cuda nohup "$PY" -m uvicorn app:app \
   --host 127.0.0.1 --port "$PORT" --loop uvloop --http httptools --ws-max-size 2100000 > "$LOG" 2>&1 &
 pid=$!
@@ -62,11 +72,11 @@ echo "Server lộ ra ngoài qua tunnel — test xong nhớ ./run.sh stop"
 if [ "$WEB" = 1 ]; then
   fuser -k "$WEB_PORT/tcp" >/dev/null 2>&1 || true   # bật lại để luôn trỏ đúng server vừa bật
   nohup "$PY" demo-web/serve.py --lan --port "$WEB_PORT" \
-    --upstream "http://127.0.0.1:$PORT" > "$WEB_LOG" 2>&1 &
+    --upstream "http://127.0.0.1:$PORT" "${WEB_ARGS[@]}" > "$WEB_LOG" 2>&1 &
   # Bản http chỉ nghe localhost cho VS Code forward cổng (localhost vẫn cho camera/micro, khỏi cảnh báo chứng chỉ).
   fuser -k "$WEB_LOCAL_PORT/tcp" >/dev/null 2>&1 || true
   nohup "$PY" demo-web/serve.py --port "$WEB_LOCAL_PORT" \
-    --upstream "http://127.0.0.1:$PORT" > "$WEB_LOG.local" 2>&1 &
+    --upstream "http://127.0.0.1:$PORT" "${WEB_ARGS[@]}" > "$WEB_LOG.local" 2>&1 &
   echo "Trang demo qua VS Code forward: http://localhost:$WEB_LOCAL_PORT"
   for _ in $(seq 1 20); do fuser "$WEB_PORT/tcp" >/dev/null 2>&1 && break; sleep 0.5; done
   if fuser "$WEB_PORT/tcp" >/dev/null 2>&1; then

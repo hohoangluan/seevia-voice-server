@@ -372,7 +372,9 @@ def _tool_contact_params(intent: str, text: str, reply: dict, book: list[str] | 
     if intent == "contact_call" and _shared_contact_alias(heard, groups):
         return {"contact_name": heard}  # AB hỏi chọn người theo danh bạ hiện tại.
     if chosen == phone_tools.NO_CONTACT or chosen not in book:
-        return {}
+        # Nghe rõ tên nhưng danh bạ không có ("gọi cho mẹ" khi chỉ có "em iu"): báo thẳng thay vì hỏi "gọi cho ai?"
+        # như thể không nghe thấy tên. Khoá riêng, `final_router._lane_d` lấy ra; không bao giờ tới AB.
+        return {UNKNOWN_CONTACT: heard}
     target = _matching_contact(chosen, groups, allow_phon=False)
     if len(target) != 1 or _matching_contact(heard, groups) != target:
         return {}
@@ -380,6 +382,14 @@ def _tool_contact_params(intent: str, text: str, reply: dict, book: list[str] | 
     if _matching_contact(fixed["contact_name"], groups, allow_phon=False) != target:
         fixed["contact_name"] = chosen if fixed["contact_name"] == heard else ""
     return fixed if fixed["contact_name"] else {}
+
+
+UNKNOWN_CONTACT = "_unknown_contact"
+
+
+def unknown_contact_question(intent: str, name: str) -> str:
+    verb = "nhắn" if intent == "message_send" else "gọi"
+    return f"Danh bạ chưa có {name}. Bạn muốn {verb} cho ai?"
 
 
 def _extracted_values(intent: str, reply: dict) -> dict:

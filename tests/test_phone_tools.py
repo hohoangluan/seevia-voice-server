@@ -87,3 +87,56 @@ def test_extract_uses_only_instant_book_for_tool(monkeypatch, book):
         assert await asyncio.wait_for(phone.extract("contact_call", "gọi chị Hoa"), 0.1) == {"contact_name": "chị Hoa"}
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("said, heard, contact, want", [
+    ("gọi út anh", "út anh", "anh Tâm", {}),
+    ("gọi út anh", "út anh", "út", {}),
+    ("gọi chị hoa", "chị hoa", "Chị Hoa", {"contact_name": "chị hoa"}),
+    ("gọi chi hoa", "chi hoa", "Chị Hoa", {"contact_name": "chi hoa"}),
+    ("gọi bà ngoại", "bà ngoại", "KHÔNG_CÓ", {}),
+    ("gọi bà ngoại", "mẹ", "mẹ", {}),
+    ("gọi chị Ba", "chị Ba", "Chị Hoa", {"contact_name": "chị Ba"}),
+    ("gọi chú Sơn", "chú Sơn", "chú Xơn", {}),
+    ("gọi số của chị Hoa", "số của chị Hoa", "Chị Hoa", {"contact_name": "chị Hoa"}),
+    ("gọi thuỷ", "thuỷ", "thủy", {}),
+])
+def test_contact_tool_checks_heard_and_book(monkeypatch, said, heard, contact, want):
+    import asyncio
+
+    groups = [("Chị Hoa", "chị Ba"), ("út",), ("anh Tâm",), ("mẹ",), ("chú Sơn",), ("chú Xơn",), ("thủy",), ("thụy",)]
+
+    async def tool(messages, spec):
+        return {"contact": contact, "contact_heard": heard}
+
+    monkeypatch.setattr(phone.config, "LLM_EXTRACT_TOOLS", True)
+    monkeypatch.setattr(phone.contacts, "cached_names", lambda: [n for group in groups for n in group])
+    monkeypatch.setattr(phone.contacts, "cached_groups", lambda: groups, raising=False)
+    monkeypatch.setattr(phone.llm, "complete_tool", tool)
+    assert asyncio.run(phone.extract("contact_call", said)) == want
+
+
+def test_unverified_contact_reprompts_before_scheduling(monkeypatch):
+    import asyncio
+
+    from pipeline import final_router
+    from pipeline.intent_early import Decision
+
+    async def tool(messages, spec):
+        return {"contact": "Anh Tâm", "contact_heard": "út anh"}
+
+    monkeypatch.setattr(phone.config, "LLM_EXTRACT_TOOLS", True)
+    monkeypatch.setattr(phone.contacts, "cached_names", lambda: ["Anh Tâm"])
+    monkeypatch.setattr(phone.llm, "complete_tool", tool)
+    monkeypatch.setattr(final_router, "_call_blocker", lambda ctx: None)
+
+    async def run():
+        ctx = final_router.TurnContext("kinh-thu-tool", "t", None, asyncio.get_running_loop())
+        decision = Decision("contact_call", backend="gemma", confidence=1.0, confidence_known=True)
+        return await final_router._lane_d(ctx, decision, "gọi út anh")
+
+    result = asyncio.run(run())
+    assert result.cues == ["ask_contact_name"]
+    assert result.reprompt == ["missing_slot"]
+    assert not result.awaits_action
+    assert phone.take_pending("kinh-thu-tool") == ("contact_call", "contact_name")

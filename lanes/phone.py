@@ -158,8 +158,11 @@ _TEXT_FILLER = {"lời", "nhắn", "tin", "nhé", "nha", "nhá", "giúp", "giùm
 
 
 def _contact_keys(book: list[str]) -> tuple[set[str], set[str]]:
-    exact = {" ".join(re.sub(r"[^\w\s]", " ", unicodedata.normalize("NFC", n).lower()).split()) for n in book}
-    return exact, {_fold(n) for n in book}
+    return {_contact_key(n) for n in book}, {_fold(n) for n in book}
+
+
+def _contact_key(name: str) -> str:
+    return " ".join(re.sub(r"[^\w\s]", " ", unicodedata.normalize("NFC", name).lower()).split())
 
 
 def repair(intent: str, params: dict, book: list[str] | None) -> dict:
@@ -234,11 +237,14 @@ async def extract(intent: str, text: str) -> dict:
     # Làm mới cache song song. Khi tool trả kết quả chỉ dùng ảnh chụp cache lúc gửi tool.
     book_task = asyncio.create_task(contacts.names()) if uses_contacts and not book else None
     if config.LLM_EXTRACT_TOOLS:
-        reply = await _tool_args(intent, text, book)
+        tool_book = book if config.CONTACT_CHANNEL != "sim" else None
+        groups = contacts.cached_groups() if tool_book else []
+        reply = await _tool_args(intent, text, tool_book)
         if reply is not None:
             if uses_contacts:
-                reply["contact_name"] = reply["contact_heard"]
-            params.update(repair(intent, _extracted_values(intent, reply), book))
+                params.update(_tool_contact_params(intent, text, reply, tool_book, groups))
+            else:
+                params.update(_extracted_values(intent, reply))
             logger.info("làn D %s: tool (%.0f ms)", intent, (time.monotonic() - started) * 1000)
             return params
 
@@ -281,6 +287,42 @@ async def _tool_args(intent: str, text: str, book: list[str] | None) -> dict | N
     ):
         return None
     return args
+
+
+def _matching_contact(name: str, groups: list[tuple[str, ...]], *, allow_phon: bool = True) -> set[int]:
+    # Giống AB: khớp có dấu ưu tiên trước. Gần âm chỉ dùng khi các mức chặt hơn đều rỗng.
+    for normalize in (_contact_key, _fold, hearfix.phon) if allow_phon else (_contact_key, _fold):
+        key = normalize(name)
+        if not key:
+            return set()
+        matched = {i for i, group in enumerate(groups) if any(normalize(alias) == key for alias in group)}
+        if matched:
+            return matched
+    return set()
+
+
+def _tool_contact_params(intent: str, text: str, reply: dict, book: list[str] | None,
+                         groups: list[tuple[str, ...]]) -> dict:
+    heard, chosen = reply["contact_heard"], reply.get("contact", "")
+    # Trả slot trống để final_router đi đúng luồng hỏi tên, trước khi đọc lại hoặc xếp hành động.
+    if not heard.strip() or chosen == phone_tools.NO_CONTACT:
+        return {}
+    found = _extracted_values(intent, {**reply, "contact_name": heard})
+    if not book:
+        return repair(intent, found, None)
+    if chosen not in book:
+        return {}
+    groups = groups or [(name,) for name in book]
+    heard = repair(intent, found, None).get("contact_name", "")
+    if not _fold(heard) or f" {_fold(heard)} " not in f" {_fold(text)} ":
+        return {}
+    target = _matching_contact(chosen, groups, allow_phon=False)
+    if len(target) != 1 or _matching_contact(heard, groups) != target:
+        return {}
+    fixed = repair(intent, found, book)
+    if _matching_contact(fixed["contact_name"], groups, allow_phon=False) != target:
+        fixed["contact_name"] = chosen if fixed["contact_name"] == heard else ""
+    return fixed if fixed["contact_name"] else {}
 
 
 def _extracted_values(intent: str, reply: dict) -> dict:
@@ -530,9 +572,7 @@ _OFFER_TTL_S = 60.0
 
 def _fold(text: str) -> str:
     """Chữ thường, bỏ dấu và dấu câu: "Mẹ Lan" == "me lan" (STT hay rơi dấu)."""
-    text = unicodedata.normalize("NFD", (text or "").lower().replace("đ", "d"))
-    text = "".join(c for c in text if unicodedata.category(c) != "Mn")
-    return " ".join(re.sub(r"[^\w\s]", " ", text).split())
+    return hearfix.fold(text)
 
 
 def set_pending_choice(device: str, intent: str, candidates: list[str], keep: dict | None = None) -> None:

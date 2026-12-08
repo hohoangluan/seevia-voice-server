@@ -16,19 +16,20 @@ logger = logging.getLogger("blind_assist")
 
 _TTL_S = 300.0
 _FAIL_RETRY_S = 30.0
-_cache: dict[str, tuple[list[str] | None, float]] = {}
+_cache: dict[str, tuple[list[str] | None, float, list[tuple[str, ...]]]] = {}
 
 
 def reset() -> None:
     _cache.clear()
 
 
-def _flatten(rows: list[dict]) -> list[str]:
-    out: list[str] = []
+def _groups(rows: list[dict]) -> list[tuple[str, ...]]:
+    out = []
     for row in rows or ():
-        for name in (row.get("display_name"), *(row.get("aliases") or ())):
-            if isinstance(name, str) and name.strip() and name.strip() not in out:
-                out.append(name.strip())
+        names = tuple(dict.fromkeys(name.strip() for name in (row.get("display_name"), *(row.get("aliases") or ()))
+                                    if isinstance(name, str) and name.strip()))
+        if names:
+            out.append(names)
     return out
 
 
@@ -49,6 +50,12 @@ def cached_names(device: str | None = None) -> list[str] | None:
     return None
 
 
+def cached_groups(device: str | None = None) -> list[tuple[str, ...]]:
+    """Tên và bí danh theo người, cùng TTL với danh bạ dùng để tạo enum."""
+    hit = _cache.get(device or device_ctx.current.get())
+    return hit[2] if hit is not None and time.monotonic() - hit[1] < _TTL_S else []
+
+
 async def names(device: str | None = None, timeout: float = 1.0) -> list[str] | None:
     """Tên + bí danh (theo thứ tự ưu tiên của AB); `None` khi chưa lấy được."""
     device = device or device_ctx.current.get()
@@ -64,12 +71,14 @@ async def names(device: str | None = None, timeout: float = 1.0) -> list[str] | 
     except Exception:  # noqa: BLE001
         logger.info("danh bạ AB chưa lấy được")
         stale = hit[0] if hit is not None else None
-        _cache[device] = (stale, now if stale is None else hit[1])
+        if stale is None:
+            _cache[device] = (None, now, [])
         return stale
     finally:
         device_ctx.current.reset(token)
-    found = _flatten(rows)
-    _cache[device] = (found, now)
+    groups = _groups(rows)
+    found = list(dict.fromkeys(name for group in groups for name in group))
+    _cache[device] = (found, now, groups)
     _set_hotwords(found)
     return found
 

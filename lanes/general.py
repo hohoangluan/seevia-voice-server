@@ -133,6 +133,12 @@ async def answer(intent: str, text: str, image: bytes | None = None,
                  search: list[dict] | None = None, search_failed: bool = False, *,
                  history: list[dict] | None = None) -> AsyncIterator[str]:
     started = time.monotonic()
+    if intent == "chat" and not search:
+        local = chat.clock_answer(text)
+        if local:
+            logger.info("làn A chat: trả lời giờ/ngày tại chỗ")
+            yield local + "\n"
+            return
     size = 0
     stream = llm.stream_chat(messages(intent, text, image, search, search_failed, history=history))
     async for piece in short_first_sentence(_stop_on_loop(stream)):

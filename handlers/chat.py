@@ -1,4 +1,5 @@
 import logging
+import re
 import threading
 import time
 from collections.abc import Iterator
@@ -266,6 +267,26 @@ def _now_text() -> str:
         f"{now.hour} giờ {now.minute} phút, {_WEEKDAYS[now.weekday()]} "
         f"ngày {now.day} tháng {now.month} năm {now.year}"
     )
+
+
+# Hỏi giờ/ngày trần (không kèm nơi khác, không hỏi giờ mở cửa...): trả lời tại chỗ, không cần LLM — nhanh hơn
+# ~1 s (đường 9router) và vẫn đúng khi LLM lỗi. Câu có thêm chi tiết đi LLM như cũ (đã có giờ trong prompt).
+_CLOCK_LEAD = r"(?:(?:cho (?:tôi|mình|em|con) hỏi|bạn ơi|ơi|xin hỏi)\s+)?"
+_CLOCK_TAIL = r"(?:\s+(?:rồi|nhỉ|vậy|thế|ạ|nhé|bạn|đấy|đó))*"
+_CLOCK_TIME = re.compile(_CLOCK_LEAD + r"(?:(?:bây giờ|giờ|hiện tại|hiện giờ)\s+)?(?:là\s+)?mấy giờ" + _CLOCK_TAIL)
+_CLOCK_DATE = re.compile(
+    _CLOCK_LEAD + r"hôm nay\s+(?:là\s+)?(?:(?P<wd>thứ)\s+mấy|ngày\s+(?:mấy|bao nhiêu))" + _CLOCK_TAIL)
+
+
+def clock_answer(text: str, now: datetime | None = None) -> str | None:
+    """Câu trả lời giờ/ngày khi `text` CHỈ hỏi giờ hoặc ngày hôm nay; còn lại `None` (đi LLM như cũ)."""
+    norm = " ".join(re.sub(r"[?.!,]", " ", (text or "").lower()).split())
+    now = now or datetime.now()
+    if _CLOCK_TIME.fullmatch(norm):
+        return f"Bây giờ là {now.hour} giờ {now.minute} phút."
+    if _CLOCK_DATE.fullmatch(norm):
+        return f"Hôm nay là {_WEEKDAYS[now.weekday()]}, ngày {now.day} tháng {now.month} năm {now.year}."
+    return None
 
 
 def _recent_turns() -> list[tuple[str, str]]:

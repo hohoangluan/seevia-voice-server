@@ -364,3 +364,58 @@ def test_gemma_on_when_fallback_or_partial_route(monkeypatch, alt):
     monkeypatch.setattr(client.config, "LLM_FALLBACK", False)
     monkeypatch.setattr(client.config, "LLM_ROUTE", "answer=alt")
     assert not client.gemma_off()
+
+
+def test_complete_tool_forces_one_alt_function(monkeypatch, alt, calls):
+    from lanes.phone_tools import tool_for
+
+    monkeypatch.setattr(client.config, "LLM_ROUTE", "extract=alt")
+    tool = tool_for("nav_start")
+
+    def handler(req):
+        assert _is_alt(req)
+        body = json.loads(req.content)
+        assert body["stream"] is False
+        assert body["tools"] == [tool]
+        assert body["tool_choice"] == {"type": "function", "function": {"name": "nav_start"}}
+        return httpx.Response(200, json={"choices": [{"message": {"tool_calls": [{
+            "type": "function",
+            "function": {"name": "nav_start", "arguments": '{"destination":"Chợ Rẫy"}'},
+        }]}}]})
+
+    _mock(monkeypatch, handler)
+    assert asyncio.run(client.complete_tool([client.user_message("chỉ đường")], tool)) == {"destination": "Chợ Rẫy"}
+    assert [(c["provider"], c["purpose"]) for c in calls] == [("9router", "extract")]
+
+
+@pytest.mark.parametrize("status, choices", [
+    (400, []),
+    (200, []),
+    (200, [{"message": {"content": "không có tool"}}]),
+    (200, [{"message": {"tool_calls": [{"function": {"name": "ride_quote", "arguments": "{}"}}]}}]),
+    (200, [{"message": {"tool_calls": [{"function": {"name": "nav_start", "arguments": "{..."}}]}}]),
+    (200, [{"message": {"tool_calls": [{"function": {"name": "nav_start", "arguments": "[]"}}]}}]),
+])
+def test_complete_tool_unusable_reply_returns_none(monkeypatch, alt, calls, status, choices):
+    from lanes.phone_tools import tool_for
+
+    monkeypatch.setattr(client.config, "LLM_ROUTE", "extract=alt")
+    seen = []
+
+    def handler(req):
+        seen.append(req.url.host)
+        return httpx.Response(status, json={"choices": choices})
+
+    _mock(monkeypatch, handler)
+    assert asyncio.run(client.complete_tool([client.user_message("chỉ đường")], tool_for("nav_start"))) is None
+    assert seen == ["localhost"]
+
+
+def test_complete_tool_skips_primary_route(monkeypatch, alt):
+    from lanes.phone_tools import tool_for
+
+    def handler(req):
+        pytest.fail("Không gửi tool sang primary hoặc alt dự phòng")
+
+    _mock(monkeypatch, handler)
+    assert asyncio.run(client.complete_tool([client.user_message("chỉ đường")], tool_for("nav_start"))) is None

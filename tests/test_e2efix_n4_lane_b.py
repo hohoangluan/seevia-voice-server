@@ -177,6 +177,6 @@ def test_money_choice_prompt_distinguishes_empty_and_uncertain():
 
 def test_money_no_money_has_separate_confidence_and_keeps_denom_threshold():
     assert config.MONEY_MIN_PROB == 0.999
-    assert read_money.say("không có tiền", 0.9, config.MONEY_MIN_PROB) == "Mình không thấy tờ tiền nào."
+    assert read_money.say("không có tiền", 0.9, config.MONEY_MIN_PROB) == read_money.NO_MONEY
     assert read_money.say("không có tiền", 0.1, config.MONEY_MIN_PROB) == read_money.UNSURE
     assert read_money.say("50 nghìn đồng", 0.9989, config.MONEY_MIN_PROB) == read_money.UNSURE

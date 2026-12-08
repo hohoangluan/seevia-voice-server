@@ -69,7 +69,7 @@ def choice_messages(image: bytes) -> list[dict]:
     )
     return [{"role": "system", "content": general._VISION_SYSTEM}, llm.user_message(text, image)]
 
-NO_MONEY = "Mình không thấy tờ tiền nào."
+NO_MONEY = "Mình không thấy tờ tiền nào. Bạn đưa tờ tiền ra trước kính, cách khoảng một gang tay."
 UNSURE = "Chưa đọc rõ mệnh giá. Bạn lật mặt có số to về phía kính và giữ yên tay."
 # Chỉ áp dụng cho nhãn không có tiền. Mệnh giá vẫn dùng ngưỡng của lượt đọc.
 _NO_MONEY_MIN_PROB = 0.6

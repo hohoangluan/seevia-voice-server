@@ -35,3 +35,54 @@ def test_google_without_key_not_available(monkeypatch):
     monkeypatch.setattr(config, "CLEF_PROVIDER", "google")
     monkeypatch.setattr(config, "DECISION_API_KEY", "")
     assert not client.available()
+
+
+def test_recent_and_followup_for_both_providers(monkeypatch):
+    from pipeline import conversation
+
+    recent = [
+        conversation.Turn(0, "money", "B", "x", "bỏ lượt này"),
+        conversation.Turn(1, "ocr", "B", "đọc văn bản", "", "Biển thử với dòng dài " * 100),
+        conversation.Turn(2, "space", "A", "tả cảnh", "Có ghế ở trái.\nCó bàn ở phải."),
+    ]
+    for provider in ("cloudflare", "google"):
+        monkeypatch.setattr(config, "CLEF_PROVIDER", provider)
+        payload = client._payload("còn cái bên trái?", {}, recent)
+        state = json.loads(payload["input"]) if provider == "google" else payload["state"]
+        summary = state["lượt_trước"]
+        assert len(summary) == 2 and summary[-1].startswith("space:")
+        assert "\n" not in "".join(summary)
+        assert len(json.dumps(summary, ensure_ascii=False)) <= 900
+        assert payload["questions"]["followup"]["type"] == "noul"
+
+
+def test_missing_or_invalid_followup_preserves_intent(monkeypatch):
+    import asyncio
+
+    class Response:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"answers": {
+                "intent": {"choice": "chat", "confidence": 0.9},
+                **extra,
+            }}
+
+    class Client:
+        async def post(self, *args, **kwargs):
+            return Response()
+
+    monkeypatch.setattr(config, "CLEF_PROVIDER", "google")
+    monkeypatch.setattr(config, "DECISION_API_KEY", "test")
+    monkeypatch.setattr(client, "_get_client", Client)
+    for extra, expected in (
+        ({}, None),
+        ({"followup": {"noul": "sai"}}, None),
+        ({"followup": {"noul": float("nan")}}, None),
+        ({"followup": {"noul": 0}}, 0.0),
+        ({"followup": {"noul": 0.85}}, 0.85),
+    ):
+        result = asyncio.run(client.classify("hỏi thử"))
+        assert result.intent == "chat"
+        assert result.followup == expected

@@ -154,6 +154,7 @@ class Decision:
     backend: str = ""
     # False: Gemma không trả logprobs nên `confidence` là giả định (xem ClefResult.confidence_known).
     confidence_known: bool = True
+    followup: float | None = None
 
     @property
     def lane(self) -> str:
@@ -245,7 +246,7 @@ class EarlyIntent:
             if intent != "ride_quote" and _EXPLICIT_RIDE_TRIP.search(text.strip().lower()):
                 # Model chấm nhãn khác: đưa vào đúng câu hỏi đặt xe, không mượn điểm nhãn cũ để chạy lệnh.
                 return Decision("ride_quote", source="keyword-corrected", confidence_known=False,
-                                seconds=time.monotonic() - started)
+                                seconds=time.monotonic() - started, followup=result.followup)
             # Luật từ khoá chắc hơn model ở chế độ OCR ("tóm tắt", "đọc lại" nói thẳng ra).
             if result.intent == "ocr" and rule is not None and rule[0] == "ocr":
                 mode = rule[1]
@@ -260,6 +261,7 @@ class EarlyIntent:
                 result.confidence, time.monotonic() - started,
                 backend=getattr(result, "source", "") or "",
                 confidence_known=getattr(result, "confidence_known", True),
+                followup=getattr(result, "followup", None),
             )
 
         if rule is not None:

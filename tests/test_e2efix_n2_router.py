@@ -100,8 +100,9 @@ def test_n22_negation_and_conflict_never_enable(ctx, text):
 
 
 def test_n22_decision_off_idle_without_verb(ctx):
+    # Thiếu động từ: không khẳng định chiều nào (STT hay nghe "Bật" thành "Mất"), hỏi lại.
     reply = asyncio.run(final_router.route(ctx, label("alert_off"), "Cảnh báo"))
-    assert list(reply.speech) == ["Cảnh báo đang tắt rồi"]
+    assert list(reply.speech) == [final_router.ALERT_CHOICE]
     assert reply.live is None
     ctx.prewarmer.session.assert_not_called()
 

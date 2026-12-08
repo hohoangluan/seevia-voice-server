@@ -207,7 +207,8 @@ async def _route_alert(ctx: TurnContext, d: Decision, text: str) -> Reply | None
     if starts_on and not conflict:
         return await _lane_c(ctx, Decision("alert_on"), text)
     if not conflict:
-        if not alerting and (starts_off or (d.intent == "alert_off" and (negation or not (on or off)))):
+        # Không có động từ rõ ("Mất cảnh báo": STT hay nghe "Bật" thành "Mất") thì hỏi lại, đừng khẳng định chiều nào.
+        if not alerting and (starts_off or (d.intent == "alert_off" and negation)):
             return Reply(speech=[ALERT_ALREADY_OFF], intent="alert_off", lane="C")
         if starts_off:
             return await _lane_c(ctx, Decision("alert_off"), text)

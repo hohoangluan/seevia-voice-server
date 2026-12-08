@@ -58,7 +58,7 @@ def test_bare_alert_word_while_alerting_asks_instead_of_rearming(text):
 @pytest.mark.parametrize("text, model_intent, prompt", [
     ("Cảnh báo", "alert_on", "Bạn muốn bật hay tắt cảnh báo?"),
     ("Cảnh báo vật cản", "hazard", "Bạn muốn bật hay tắt cảnh báo?"),
-    ("Mất cảnh báo vật cản", "alert_off", "Cảnh báo đang tắt rồi"),
+    ("Mất cảnh báo vật cản", "alert_off", "Bạn muốn bật hay tắt cảnh báo?"),
 ])
 def test_bare_alert_word_while_off_does_not_turn_it_on(text, model_intent, prompt):
     reply = _route(text, model_intent, {"alerting": False})

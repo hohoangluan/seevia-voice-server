@@ -58,13 +58,17 @@ _FEATURE_WORDS = re.compile(
 )
 _FEATURE_HOW = re.compile(
     r"^(?:làm sao để|làm thế nào để|cách|các bước để|khi nào (?:thì )?nên)\b"
-    r"|\b(?:bằng cách nào|thế nào|ra sao|là gì|để làm gì|thì sao)(?: vậy| ạ)?$"
+    r"|\b(?:bằng cách nào|thế nào|ra sao|để làm gì|thì sao)(?: vậy| ạ)?$"
+    # "là gì" chỉ khi hỏi về tính năng: "Tin nhắn mới là gì?" là lệnh đọc tin.
+    r"|\b(?:tính năng|chức năng|chế độ|cảnh báo(?: vật cản)?)\b.*\blà gì(?: vậy| ạ)?$"
 )
+# Hỏi khả năng của KÍNH ("Kính có đọc được tin nhắn không?"). Câu chủ ngữ người dùng ("Tôi gọi cho mẹ được
+# không?") là lời nhờ lịch sự, và "Kính có tin nhắn mới không" là lệnh đọc tin: đều không thuộc đây.
 _FEATURE_CAN = re.compile(
-    r"^(?:(?:kính|nó|máy|thiết bị)(?: này| của tôi)? có\b|"
+    r"^(?:(?:kính|nó|máy|thiết bị)(?: này| của tôi)? "
+    r"(?:có thể|có hỗ trợ|có biết|có tính năng|có chức năng|có (?:\w+ ){1,6}?được)\b|"
     r"(?:tính năng|chức năng|chế độ)\b.+\bcó\b|"
-    r"(?:(?:tôi|mình|em) )?(?:dùng|sử dụng|có thể nhờ) kính\b|"
-    r"(?:tôi|mình|em) (?:có thể )?(?:bật|tắt|mở|gọi|nhắn|đọc|đặt)\b)"
+    r"(?:(?:tôi|mình|em) )?(?:dùng|sử dụng|có thể nhờ) kính\b)"
     r".*\bkhông(?: ạ)?$"
 )
 _FEATURE_IF = re.compile(r"^nếu\b.+\bthì\b")

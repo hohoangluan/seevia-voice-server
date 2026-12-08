@@ -7,12 +7,62 @@ làm chiều ngược lại cho WebSocket: TTS + nén ADPCM ở thread, khối r
 
 import asyncio
 import concurrent.futures
+import contextlib
+import re
 import threading
 from collections.abc import AsyncIterator, Iterable, Iterator
 
 from pipeline import device_ctx, tts
 
 _DONE = object()
+_MODEL_TAG = re.compile(r"</?[A-Z_]{3,}>")
+_TAG_PREFIX = re.compile(r"</?[A-Z_]*\Z")
+
+
+def strip_model_tags(text: str) -> str:
+    return _MODEL_TAG.sub("", text)
+
+
+class _TagFilter:
+    """Giữ phần cuối có thể là đầu thẻ cho đến khi thấy đủ ký tự."""
+
+    def __init__(self) -> None:
+        self.pending = ""
+
+    def feed(self, chunk: str) -> str:
+        text = self.pending + chunk
+        self.pending = ""
+        if "<" not in text:
+            return text
+        prefix = _TAG_PREFIX.search(text)
+        if prefix is not None:
+            self.pending = prefix[0]
+            text = text[:prefix.start()]
+        return strip_model_tags(text)
+
+    def finish(self) -> str:
+        tail, self.pending = self.pending, ""
+        return tail
+
+
+async def clean_model_stream(chunks: AsyncIterator[str]) -> AsyncIterator[str]:
+    """Lọc trước khi dùng văn bản model làm kết quả hội thoại."""
+    tags = _TagFilter()
+    async with contextlib.aclosing(chunks):
+        async for chunk in chunks:
+            if text := tags.feed(chunk):
+                yield text
+    if tail := tags.finish():
+        yield tail
+
+
+def _clean_speech(chunks: Iterable[str]) -> Iterator[str]:
+    tags = _TagFilter()
+    for chunk in chunks:
+        if text := tags.feed(chunk):
+            yield text
+    if tail := tags.finish():
+        yield tail
 
 
 class SyncIter:
@@ -26,7 +76,7 @@ class SyncIter:
     """
 
     def __init__(self, agen: AsyncIterator[str], loop: asyncio.AbstractEventLoop) -> None:
-        self._agen = agen
+        self._agen = clean_model_stream(agen)
         self._loop = loop
         self._task: asyncio.Task | None = None
         self._aborted = threading.Event()
@@ -96,7 +146,7 @@ async def adpcm_stream(text: Iterable[str]) -> AsyncIterator[bytes]:
 
     def worker() -> None:
         try:
-            for chunk in tts.encode_adpcm(tts.synthesize_text_stream(text)):
+            for chunk in tts.encode_adpcm(tts.synthesize_text_stream(_clean_speech(text))):
                 if stop.is_set():
                     break
                 loop.call_soon_threadsafe(queue.put_nowait, chunk)

@@ -142,3 +142,11 @@ _REASON_CODES = {_TOO_DARK: "dark", _TOO_BRIGHT: "bright", _TOO_BLURRY: "blurry"
 def reason_code(reason: str) -> str:
     """Mã ngắn của lý do từ chối (cho thống kê, không ghi câu nói)."""
     return _REASON_CODES.get(reason, "other")
+
+
+def lane_b_reject_reason(intent: str, image_bytes: bytes) -> str | None:
+    """Gate ảnh tối/mờ cho làn B. Trang giấy trắng có thể sáng mà chữ vẫn rõ."""
+    reason = reject_reason(intent, image_bytes)
+    if reason is not None and reason_code(reason) in ("dark", "blurry"):
+        return reason
+    return None

@@ -472,7 +472,9 @@ VAD_MODEL_PATH = get("VAD_MODEL_PATH", "./models/vad/silero_vad.onnx")
 VAD_END_SILENCE_S = float(get("VAD_END_SILENCE_S", "0.35"))
 VAD_THRESHOLD = float(get("VAD_THRESHOLD", "0.5"))
 VAD_PAD_S = float(get("VAD_PAD_S", "0.2"))  # đệm cuối đoạn tiếng
-VAD_PRE_PAD_S = float(get("VAD_PRE_PAD_S", str(VAD_PAD_S)))  # đệm đầu, bù Silero báo tiếng trễ
+# Đệm đầu bù Silero báo tiếng trễ tới ~420 ms (cắt "Tắt" của "Tắt cảnh báo"). 0,4 s: WER cmd 9,29→9,03 %, VietMed
+# 15,15→14,76 %, p90 final_stt +7 ms (docs/2026-12-08-ban-giao-sua-loi-e2e.md, reports/fix-n1.md).
+VAD_PRE_PAD_S = float(get("VAD_PRE_PAD_S", "0.4"))
 VAD_EARLY_FINAL = get("VAD_EARLY_FINAL", "1") != "0"
 
 # Đệm audio trước byte đầu cho /v2/turn. Đo 2026-10-19 (TTS GPU, RTF 0,76),

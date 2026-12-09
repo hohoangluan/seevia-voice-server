@@ -27,6 +27,13 @@ const MAX_HOLD_MS = 25000; // server cắt ở 30 s; dừng sớm hơn để lư
 const PING_MS = 20000;
 const FRAME_MAX_BYTES = 290 * 1024; // trần server 300 KB (LIVE_MAX_FRAME_BYTES)
 const IMAGE_MAX_W = 1280;
+// Server bỏ khung 0x04 tới sát khung trước < 1/LIVE_MAX_FPS (15 fps = 67 ms) và chỉ nhận ảnh `capture` rộng >= 90 % cỡ
+// xin. Trình duyệt chụp xong trong ~30 ms nên ảnh nét hay tới ngay sau khung live và bị bỏ -> server chờ 12 s rồi đọc
+// ảnh cũ (đo 09/12: căn khung đọc được 0/4, ảnh mờ 1/4). Ngừng khung live khi đang chụp, cách khung live cuối
+// >= CAPTURE_GAP_MS, rồi nhường CAPTURE_HOLD_MS cho server lấy ảnh nét trước khi live chạy lại.
+const CAPTURE_GAP_MS = 120;
+const CAPTURE_HOLD_MS = 300;
+const CAPTURE_MIN_RATIO = 0.9;
 
 function loadSettings() {
   try {
@@ -187,11 +194,14 @@ function cameraCrop() {
   return { sw, sh, sx: Math.round((w - sw) / 2), sy: Math.round((h - sh) / 2) };
 }
 
-async function grabJpeg(w, quality, maxBytes = Infinity, crop = cameraCrop()) {
+// `upscale`: camera thiếu cỡ thì vẫn ra đúng bề rộng xin (ảnh `capture`), để server nhận ngay thay vì chờ hết hạn
+// rồi đọc ảnh lượt cũ — thông tin không hơn ảnh gốc nhưng là khung MỚI, đã căn. `canvas`: dùng lại canvas cho vòng live
+// (vòng live không chồng lần gọi nhờ cờ `busy`), đỡ cấp phát mỗi khung.
+async function grabJpeg(w, quality, maxBytes = Infinity, crop = cameraCrop(), { upscale = false, canvas = null } = {}) {
   if (!crop) return null;
   const { sw, sh, sx, sy } = crop;
-  const outW = Math.min(w, sw), outH = Math.round(outW * 3 / 4);
-  const c = document.createElement("canvas"); // mỗi lần một canvas: mã hoá lại bên dưới là bất đồng bộ
+  const outW = upscale ? w : Math.min(w, sw), outH = Math.round(outW * 3 / 4);
+  const c = canvas || document.createElement("canvas"); // mã hoá bên dưới bất đồng bộ: lần gọi song song cần canvas riêng
   c.width = outW;
   c.height = outH;
   c.getContext("2d").drawImage($("video"), sx, sy, sw, sh, 0, 0, outW, outH);
@@ -269,19 +279,54 @@ const speaker = (() => {
 const SIZES = { qqvga: 160, qvga: 320, hqvga: 240, vga: 640, svga: 800, xga: 1024, sxga: 1280, uxga: 1600 };
 const sizeW = (name, fallback) => SIZES[String(name).toLowerCase()] || fallback;
 
+// Nhịp khung live đếm trong Worker: tab bị ẩn (vd. mở trang giám sát ở tab khác) thì setInterval của luồng chính bị
+// trình duyệt bóp còn ~1 lần/giây -> cảnh báo vật cản chỉ còn 1 fps. Timer trong Worker không bị bóp như vậy.
+// Không tạo được Worker thì lùi về setInterval.
+const ticker = (() => {
+  let worker = null, fallback = null, fn = null;
+  try {
+    const src = "let id=0;onmessage=(e)=>{clearInterval(id);if(e.data>0)id=setInterval(()=>postMessage(0),e.data);};";
+    worker = new Worker(URL.createObjectURL(new Blob([src], { type: "application/javascript" })));
+    worker.onmessage = () => fn?.();
+  } catch {
+    worker = null;
+  }
+  return {
+    start(ms, cb) {
+      this.stop();
+      fn = cb;
+      if (worker) worker.postMessage(ms);
+      else fallback = setInterval(cb, ms);
+    },
+    stop() {
+      fn = null;
+      worker?.postMessage(0);
+      clearInterval(fallback);
+      fallback = null;
+    },
+  };
+})();
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
 const liveTx = {
   timer: null, busy: false, generation: 0, request: 0, capturePending: false, w: 320, fps: 5, q: 0.7, sent: [], mode: null,
+  lastSentAt: -Infinity, pausedUntil: 0, pauseOwner: 0, canvas: null,
   start({ size, fps, quality }) {
     this.interruptCapture("Yêu cầu ảnh đã đổi.");
-    clearInterval(this.timer);
+    ticker.stop();
     this.sent = [];
     this.w = sizeW(size, 320);
     this.fps = Math.max(1, Math.min(15, Number(fps) || 5));
     // `quality` của firmware là thang JPEG ESP32 (nhỏ = nét hơn, 10–63); đổi sang 0..1 của canvas.
     this.q = Math.max(0.4, Math.min(0.9, 1 - (Number(quality) || 12) / 40));
     this.label = `${String(size || "?").toUpperCase()} · ${this.fps} fps${quality == null ? "" : ` · JPEG ${quality}`}`;
-    this.timer = setInterval(() => this.tick(), 1000 / this.fps);
+    this.timer = true;
+    ticker.start(1000 / this.fps, () => this.tick());
     this.render();
+  },
+  paused() {
+    return performance.now() < this.pausedUntil;
   },
   interruptCapture(message) {
     this.generation++;
@@ -290,8 +335,9 @@ const liveTx = {
   },
   stop() {
     this.interruptCapture("Đã dừng yêu cầu ảnh.");
-    clearInterval(this.timer);
+    ticker.stop();
     this.timer = null;
+    this.pausedUntil = 0;
     this.mode = null;
     this.sent = [];
     this.render();
@@ -310,16 +356,19 @@ const liveTx = {
     if (el.textContent !== text) el.textContent = text;
   },
   async tick() {
-    if (inCall() || this.busy || !session.open || session.ws.bufferedAmount > 256 * 1024) return;
+    if (inCall() || this.busy || this.paused() || !session.open || session.ws.bufferedAmount > 256 * 1024) return;
     this.busy = true;
     const valid = this.frameGuard();
     try {
-      const img = await grabJpeg(this.w, this.q, FRAME_MAX_BYTES);
+      this.canvas ??= document.createElement("canvas");
+      const img = await grabJpeg(this.w, this.q, FRAME_MAX_BYTES, cameraCrop(), { canvas: this.canvas });
       if (!img || img.blob.size > FRAME_MAX_BYTES || !valid()) return;
       const bytes = await img.blob.arrayBuffer();
-      if (!this.timer || !valid() || bytes.byteLength > FRAME_MAX_BYTES) return;
+      // Lệnh `capture` tới trong lúc khung này đang mã hoá: bỏ khung, để ảnh nét không tới sát sau nó.
+      if (!this.timer || !valid() || this.paused() || bytes.byteLength > FRAME_MAX_BYTES) return;
       session.sendFrame(0x04, bytes);
-      this.sent.push(performance.now());
+      this.lastSentAt = performance.now();
+      this.sent.push(this.lastSentAt);
     } catch {
       // Bỏ nhịp nếu camera vừa tắt hoặc trình duyệt không mã hoá được.
     } finally {
@@ -350,26 +399,40 @@ const liveTx = {
     if (!crop) return this.captureStatus(`${label} · ${media.cam ? "camera chưa có hình" : "camera đang tắt"}`);
     if (!valid()) return;
     const realW = Math.min(w, crop.sw);
-    const dims = `${realW}×${Math.round(realW * 3 / 4)}`;
-    if (realW < Math.floor(w * 0.9)) return this.captureStatus(`${label} · camera chỉ có ${dims}, thiếu độ phân giải`);
+    // Webcam thiếu cỡ (vd. 720p chỉ còn 960×720 sau khi cắt 4:3): phóng lên đúng cỡ xin để server nhận ngay.
+    const upscale = realW < Math.floor(w * CAPTURE_MIN_RATIO);
+    const outW = upscale ? w : realW;
+    const dims = `${outW}×${Math.round(outW * 3 / 4)}`;
+    const note = upscale ? ` (camera chỉ có ${realW}×${Math.round(realW * 3 / 4)}, đã phóng lên)` : "";
     this.capturePending = true;
-    this.captureStatus(`${label} · đang mã hoá ${dims}`);
+    // Ngừng khung live tới khi ảnh nét đi xong: khung live tới sát trước ảnh nét làm server bỏ ảnh nét.
+    this.pausedUntil = Infinity;
+    this.pauseOwner = request;
+    this.captureStatus(`${label} · đang mã hoá ${dims}${note}`);
     const tooLarge = `${label} · JPEG ${dims} vượt ${FRAME_MAX_BYTES / 1024} KiB`;
     try {
-      const img = await grabJpeg(w, 0.8, FRAME_MAX_BYTES, crop);
+      const img = await grabJpeg(w, 0.8, FRAME_MAX_BYTES, crop, { upscale });
       if (!valid()) return;
       if (!img) return this.captureStatus(`${label} · không tạo được JPEG`);
       if (img.blob.size > FRAME_MAX_BYTES) return this.captureStatus(tooLarge);
-      this.captureStatus(`${label} · đang gửi ${dims}`);
+      this.captureStatus(`${label} · đang gửi ${dims}${note}`);
       const bytes = await img.blob.arrayBuffer();
       if (!valid()) return;
       if (bytes.byteLength > FRAME_MAX_BYTES) return this.captureStatus(tooLarge);
+      for (let wait; (wait = this.lastSentAt + CAPTURE_GAP_MS - performance.now()) > 0;) {
+        await sleep(wait);
+        if (!valid()) return;
+      }
       session.sendFrame(0x04, bytes);
-      this.captureStatus(`${label} · đã gửi ${dims} · ${Math.ceil(bytes.byteLength / 1024)} KiB`);
+      this.lastSentAt = performance.now();
+      this.pausedUntil = this.lastSentAt + CAPTURE_HOLD_MS;
+      this.captureStatus(`${label} · đã gửi ${dims} · ${Math.ceil(bytes.byteLength / 1024)} KiB${note}`);
     } catch {
       if (valid()) this.captureStatus(`${label} · không gửi được JPEG`);
     } finally {
       if (request === this.request) this.capturePending = false;
+      // Chụp hỏng/bị thay: mở lại khung live (chỉ khi chưa có lần chụp mới giữ khoá).
+      if (this.pauseOwner === request && this.pausedUntil === Infinity) this.pausedUntil = 0;
     }
   },
 };

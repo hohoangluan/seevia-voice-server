@@ -140,9 +140,10 @@ def test_e2e09_alert_choice_requires_short_direction(ctx, text):
     ("Cuộc gọi ", "thành công."),
     ("Tin nhắn đã được gửi đi.",),
     ("Tôi đang phát bài bạn chọn.",),
+    ("Được rồi. Tôi đã bật cảnh báo vật cản. Bạn cần gì nữa không?",),
 ])
 def test_e2e09_chat_does_not_speak_unconfirmed_actions(monkeypatch, pieces):
-    async def fake_stream(messages):
+    async def fake_stream(messages, **_kwargs):
         assert "không được khẳng định" in messages[0]["content"].lower()
         for piece in pieces:
             yield piece

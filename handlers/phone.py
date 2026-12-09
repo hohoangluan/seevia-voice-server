@@ -54,11 +54,15 @@ def handle_contact(image: bytes, command_text: str, params: dict | None = None) 
         yield _ASK_CONTACT
         return
 
+    exact = bool(params.get("phone_book"))
+    payload = {"name": name if exact else _sim_name(name)}
+    if params.get("number_tail"):
+        payload["number_tail"] = params["number_tail"]
     yield from run_action(
         "contact_call",
         "api/v1/service/contact/call",
-        {"name": _sim_name(name)},
-        ack=f"Đang tìm số của {name}.",
+        payload,
+        ack=None if exact else f"Đang tìm số của {name}.",
         failure=f"Chưa gọi được cho {name}. Bạn thử lại nhé.",
         progress=(
             f"Vẫn đang tìm {name} trong danh bạ.",
@@ -77,7 +81,9 @@ def handle_message_sms(image: bytes, command_text: str, params: dict | None = No
 
     Lỗi (CONTACT_NOT_FOUND, MULTIPLE_CONTACTS_FOUND, SMS_PERMISSION_DENIED...) do `speak_result` nói theo mã."""
     params = params or {}
-    name = _sim_name((params.get("contact_name") or "").strip())
+    name = (params.get("contact_name") or "").strip()
+    if not params.get("phone_book"):
+        name = _sim_name(name)
     text = (params.get("text") or "").strip()[:_SMS_MAX]
     if not name:
         yield _MSG_ASK_NAME
@@ -88,15 +94,32 @@ def handle_message_sms(image: bytes, command_text: str, params: dict | None = No
         lane.set_pending_body(device_ctx.current.get(), name)
         yield lane.body_question(name)
         return
+    payload = {"name": name, "text": text}
+    if params.get("number_tail"):
+        payload["number_tail"] = params["number_tail"]
     for piece in run_action(
         "contact_sms",
         "api/v1/service/contact/sms",
-        {"name": name, "text": text},
+        payload,
         ack=f"Đang nhắn cho {name}.",
         failure=f"Không gửi được tin nhắn cho {name}, vui lòng thử lại.",
         progress=(f"Vẫn đang nhắn cho {name}.",),
     ):
         yield f"Không có {name} trong danh bạ." if piece == _SIM_NOT_FOUND_GENERIC else piece
+
+
+def handle_call_answer(image: bytes, command_text: str, params: dict | None = None) -> Iterator[str]:
+    yield from run_action(
+        "call_answer", "api/v1/service/call/answer", {}, ack=None,
+        failure="Chưa nghe máy được. Bạn thử lại nhé.",
+    )
+
+
+def handle_call_reject(image: bytes, command_text: str, params: dict | None = None) -> Iterator[str]:
+    yield from run_action(
+        "call_reject", "api/v1/service/call/reject", {}, ack=None,
+        failure="Chưa từ chối được cuộc gọi. Bạn thử lại nhé.",
+    )
 
 
 def handle_message_read_sim(

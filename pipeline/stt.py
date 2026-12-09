@@ -1,6 +1,7 @@
 import logging
 import os
 import re
+from contextvars import ContextVar
 from functools import lru_cache
 
 import numpy as np
@@ -23,7 +24,7 @@ COMMAND_HOTWORDS = (
 )
 
 _MAX_USER_HOTWORDS = 10
-_user_hotwords: tuple[str, ...] = ()
+_user_hotwords: ContextVar[tuple[str, ...]] = ContextVar("stt_user_hotwords", default=())
 
 
 def _clean_hotword(text) -> str:
@@ -33,22 +34,21 @@ def _clean_hotword(text) -> str:
 
 
 def set_user_hotwords(names) -> None:
-    """Đặt danh sách tên người thân của người dùng (care_links) làm hotword THEO LƯỢT.
+    """Đặt danh sách tên trong ngữ cảnh của lượt nói làm hotword THEO LƯỢT.
 
     Gọi lúc đồng bộ danh bạ; mỗi lượt mới (`StreamingTranscriber`) đọc danh sách tại thời điểm tạo.
     Đo 2026-10-20 (docs trong config.STT_DECODING): tên đúng 90-92% -> 97-98%.
     """
-    global _user_hotwords
     cleaned = []
     for name in names or ():
         word = _clean_hotword(name)
         if word and word not in cleaned:
             cleaned.append(word)
-    _user_hotwords = tuple(cleaned[:_MAX_USER_HOTWORDS])
+    _user_hotwords.set(tuple(cleaned[:_MAX_USER_HOTWORDS]))
 
 
 def user_hotwords() -> tuple[str, ...]:
-    return _user_hotwords
+    return _user_hotwords.get()
 
 
 def _cache_dir() -> str:
@@ -226,4 +226,4 @@ def transcribe(audio: bytes) -> str:
     """
     samples, sample_rate = _decode_wav(audio)
     samples = _resample(samples, sample_rate)
-    return _normalize(decode_samples(samples, _user_hotwords))
+    return _normalize(decode_samples(samples, user_hotwords()))

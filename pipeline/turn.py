@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 import config
 from handlers.chat import clock_answer
 from lanes import general, phone
-from pipeline import conversation, device_ctx, final_router, metrics, pending_action, stt_filter, turn_audit, usage_turn, vad
+from pipeline import conversation, device_ctx, final_router, metrics, pending_action, stt, stt_filter, turn_audit, usage_turn, vad
 from pipeline.final_router import Speculation, TurnContext
 from pipeline.intent_early import Decision
 from pipeline.image_buffer import image_buffer
@@ -29,7 +29,7 @@ from pipeline.prewarm import Prewarmer
 from pipeline.reply import Reply
 from pipeline.stt_stream import StreamingTranscriber
 from live.session import sessions
-from services import llm_usage
+from services import llm_usage, phone_contacts
 
 logger = logging.getLogger("blind_assist")
 
@@ -80,15 +80,16 @@ async def _early_final(ctx: TurnContext, transcriber: StreamingTranscriber, earl
                        ef: _EarlyFinal) -> None:
     text = await transcriber.final_async()
     key = transcriber.final_key
-    ef.key, ef.text, ef.decision = None, text, None
+    ef.key, ef.text, ef.decision = key, text, None
     if not text.strip():
         return
     _speculate(ctx, early, text)
-    decision = await early.decide(text)
+    decision = await _decide(ctx, early, text)
     if transcriber.span_key() != key:  # tiếng mới chen vào lúc đang chốt: bỏ
+        ef.key = None
         _discard_speculation(ctx)
         return
-    ef.key, ef.decision = key, decision
+    ef.decision = decision
 
 
 def _discard_speculation(ctx: TurnContext) -> None:
@@ -112,16 +113,30 @@ async def _partial_loop(transcriber: StreamingTranscriber, early: EarlyIntent, s
             if audit is not None and partial != text:
                 audit.event("partial", text=partial)
             text = partial
-        if text:
+        if text and not (ctx and ctx.sim_ringing and ctx.sim_ringing() and phone.ringing_intent(text)):
             early.on_partial(text)
         if (ef is not None and ctx is not None and transcriber.speech_ended
                 and (ef.task is None or ef.task.done()) and ef.key != transcriber.span_key()):
             ef.task = loop.create_task(_early_final(ctx, transcriber, early, ef))
 
 
+async def _decide(ctx: TurnContext, early: EarlyIntent, text: str) -> Decision:
+    ringing = phone.ringing_intent(text) if ctx.sim_ringing and ctx.sim_ringing() else None
+    if ringing:
+        return Decision(ringing, source="sim-ringing")
+    book = phone_contacts.cached(ctx.device)
+    local = phone.local_contact_intent(text, book) if book is not None else None
+    if local:
+        return Decision(local, source="phone-book")
+    if phone.has_contact_question(ctx.device) and not keyword_rule(text) and not phone.explicit_contact_intent(text):
+        return Decision("chat", source="contact-reply")
+    return await early.decide(text)
+
+
 def _speculate(ctx: TurnContext, early: EarlyIntent, text: str) -> None:
     """Sau bản ghi cuối, trong lúc chờ Clef: chạy trước phần KHÔNG có tác dụng phụ."""
-    if is_location_question(text) or clock_answer(text):
+    if ((ctx.sim_ringing and ctx.sim_ringing() and phone.ringing_intent(text))
+            or is_location_question(text) or clock_answer(text)):
         return
     guess = early.guess or keyword_rule(text)
     if not config.SPECULATIVE_FINAL or guess is None:
@@ -147,7 +162,7 @@ async def run(
     device: str, turn_id: str, content_type: str | None, body: AsyncIterator[bytes],
     device_state: dict, gen: int | None = None, on_cancel: Callable[[], None] | None = None,
     transport: str = "post", glasses: dict | None = None,
-    single_shot: bool = False,
+    single_shot: bool = False, sim_ringing: Callable[[], bool] | None = None,
 ) -> TurnResult:
     """`glasses`: dict mốc kính (t_press_ms/t_release_ms) do phiên điền; đọc lúc ghi metrics."""
     device_ctx.turn.set(turn_id)  # mọi log của lượt (kể cả thread nền copy context) mang turn id
@@ -169,6 +184,11 @@ async def run(
     # Mỗi lượt có ORT session Silero riêng. Nạp model ở worker để nhiều
     # kính bấm cùng lúc không giữ vòng nhận WS và trì hoãn khung cảnh báo.
     segmenter = await asyncio.to_thread(vad.Segmenter) if vad.available() else None
+    if transport == "ws":
+        phone_contacts.prefetch(device)
+    book_snapshot = phone_contacts.cached(device)
+    if transport == "ws" or book_snapshot is not None:
+        stt.set_user_hotwords(tuple(book_snapshot or ()))
     transcriber = StreamingTranscriber(content_type, segmenter, device_state=device_state)
 
     def on_guess(intent: str, mode: str, source: str) -> None:
@@ -183,6 +203,7 @@ async def run(
     book = conversation.ledger(device)
     ctx.context_turns = book.turns()
     ctx.single_shot = single_shot
+    ctx.sim_ringing = sim_ringing
     ctx.device_state = device_state or {}
     prewarmer.live_ok = not single_shot
     ctx.gen = pending_action.generation(device) if gen is None else gen
@@ -200,7 +221,13 @@ async def run(
         stop.set()
         await partials
 
-        if ef is not None and ef.task is not None:
+        ring_text_ready = (
+            sim_ringing is not None and sim_ringing() and ef is not None
+            and ef.key == transcriber.span_key() and phone.ringing_intent(ef.text)
+        )
+        if ring_text_ready and ef.task is not None and not ef.task.done():
+            ef.task.cancel()  # có bản STT rồi, không đợi Decision đang gọi dở
+        elif ef is not None and ef.task is not None:
             try:
                 await ef.task  # chốt sớm đang dở thì chờ nốt, rẻ hơn làm lại
             except Exception:
@@ -224,11 +251,18 @@ async def run(
                     logger.info("v2 turn %s: VAD báo im, giải cả đoạn -> '%s' (log-prob TB %s) %s", turn_id, heard,
                                 "-" if mean_lp is None else f"{mean_lp:.2f}", "nhận" if ok else "bỏ")
             t_final = time.monotonic()
-            decision = await early.decide(text) if text else Decision("", source="no_speech")
+            decision = await _decide(ctx, early, text) if text else Decision("", source="no_speech")
             t_intent = time.monotonic()
+        elif ring_text_ready:
+            text = ef.text
+            decision = await _decide(ctx, early, text)
+            t_final = t_intent = time.monotonic()
         elif ef is not None and ef.decision is not None and ef.key == transcriber.span_key() \
                 and not stt_filter.is_noise(ef.text):
             text, decision = ef.text, ef.decision  # không có tiếng mới từ lúc chốt sớm
+            ringing = phone.ringing_intent(text)
+            if ringing and (decision.source == "sim-ringing" or ctx.sim_ringing and ctx.sim_ringing()):
+                decision = await _decide(ctx, early, text)
             t_final = t_intent = time.monotonic()
             logger.info("v2 turn %s: dùng bản chốt sớm", turn_id)
         else:
@@ -244,7 +278,7 @@ async def run(
                 text, decision = "", Decision("", source="no_speech")
             else:
                 _speculate(ctx, early, text)
-                decision = await early.decide(text)
+                decision = await _decide(ctx, early, text)
             t_intent = time.monotonic()
 
         if audit is not None:

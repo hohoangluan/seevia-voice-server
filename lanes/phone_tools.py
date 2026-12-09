@@ -1,5 +1,7 @@
 """Định nghĩa tham số làn D. Tool chỉ trích dữ liệu cho VH."""
 
+from lanes.contact_names import UNKNOWN
+
 NO_CONTACT = "KHÔNG_CÓ"
 
 _FIELDS = {
@@ -45,6 +47,8 @@ _TOOL_DESCRIPTIONS = {
 _TOOLS = {
     "contact_call": ("Trích người cần gọi", ("contact_name",), ("contact_name",)),
     "message_send": ("Trích người nhận và nội dung tin nhắn", ("contact_name", "text"), ("contact_name", "text")),
+    "call_answer": ("Nghe cuộc gọi SIM đang đổ chuông", (), ()),
+    "call_reject": ("Từ chối cuộc gọi SIM đang đổ chuông", (), ()),
     "message_read": ("Đọc tin nhắn chưa đọc", (), ()),
     "emergency_call": ("Gọi người thân khẩn cấp đã cài", (), ()),
     "nav_start": ("Trích đúng cụm chỉ nơi đến trong câu, bỏ động từ chỉ đường", ("destination",), ("destination",)),
@@ -74,7 +78,7 @@ def json_schema(intent: str) -> dict:
             "required": list(slots)}
 
 
-def tool_for(intent: str, book: list[str] | None = None) -> dict:
+def tool_for(intent: str, book: list[str] | None = None, *, phone_book: bool = False) -> dict:
     description, slots, required = _TOOLS[intent]
     props = {slot: dict(_FIELDS[slot]) for slot in slots}
     for slot in props.keys() & _TOOL_DESCRIPTIONS.keys():
@@ -87,7 +91,16 @@ def tool_for(intent: str, book: list[str] | None = None) -> dict:
             "type": "string",
             "description": "Tên hoặc bí danh khớp người vừa nghe.",
         }
-        if book:
+        if phone_book:
+            props["contact"]["description"] = (
+                f"Chép một tên hiển thị chính xác từ danh bạ nếu chắc chắn. Nếu mơ hồ hoặc không có ai, trả {UNKNOWN}."
+            )
+            props["candidates"] = {
+                "type": "array", "maxItems": 3, "items": {"type": "string"},
+                "description": "0–3 tên chính xác trong danh bạ khi contact là UNKNOWN. Không có ai thì [].",
+            }
+            required.extend(("contact", "candidates"))
+        elif book:
             props["contact"]["enum"] = [*dict.fromkeys([*book, NO_CONTACT])]
             props["contact"]["description"] += f" Chọn {NO_CONTACT} khi không khớp. Không chọn người gần nhất."
             if intent == "contact_call":

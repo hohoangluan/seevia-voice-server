@@ -67,7 +67,7 @@ def test_announcements_wait_for_user_playback_call_and_alert_and_dedupe(monkeypa
         sms = {"type": "sms_received", "sender": "Mẹ", "number_tail": "768"}
         receive(sms)
         receive(sms)
-        assert lines == ["Số lạ đuôi 768 đang gọi tới điện thoại."]
+        assert lines == ["Số lạ đuôi 768 đang gọi tới điện thoại. Nói nghe máy để nghe."]
         session._hazard_timer = asyncio.get_running_loop().call_later(10, lambda: None)
         receive({"type": "call_ended"})
         assert frames.empty()

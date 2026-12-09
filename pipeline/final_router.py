@@ -15,12 +15,12 @@ from urllib.parse import quote
 
 import config
 from handlers import chat, music, read_money
-from lanes import general, ocr_live, phone
+from lanes import contact_names, general, ocr_live, phone
 from live import text_align
 from live.session import sessions
 from models import search
 from pipeline import conversation, device_ctx, hearfix, image_quality, intent_early, pending_action, speech, turn_audit, usage_sessions, usage_turn
-from services import usage, visioncare_client
+from services import phone_contacts, usage, visioncare_client
 from pipeline.image_buffer import image_buffer
 from pipeline.intent_early import Decision
 from pipeline.reply import Reply
@@ -83,6 +83,7 @@ class TurnContext:
         self.single_shot = False
         # Trạng thái kính lúc bắt đầu lượt (music_playing, navigating, ride_quote_pending...).
         self.device_state: dict = {}
+        self.sim_ringing: Callable[[], bool] | None = None
         self.capture: conversation.Capture | None = None
         self.context_turns: tuple[conversation.Turn, ...] = ()
         self.spec_history: list[dict] = []
@@ -634,6 +635,74 @@ async def _match_song(song: str) -> str | None:
     return uri if isinstance(uri, str) and uri.startswith("spotify:track:") else None
 
 
+_ASK_CONTACT_AGAIN = "Mình chưa rõ bạn muốn gọi ai, bạn nói lại tên giúp mình?"
+_ASK_RECIPIENT_AGAIN = "Mình chưa rõ bạn muốn nhắn cho ai, bạn nói lại tên giúp mình?"
+
+
+def _ask_contact(ctx: TurnContext, question: contact_names.Question) -> Reply:
+    if question.number_tails:
+        tails = " hay ".join(" ".join(tail[-3:]) for tail in question.number_tails)
+        line = f"Bạn muốn chọn số đuôi {tails} của {question.params['contact_name']}?"
+    elif len(question.candidates) > 1:
+        verb = "gọi" if question.intent == "contact_call" else "nhắn cho"
+        line = f"Bạn muốn {verb} {' hay '.join(question.candidates)}?"
+    elif question.candidates:
+        line = f"Ý bạn là {question.candidates[0]} phải không?"
+    else:
+        line = _ASK_CONTACT_AGAIN if question.intent == "contact_call" else _ASK_RECIPIENT_AGAIN
+    phone.set_contact_question(ctx.device, question)
+    return Reply(speech=[line], intent=question.intent, lane="D", reprompt=["contact_choice"])
+
+
+async def _reply_to_contact(ctx: TurnContext, question: contact_names.Question, text: str) -> Reply:
+    intent = question.intent
+    if phone.is_no(text):
+        return Reply(speech=["Đã huỷ."], intent=intent, lane="D", outcome="cancelled")
+    book = phone_contacts.cached(ctx.device)
+    params = question.params
+    if book is None:
+        return _ask_contact(ctx, contact_names.Question(intent, params, retry=True))
+    if question.number_tails:
+        tail = contact_names.number_tail(text)
+        name = params["contact_name"]
+        if tail in question.number_tails and tail in book.get(name, ()):
+            params = {**params, "number_tail": tail}
+        else:
+            return _ask_contact(ctx, question)
+    elif question.candidates:
+        chosen = contact_names.match(text, question.candidates)
+        if len(question.candidates) == 1 and phone.is_yes(text):
+            chosen = question.candidates
+        if len(chosen) != 1 or chosen[0] not in book:
+            return _ask_contact(ctx, question)
+        params = {**params, "contact_name": chosen[0]}
+    else:
+        explicit = phone.explicit_contact_intent(text)
+        found = await phone.extract_phone_contact(intent, text, book, name_only=explicit != intent)
+        params = {**params, **found, "name_retried": question.retry}
+    return await _lane_d(ctx, Decision(intent, source="confirmed"), text, params)
+
+
+def _resolve_phone_contact(ctx: TurnContext, intent: str, params: dict) -> Reply | None:
+    name = params.get("contact_name")
+    book = phone_contacts.cached(ctx.device)
+    if book is not None and name in book:
+        tails = book[name]
+        if len(tails) < 2 or params.get("number_tail") in tails:
+            return None
+        choices = tuple(dict.fromkeys(tails))[:3]
+        return _ask_contact(ctx, contact_names.Question(intent, params, number_tails=choices))
+    candidates = tuple(name for name in params.get("candidates", ()) if book is not None and name in book)
+    if not candidates and params.get("name_retried"):
+        heard = params.get("heard") or "người này"
+        return Reply(speech=[f"Không tìm thấy {heard} trong danh bạ."], intent=intent, lane="D",
+                     outcome="failed", error_code="CONTACT_NOT_FOUND")
+    selection = {"phone_book": True}
+    if params.get("text"):
+        selection["text"] = params["text"]
+    return _ask_contact(ctx, contact_names.Question(intent, selection, candidates, retry=not candidates))
+
+
 async def _lane_d(ctx: TurnContext, d: Decision, text: str, params: dict | None = None) -> Reply:
     intent = d.intent
     if intent == "music_play" and music.is_generic_request(text):
@@ -641,6 +710,17 @@ async def _lane_d(ctx: TurnContext, d: Decision, text: str, params: dict | None 
         return _ask_song(ctx)
     if params is None:
         params = await _params(ctx, intent, text)
+    known_contact = intent in phone.CONTACT_INTENTS and params.get("phone_book")
+    if known_contact:
+        if _STARTS_NEGATED.search(text) and d.source != "confirmed":
+            return Reply(speech=["Đã huỷ."], intent=intent, lane="D", outcome="cancelled")
+        question = _resolve_phone_contact(ctx, intent, params)
+        if question is not None:
+            return question
+        params = {key: params[key] for key in ("contact_name", "text", "number_tail", "phone_book") if key in params}
+        if intent == "contact_call":
+            return Reply(speech=phone.speech(intent, text, params), intent=intent, lane="D",
+                         params=params, awaits_action=True)
     if intent == "music_play":
         song = params.get("song")
         if not music.names_a_song(song):
@@ -666,14 +746,15 @@ async def _lane_d(ctx: TurnContext, d: Decision, text: str, params: dict | None 
         return Reply(cues=[phone.ASK_CUE[intent]], intent=intent, lane="D", reprompt=["missing_slot"])
     if intent in phone.EXTRA_SLOT and not params.get(phone.EXTRA_SLOT[intent]):
         # Có người nhận mà chưa có lời nhắn: hỏi lời nhắn (lượt sau nói thẳng nội dung).
-        phone.set_pending_body(ctx.device, params[slot])
+        selection = {key: params[key] for key in ("phone_book", "number_tail") if key in params}
+        phone.set_pending_body(ctx.device, params[slot], **selection)
         return Reply(speech=[phone.body_question(params[slot])], intent=intent, lane="D", params=params,
                      reprompt=["missing_body"])
     if intent not in phone.CONFIRM_INTENTS:
         # music_stop / music_volume: không nguy hiểm, chạy ngay như cũ.
         return Reply(speech=phone.speech(intent, text, params), intent=intent, lane="D", params=params,
                      private_speech=intent == "message_read")
-    if not (_trusted(d) or _direct(d, text) or d.source == "stateful-ride-cancel"):
+    if not (known_contact or _trusted(d) or _direct(d, text) or d.source == "stateful-ride-cancel"):
         return _ask_back(ctx, d, params, "D")
     fired = _fire_after_readback(ctx, intent, text, params)
     if fired is None:
@@ -728,6 +809,14 @@ async def route(ctx: TurnContext, d: Decision, text: str) -> Reply:
     if d.source == "no_speech":
         return Reply(cues=["no_speech"])
 
+    ringing = phone.ringing_intent(text) if ctx.sim_ringing and ctx.sim_ringing() else None
+    if ringing and device_ctx.per_device.get():
+        ctx.cancel_speculation()
+        return Reply(speech=phone.speech(ringing, text, {}), intent=ringing, lane="D", awaits_action=True)
+    if d.intent in ("call_answer", "call_reject"):
+        # The classifier cannot authorize a phone action outside an incoming SIM call.
+        d = Decision("chat")
+
     if d.source == "keyword-clock":
         phone.clear_pending(ctx.device)
         ctx.cancel_speculation()
@@ -779,6 +868,21 @@ async def route(ctx: TurnContext, d: Decision, text: str) -> Reply:
     if d.lane == "D" and conversation.is_followup(d.followup):
         ctx.phone_context = conversation.context_for(d.intent, d.followup, ctx.context_turns)
 
+    if music.is_generic_request(text) and d.intent in ("chat", "music_play"):
+        ctx.cancel_speculation()
+        phone.clear_pending(ctx.device)
+        return _ask_song(ctx)
+
+    contact_question = phone.take_contact_question(ctx.device)
+    if contact_question is not None:
+        rule = intent_early.keyword_rule(text)
+        explicit = phone.explicit_contact_intent(text)
+        same_retry = contact_question.retry and explicit == contact_question.intent
+        is_new_command = not same_retry and (explicit or rule and Decision(*rule).lane != "A")
+        if not is_new_command and not _CHAT_REQUEST.match(text):
+            ctx.cancel_speculation()
+            return await _reply_to_contact(ctx, contact_question, text)
+
     # Lời đáp có/không đứng một mình mà KHÔNG có câu hỏi nào đang chờ: bộ phân loại hay đoán bừa ra nav_stop /
     # ride_confirm. Không chạy lệnh nào. (Chuyến xe đang chờ xác nhận là một câu hỏi đang chờ.)
     if (phone.is_bare_reply(text) and not phone.has_pending(ctx.device)
@@ -821,7 +925,7 @@ async def route(ctx: TurnContext, d: Decision, text: str) -> Reply:
         slot_reply = not _CHAT_REQUEST.match(text) and (rule is None or Decision(*rule).lane == "A")
 
     # Lượt trước hỏi "Bạn muốn nhắn gì cho mẹ?": câu này (không phải lệnh khác) là lời nhắn; vẫn đọc lại + cửa sổ huỷ.
-    body_for = phone.take_pending_body(ctx.device)
+    body_for = phone.take_pending_message(ctx.device)
     if body_for is not None:
         if phone.is_no(text):
             ctx.cancel_speculation()
@@ -834,11 +938,12 @@ async def route(ctx: TurnContext, d: Decision, text: str) -> Reply:
         ):
             ctx.cancel_speculation()
             d = Decision("message_send", source="confirmed", backend="gemma", confidence=1.0)
-            return await _lane_d(ctx, d, text, {"contact_name": body_for, "text": phone._clean_text(text)})
+            return await _lane_d(ctx, d, text, {**body_for, "text": phone._clean_text(text)})
 
-    if music.is_generic_request(text) and d.intent in ("chat", "music_play"):
-        ctx.cancel_speculation()
-        return _ask_song(ctx)
+    explicit = phone.explicit_contact_intent(text)
+    if (explicit and not d.needs_web and phone_contacts.cached(ctx.device) is not None
+            and d.intent in ("", "chat", explicit) and not hearfix.is_past_narrative(text)):
+        return await _lane_d(ctx, Decision(explicit, source="phone-book"), text)
 
     if not d.intent:
         return Reply(cues=["system_busy"])

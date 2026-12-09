@@ -21,6 +21,8 @@ _ERROR_SPEECH = {
     "CONTACT_PERMISSION_DENIED": "Chưa đọc được danh bạ vì ứng dụng chưa có quyền.",
     "SMS_READ_PERMISSION_DENIED": "Điện thoại chưa cấp quyền đọc tin nhắn.",
     "SMS_SEND_FAILED": "Chưa gửi được tin nhắn. Bạn thử lại nhé.",
+    "NO_RINGING_CALL": "Không còn cuộc gọi nào đang đổ chuông.",
+    "NO_INCOMING_CALL": "Không còn cuộc gọi nào đang đổ chuông.",
     "CALL_PERMISSION_DENIED": "Chưa gọi được vì ứng dụng chưa có quyền gọi điện.",
     "SMS_PERMISSION_DENIED": "Chưa nhắn được vì ứng dụng chưa có quyền gửi tin nhắn.",
     "EMERGENCY_CONTACT_NOT_CONFIGURED": "Chưa cài người thân khẩn cấp.",
@@ -55,6 +57,8 @@ _ERROR_SPEECH = {
 
 # Câu nói khi action thất bại mà mã lỗi không có trong bảng trên.
 _GENERIC_FAILURE = {
+    "call_answer": "Chưa nghe máy được. Bạn thử lại nhé.",
+    "call_reject": "Chưa từ chối được cuộc gọi. Bạn thử lại nhé.",
     "contact_call": "Chưa gọi được. Bạn thử nói lại nhé.",
     "contact_sms": "Chưa gửi được tin nhắn. Bạn thử lại nhé.",
     "sms_read": SMS_READ_FAILURE,
@@ -90,6 +94,8 @@ _VOLUME_MIN = "Âm lượng đã ở mức thấp nhất."
 _RIDE_CANCELLED = "Đã bỏ đặt xe. Đặt trong Grab thì huỷ ở đó."
 _DONE = "Đã thực hiện xong."
 _SMS_SENT = "Đã gửi."
+_CALL_ANSWERED = "Đã nghe máy."
+_CALL_REJECTED = "Đã từ chối cuộc gọi."
 # Action thất bại mà cả mã lỗi lẫn tên action đều không có câu riêng.
 _UNSPECIFIED_FAILURE = "Chưa làm được. Bạn thử lại nhé."
 
@@ -117,6 +123,8 @@ STATIC_SPEECH: tuple[str, ...] = (
     _RIDE_REQUESTED,
     _DONE,
     _SMS_SENT,
+    _CALL_ANSWERED,
+    _CALL_REJECTED,
     _SMS_READ_UPDATE,
     _UNSPECIFIED_FAILURE,
     *_ERROR_SPEECH.values(),
@@ -125,6 +133,10 @@ STATIC_SPEECH: tuple[str, ...] = (
 
 
 def _success_speech(operation: str, result: dict) -> str:
+    if operation == "call_answer":
+        return _CALL_ANSWERED
+    if operation == "call_reject":
+        return _CALL_REJECTED
     if operation == "contact_call":
         return f"Đang gọi cho {result.get('contact_name', 'người liên hệ')}."
 

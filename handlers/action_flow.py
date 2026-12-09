@@ -262,7 +262,7 @@ def run_action(
     operation: str,
     endpoint: str,
     payload: dict,
-    ack: str,
+    ack: str | None,
     failure: str,
     result_timeout: float | None = None,
     progress: Sequence[str] = _DEFAULT_PROGRESS,
@@ -336,7 +336,8 @@ def run_action(
 
     if request_id:
         usage_turn.bind_request(attempt, request_id)
-    yield _utterance(ack)
+    if ack is not None:
+        yield _utterance(ack)
     if not request_id:
         conversation.note_action("NO_REQUEST_ID")
         usage_turn.action_done(attempt, "technical_error", "NO_REQUEST_ID")  # không theo dõi được kết quả

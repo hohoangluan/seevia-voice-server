@@ -613,6 +613,8 @@ async def _lane_c(ctx: TurnContext, d: Decision, text: str, params: dict | None 
 
 # Token cuối tên ca sĩ có thể yếu hơn khi cắt VAD. Tra khớp tên và ca sĩ ở AB vẫn bắt buộc.
 _SONG_MIN_TOKEN_CONFIDENCE = 0.5
+# AB tra Spotify tối đa 1,2 s; p50 đo thật 455 ms (09/12). Lỡ trần thì phải hỏi lại cả lượt (~4 s).
+_SONG_MATCH_TIMEOUT_S = 1.5
 
 
 def _ask_song(ctx: TurnContext) -> Reply:
@@ -622,7 +624,7 @@ def _ask_song(ctx: TurnContext) -> Reply:
 
 async def _match_song(song: str) -> str | None:
     try:
-        async with asyncio.timeout(1):
+        async with asyncio.timeout(_SONG_MATCH_TIMEOUT_S):
             response = await asyncio.to_thread(
                 visioncare_client.call_service_api, "api/v1/service/music/match", {"song": song}, True,
             )

@@ -576,7 +576,8 @@ async def _lane_c(ctx: TurnContext, d: Decision, text: str, params: dict | None 
     return Reply(cues=["nav_alert_on"], live="nav", live_token=session.token, intent=d.intent, lane="C")
 
 
-_SONG_MIN_TOKEN_CONFIDENCE = 0.65
+# Token cuối tên ca sĩ có thể yếu hơn khi cắt VAD. Tra khớp tên và ca sĩ ở AB vẫn bắt buộc.
+_SONG_MIN_TOKEN_CONFIDENCE = 0.5
 
 
 def _ask_song(ctx: TurnContext) -> Reply:
@@ -768,7 +769,7 @@ async def route(ctx: TurnContext, d: Decision, text: str) -> Reply:
             return Reply(speech=["Đã huỷ."], intent="message_send", lane="D", outcome="cancelled")
         rule = intent_early.keyword_rule(text)
         if (
-            text.strip() and d.intent in ("", "chat", "message_send")
+            text.strip() and not d.needs_web and d.intent in ("", "chat", "message_send")
             and not _CHAT_REQUEST.match(text)
             and (rule is None or Decision(*rule).lane == "A")
         ):

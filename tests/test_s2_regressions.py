@@ -9,6 +9,7 @@ from lanes import phone
 from live import messages
 from pipeline import final_router
 from pipeline.intent_early import Decision
+from pipeline.reply import Reply
 
 
 @pytest.fixture
@@ -32,6 +33,7 @@ def test_generic_song_prompts_for_title(ctx, text):
 @pytest.mark.parametrize(("score", "uri", "direct"), [
     (0.25, "spotify:track:123", False),
     (0.99, None, False),
+    (0.54, "spotify:track:123", True),  # weakest token in the recorded clear title after VAD
     (0.99, "spotify:track:123", True),
 ])
 def test_named_track_needs_clear_title_and_catalog(ctx, monkeypatch, score, uri, direct):
@@ -66,6 +68,19 @@ def test_sms_followup_keeps_recipient(ctx, monkeypatch, intent, followup):
     ))
     assert list(reply.speech) == ["Nhắn cho Mẹ: Con sẽ về muộn."]
     assert reply.params["contact_name"] == "Mẹ"
+
+
+def test_web_question_is_not_sent_as_sms_body(ctx, monkeypatch):
+    async def answer(*_):
+        return Reply(speech=["Để tôi tra thời tiết."], intent="chat", lane="A")
+
+    monkeypatch.setattr(final_router, "_lane_a", answer)
+    phone.set_pending_body(ctx.device, "Mẹ")
+    reply = asyncio.run(final_router.route(
+        ctx, Decision("chat", needs_web=True), "Thời tiết ở Hà Nội hôm nay thế nào?"
+    ))
+    assert reply.lane == "A"
+    assert reply.on_audio_start is None
 
 
 def test_confirmed_sms_receipt_is_persisted_and_device_scoped():

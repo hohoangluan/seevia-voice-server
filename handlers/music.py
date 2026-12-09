@@ -14,7 +14,6 @@ _GENERIC_SONG_WORDS = frozenset(map(fold, (
     "nhạc hay", "bài gì cũng được", "gì cũng được", "bất kỳ", "bất kỳ bài nào",
     "nào đó", "gì đó", "bài nào", "bài nào đó", "bài gì đó", "bài bất kỳ",
     "một bài nào đó", "một bài gì đó", "một bài bất kỳ", "bài hát nào đó", "bài hát gì đó",
-    "mưa bay nào đó",  # STT nhầm câu “mở bài nào đó” trong E2E.
 )))
 _PLAY_PREFIX = re.compile(r"^(?:hãy\s+)?(?:mở|bật|phát|nghe)\s+", re.IGNORECASE)
 

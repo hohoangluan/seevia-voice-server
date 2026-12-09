@@ -1,7 +1,7 @@
 """C1c — Vật cản: độ trễ đường nóng phía server (METRICS.md §C1c).
 
 Chuỗi thật của `lanes.nav_live.run` cho mỗi khung: decode JPEG q15 -> [`EgoMeter.measure` khi HAZARD_LOGIC=predict] ->
-`OnnxYolo.detect` -> `assess` của tracker theo `hazard.make_tracker()` -> `AntiAnnoy.step` (`hazard.make_anti()`).
+`OnnxYolo.detect` -> `assess` của tracker theo `hazard.make_tracker()` -> quyết định phát từ `hazard.make_anti()`.
 VH cũ chưa có make_tracker/make_anti thì dùng HazardTracker/AntiAnnoy như trước. Đo từng chặng (decode / detect / assess / step) + tổng, và lượt thứ hai gọi thẳng
 `nav_live.process_frame` + `step` (đường code thật) để đối chiếu.
 Ảnh: Obstacle-Dataset test thu QVGA (rộng 320, giữ tỉ lệ) + JPEG q15 như kính gửi. Khung đưa vào theo thứ tự cố định seed,
@@ -45,6 +45,9 @@ def _make():
 
 
 def _step(anti, hz) -> None:
+    if hasattr(anti, "decide"):
+        anti.decide(hz)
+        return
     lvl = hz.level if hz.level >= config.HAZARD_MIN_LEVEL else 0
     if getattr(hz, "urgent", False):
         anti.step(lvl, urgent=True)
@@ -64,6 +67,7 @@ def run(names: list[str], imgsz: int) -> dict:
     stages = {"decode": [], "ego": [], "detect": [], "assess": [], "step": [], "total": []}
     tracker, anti, meter = _make()
     predict = meter is not None
+    timed = predict or getattr(config, "HAZARD_AREA_V2", False)
     for k in range(WARMUP):  # warm-up, không tính
         b = nav_live._decode(jpegs[order[k % len(order)]]); det.detect(b)
     for n, i in enumerate(order):
@@ -74,7 +78,7 @@ def run(names: list[str], imgsz: int) -> dict:
         t1b = time.perf_counter()
         dets = det.detect(bgr)
         t2 = time.perf_counter()
-        hz = tracker.assess(dets, n * DT, ego) if predict else tracker.assess(dets)
+        hz = tracker.assess(dets, n * DT, ego) if timed else tracker.assess(dets)
         t3 = time.perf_counter()
         _step(anti, hz)
         t4 = time.perf_counter()
@@ -86,7 +90,7 @@ def run(names: list[str], imgsz: int) -> dict:
     chain = []
     for n, i in enumerate(order):
         t = time.perf_counter()
-        if predict:
+        if timed:
             res, _, _ = nav_live.process_frame(det, tracker, jpegs[i], n * DT, meter)
         else:
             res, _, _ = nav_live.process_frame(det, tracker, jpegs[i])

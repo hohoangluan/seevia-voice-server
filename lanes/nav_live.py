@@ -1,4 +1,4 @@
-"""Làn C — Navigation Realtime (§11): khung QVGA -> hazard model -> luật mức -> JSON.
+"""Làn C — Navigation Realtime (§11): JPEG -> hazard model -> luật mức -> JSON.
 
 Đường nóng nhất của hệ thống (mục tiêu khung -> bíp <= 300 ms), nên:
 - chỉ xử lý khung MỚI NHẤT (`_Mailbox`), khung cũ bị đè chứ không xếp hàng;
@@ -137,10 +137,9 @@ async def run(ws: WebSocket, session: LiveSession) -> None:
         slots = _slots[loop] = asyncio.Semaphore(_FRAME_WORKERS)
     frames, total_ms = 0, 0.0
     try:
-        # Giữ "qvga": firmware đoán kiểu live theo cỡ khi `cam` không đi kèm reply (nav bật lại sau OCR) —
-        # "vga" bị coi là OCR, tự dừng sau 45 s / khi bấm nút => tắt cảnh báo âm thầm. Muốn VGA (model
-        # 11n 480: recall 0,373 -> 0,458) phải sửa firmware trước. Đo 08/12: docs/2026-12-08-ban-giao.md.
-        await ws.send_text(protocol.cam("qvga", 8, quality=15))
+        size = config.HAZARD_CAM_SIZE
+        quality = 15 if size == "qvga" else 12
+        await ws.send_text(protocol.cam(size, config.HAZARD_CAM_FPS, quality, mode="nav"))
         while not box.closed and not session.closed.is_set():
             if not await box.ready(0.5):
                 continue

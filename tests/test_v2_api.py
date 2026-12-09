@@ -310,17 +310,20 @@ def test_live_rejects_after_websocket_upgrade(world, monkeypatch, no_auto_token,
     assert sessions.claim(session.token) is session
 
 
-def test_nav_live_sends_hazard_for_close_vehicle(world, monkeypatch):
+@pytest.mark.parametrize("size,fps,quality", [("qvga", 8, 15), ("vga", 5, 12)])
+def test_nav_live_sends_hazard_for_close_vehicle(world, monkeypatch, size, fps, quality):
     class FakeYolo:
         def detect(self, bgr):
             return [hazard.Detection("motorbike", "vehicle", 0.9, (0.35, 0.2, 0.75, 0.95))]
 
     monkeypatch.setattr(hazard, "detector", lambda: FakeYolo())
+    monkeypatch.setattr(config, "HAZARD_CAM_SIZE", size)
+    monkeypatch.setattr(config, "HAZARD_CAM_FPS", fps)
     session = sessions.create("aa:bb", "nav")
     frame = bytes([1]) + _jpeg(320, 240)
     with client.websocket_connect(f"/v2/live?token={session.token}") as ws:
         ws.send_text(json.dumps({"t": "hello", "device": "aa:bb", "cue_version": 2}))
-        assert json.loads(ws.receive_text()) == {"t": "cam", "size": "qvga", "fps": 8, "quality": 15}
+        assert json.loads(ws.receive_text()) == {"t": "cam", "size": size, "fps": fps, "quality": quality, "mode": "nav"}
         ws.send_bytes(frame)
         msg = json.loads(ws.receive_text())
         assert msg == {"t": "hazard", "level": 3, "dir": "center", "kind": "motorbike"}
@@ -331,7 +334,7 @@ def test_ocr_live_aligns_captures_and_reads(world, monkeypatch):
     session = sessions.create("aa:bb", "ocr", {"mode": "read"})
     good = bytes([1]) + _jpeg(640, 480, text_lines=True)
     with client.websocket_connect(f"/v2/live?token={session.token}") as ws:
-        assert json.loads(ws.receive_text())["t"] == "cam"
+        assert json.loads(ws.receive_text()) == {"t": "cam", "size": "vga", "fps": 5, "quality": 12, "mode": "ocr"}
         ws.send_bytes(good)
         ws.send_bytes(good)
         # Dòng chữ ở khung VGA đã lớn: xin cỡ nhỏ nhất đủ (SVGA ~30 KB), không phải UXGA ~127 KB.

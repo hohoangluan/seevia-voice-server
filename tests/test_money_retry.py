@@ -275,7 +275,7 @@ def test_money_retry_drops_settle_frames_reads_first_sharp_one_and_ends(monkeypa
     sharp_early = _jpeg(True, 64, 48)   # trong 0,3 s đầu: phải bị bỏ dù nét
     sharp_late = _jpeg(True, 192, 144)
     asyncio.run(_drive(box, [(0.05, sharp_early), (0.4, _jpeg(False)), (0.1, sharp_late)]))
-    assert box.texts[0] == json.loads(protocol.cam("vga", 5))
+    assert box.texts[0] == json.loads(protocol.cam("vga", 5, mode="ocr"))
     assert box.types() == ["cam", "end"] and box.said == ["50 nghìn đồng"]
     assert len(seen) == 1  # đúng 1 lượt Gemma (chỉ đọc 1 lần)
 

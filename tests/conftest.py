@@ -10,8 +10,6 @@ from pipeline import tts
 # /api/v1/requests/req-late lên AB thật, kể cả từ thread chờ kết quả chạy quá thời gian của test -> phải đặt cho cả
 # tiến trình, không chỉ trong fixture). Cổng 9 (discard) đóng -> lỗi kết nối ngay; test cần AB tự monkeypatch.
 config.VISIONCARE_HOST_URL = "http://127.0.0.1:9"
-# .env thật dùng kênh SIM từ 09/12; test mặc định kênh internet, test SIM tự đặt.
-config.CONTACT_CHANNEL = "internet"
 
 
 @pytest.fixture(autouse=True)

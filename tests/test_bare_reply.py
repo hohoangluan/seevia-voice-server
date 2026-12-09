@@ -16,12 +16,12 @@ WRONG_GUESSES = ["nav_stop", "ride_confirm", "music_stop", "emergency_call", "co
 
 @pytest.fixture(autouse=True)
 def _clean():
-    for table in (phone._CONFIRM, phone._PENDING, phone._CHOICE, phone._OFFER, phone._BODY):
+    for table in (phone._CONFIRM, phone._PENDING, phone._BODY):
         table.clear()
     pending_action.cancel(DEV, "test")
     pending_action._cancelled_by_turn.clear()
     yield
-    for table in (phone._CONFIRM, phone._PENDING, phone._CHOICE, phone._OFFER, phone._BODY):
+    for table in (phone._CONFIRM, phone._PENDING, phone._BODY):
         table.clear()
 
 
@@ -63,15 +63,10 @@ def test_no_with_pending_confirm_cancels(word):
     assert list(reply.speech) == [final_router.CANCELLED_MESSAGE]
 
 
-def test_offer_and_choice_and_body_count_as_pending():
-    phone.set_pending_offer(DEV, "message_send", {"contact_name": "mẹ"})
-    assert phone.has_pending(DEV)
-    assert list(_route("Không", "nav_stop").speech) == [final_router.CANCELLED_MESSAGE]
-    phone.set_pending_choice(DEV, "contact_call", ["Mẹ Lan", "Mẹ Hoa"])
-    assert phone.has_pending(DEV)
-    phone.take_pending_choice(DEV)
+def test_body_counts_as_pending():
     phone.set_pending_body(DEV, "mẹ")
     assert phone.has_pending(DEV)
+    assert list(_route("Không", "nav_stop").speech) == [final_router.CANCELLED_MESSAGE]
 
 
 def test_pending_expires():

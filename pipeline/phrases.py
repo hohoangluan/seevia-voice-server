@@ -53,13 +53,13 @@ def _speech_modules() -> tuple:
     """
     from handlers import action_flow, music, navigation, phone, result_speech, ride
     from lanes import ocr_live
-    from live import call_bridge, device_session
+    from live import device_session
     from pipeline import cues, final_router
 
     return (
         action_flow, result_speech,
         music, navigation, phone, ride,
-        final_router, image_quality, cues, call_bridge,
+        final_router, image_quality, cues,
         ocr_live, device_session,  # lời báo vào/ra chế độ (thoát đọc chữ/tiền, tạm tắt/bật lại cảnh báo)
     )
 

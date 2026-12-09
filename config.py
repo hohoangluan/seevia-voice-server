@@ -601,9 +601,6 @@ TEXT_DET_MODEL_PATH = get(
 TTS_DEVICE = get("TTS_DEVICE", "auto")
 # Spec §7.2: bỏ lượt Clef trên partial nếu còn lượt đang chạy. 0 = vẫn gọi (thử nghiệm độ trễ).
 EARLY_CLASSIFY_SKIP_INFLIGHT = get("EARLY_CLASSIFY_SKIP_INFLIGHT", "1") != "0"
-# Kênh gọi/nhắn người liên hệ: "internet" (mặc định; AB + cầu âm thanh qua mạng, cần phiên WS + token riêng)
-# hoặc "sim" (SMS + cuộc gọi thường qua danh bạ điện thoại chủ kính, không cần token riêng).
-CONTACT_CHANNEL = get("CONTACT_CHANNEL", "internet").strip().lower()
 MSG_ANNOUNCE = get("MSG_ANNOUNCE", "name").strip().lower()
 NAV_AUTO_ALERT = get("NAV_AUTO_ALERT", "1") == "1"
 
@@ -632,23 +629,3 @@ HEARFIX_OPTION_MIN = float(get("HEARFIX_OPTION_MIN", "0.12"))
 HEARFIX_MAX_OPTIONS = int(get("HEARFIX_MAX_OPTIONS", "3"))
 # Câu dài hơn thế (số từ) là lời nói thường, không phải lệnh bị nghe sai: không can thiệp (VietMed: câu y khoa 25-30 từ).
 HEARFIX_MAX_WORDS = int(get("HEARFIX_MAX_WORDS", "16"))
-
-# ── Gọi điện qua kính (docs/superpowers/specs/2026-10-19-glasses-calls-messages-design.md, §5.3) ──
-# Chuông tối đa (AB cũng dùng số này để đánh `missed`); hạn token media = chuông + CALL_TOKEN_GRACE_S.
-CALL_RING_TIMEOUT_S = float(get("CALL_RING_TIMEOUT_S", "30"))
-CALL_TOKEN_GRACE_S = float(get("CALL_TOKEN_GRACE_S", "10"))
-# Sau `active`, app phải mở `WS /v2/call` trong ngần này giây, không thì cúp (`media_timeout`).
-CALL_MEDIA_WAIT_S = float(get("CALL_MEDIA_WAIT_S", "15"))
-# Đệm chống giật đầu app -> kính. 0 = không đệm, phát ngay khi khung tới (thấp nhất, dễ giật hơn).
-CALL_JITTER_MS = int(get("CALL_JITTER_MS", "60"))
-CALL_JITTER_MAX_LATE_MS = int(get("CALL_JITTER_MAX_LATE_MS", "200"))
-# Dự phòng khi kính không khử vọng: đầu app đang nói (RMS > -40 dBFS trong 100 ms gần nhất) thì mic kính giảm 20 dB.
-CALL_HALF_DUPLEX = get("CALL_HALF_DUPLEX", "0") == "1"
-CALL_HALF_DUPLEX_THRESHOLD_DBFS = float(get("CALL_HALF_DUPLEX_THRESHOLD_DBFS", "-40"))
-CALL_HALF_DUPLEX_HOLD_MS = int(get("CALL_HALF_DUPLEX_HOLD_MS", "100"))
-CALL_HALF_DUPLEX_DUCK_DB = float(get("CALL_HALF_DUPLEX_DUCK_DB", "20"))
-# Trần khung WS của app (PCM16 20 ms = 640 B; chừa dư cho cụm).
-CALL_MAX_FRAME_BYTES = int(get("CALL_MAX_FRAME_BYTES", "16384"))
-# Số token media gửi AB khi bắt đầu chuỗi khẩn cấp (mỗi lượt gọi trong chuỗi dùng một token; AB cho 1..90).
-# 3 vòng x tối đa 10 người thân = 30. Hết token trước khi hết vòng thì AB kết thúc chuỗi sớm.
-EMERGENCY_MEDIA_TOKENS = int(get("EMERGENCY_MEDIA_TOKENS", "30"))

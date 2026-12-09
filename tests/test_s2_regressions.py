@@ -2,6 +2,8 @@ import asyncio
 
 import pytest
 
+import app
+
 from handlers import result_speech
 from lanes import phone
 from live import messages
@@ -58,7 +60,6 @@ def test_sms_followup_keeps_recipient(ctx, monkeypatch, intent, followup):
         return {"text": "Con sẽ về muộn"}
 
     monkeypatch.setattr(final_router, "_params", extract)
-    monkeypatch.setattr(final_router, "_call_blocker", lambda _: None, raising=False)
     phone.set_pending_body(ctx.device, "Mẹ")
     reply = asyncio.run(final_router.route(
         ctx, Decision(intent, backend="gemma", confidence=0.95, followup=followup), "Con sẽ về muộn"
@@ -67,16 +68,12 @@ def test_sms_followup_keeps_recipient(ctx, monkeypatch, intent, followup):
     assert reply.params["contact_name"] == "Mẹ"
 
 
-def test_confirmed_sms_receipt_survives_cache_reset(monkeypatch, tmp_path):
-    monkeypatch.setattr(messages, "SMS_LEDGER_PATH", tmp_path / "sms.sqlite3", raising=False)
-    messages.reset()
-    try:
-        assert messages.mark_spoken("sms:kinh-a:1")
-        messages.reset()
-        assert messages.was_spoken("sms:kinh-a:1")
-        assert not messages.was_spoken("sms:kinh-b:1")
-    finally:
-        messages.reset()
+def test_confirmed_sms_receipt_is_persisted_and_device_scoped():
+    key = messages.sms_key("kinh-a", "1")
+    assert messages.mark_spoken(key)
+    assert messages.was_spoken(key)  # opens a new database connection
+    assert not messages.mark_spoken(key)
+    assert not messages.was_spoken(messages.sms_key("kinh-b", "1"))
 
 
 @pytest.mark.parametrize(("before", "after", "expected"), [
@@ -90,3 +87,9 @@ def test_volume_speech_uses_actual_stream_steps(before, after, expected):
         "volume_state": "changed", "level": (after * 100 + 7) // 15,
         "before_step": before, "after_step": after, "max_step": 15,
     }}) == expected
+
+
+def test_vh_does_not_expose_internet_call_or_message_callbacks():
+    routes = {route.path for route in app.app.routes}
+    assert routes.isdisjoint({"/v2/call", "/internal/calls", "/internal/messages"})
+    assert "/internal/device-events" in routes

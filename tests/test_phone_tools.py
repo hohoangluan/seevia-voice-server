@@ -68,7 +68,7 @@ def test_extract_tools_and_json_fallback(monkeypatch, tool_enabled, tool_reply, 
 
 
 @pytest.mark.parametrize("book", [None, ["Chị Hoa"]])
-def test_extract_uses_only_instant_book_for_tool(monkeypatch, book):
+def test_extract_accepts_sim_contact_without_waiting_for_ab_roster(monkeypatch, book):
     import asyncio
 
     async def run():
@@ -79,7 +79,7 @@ def test_extract_uses_only_instant_book_for_tool(monkeypatch, book):
 
         async def complete_tool(messages, tool):
             props = tool["function"]["parameters"]["properties"]
-            assert props["contact"].get("enum") == (["Chị Hoa", "KHÔNG_CÓ"] if book else None)
+            assert "enum" not in props["contact"]
             return {"contact": "Chị Hoa", "contact_heard": "chị Hoa"}
 
         monkeypatch.setattr(phone.config, "LLM_EXTRACT_TOOLS", True)
@@ -92,18 +92,18 @@ def test_extract_uses_only_instant_book_for_tool(monkeypatch, book):
 
 
 @pytest.mark.parametrize("said, heard, contact, want", [
-    ("gọi út anh", "út anh", "anh Tâm", {}),
-    ("gọi út anh", "út anh", "út", {}),
+    ("gọi út anh", "út anh", "anh Tâm", {"contact_name": "út anh"}),
+    ("gọi út anh", "út anh", "út", {"contact_name": "út anh"}),
     ("gọi chị hoa", "chị hoa", "Chị Hoa", {"contact_name": "chị hoa"}),
     ("gọi chi hoa", "chi hoa", "Chị Hoa", {"contact_name": "chi hoa"}),
-    ("gọi bà ngoại", "bà ngoại", "KHÔNG_CÓ", {phone.UNKNOWN_CONTACT: "bà ngoại"}),  # làn D nói "Danh bạ chưa có…"
+    ("gọi bà ngoại", "bà ngoại", "KHÔNG_CÓ", {"contact_name": "bà ngoại"}),
     ("gọi bà ngoại", "mẹ", "mẹ", {}),
     ("gọi chị Ba", "chị Ba", "Chị Hoa", {"contact_name": "chị Ba"}),
-    ("gọi chú Sơn", "chú Sơn", "chú Xơn", {}),
+    ("gọi chú Sơn", "chú Sơn", "chú Xơn", {"contact_name": "chú Sơn"}),
     ("gọi số của chị Hoa", "số của chị Hoa", "Chị Hoa", {"contact_name": "chị Hoa"}),
-    ("gọi thuỷ", "thuỷ", "thủy", {}),
+    ("gọi thuỷ", "thuỷ", "thủy", {"contact_name": "thuỷ"}),
 ])
-def test_contact_tool_checks_heard_and_book(monkeypatch, said, heard, contact, want):
+def test_contact_tool_checks_heard_name_against_transcript(monkeypatch, said, heard, contact, want):
     import asyncio
 
     groups = [("Chị Hoa", "chị Ba"), ("út",), ("anh Tâm",), ("mẹ",), ("chú Sơn",), ("chú Xơn",), ("thủy",), ("thụy",)]
@@ -125,12 +125,11 @@ def test_unverified_contact_reprompts_before_scheduling(monkeypatch):
     from pipeline.intent_early import Decision
 
     async def tool(messages, spec):
-        return {"contact": "Anh Tâm", "contact_heard": "út anh"}
+        return {"contact": "Anh Tâm", "contact_heard": "Anh Tâm"}
 
     monkeypatch.setattr(phone.config, "LLM_EXTRACT_TOOLS", True)
     monkeypatch.setattr(phone.contacts, "cached_names", lambda: ["Anh Tâm"])
     monkeypatch.setattr(phone.llm, "complete_tool", tool)
-    monkeypatch.setattr(final_router, "_call_blocker", lambda ctx: None)
 
     async def run():
         ctx = final_router.TurnContext("kinh-thu-tool", "t", None, asyncio.get_running_loop())

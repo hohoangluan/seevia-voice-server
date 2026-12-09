@@ -61,7 +61,7 @@ ENV_FILE = os.path.join(ROOT, "..", ".env")
 WS_AUTH_PATHS = frozenset({"/v2/observe", "/v2/session"})  # đường WS được tự gắn token (xem docstring đầu file)
 
 ALLOWED_API_PATHS = frozenset({
-    "/process", "/v2/turn", "/v2/image", "/v2/session", "/v2/observe", "/v2/live", "/v2/call", "/health",
+    "/process", "/v2/turn", "/v2/image", "/v2/session", "/v2/observe", "/v2/live", "/health",
 })
 
 

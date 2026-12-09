@@ -102,7 +102,7 @@ def is_question(lines: list[str]) -> bool:
 
 async def scenario(name: str, first: str, answers: dict[str, str], setup=None) -> dict:
     action_flow.reset_state()
-    for table in (phone._CONFIRM, phone._PENDING, phone._CHOICE, phone._OFFER, phone._BODY):
+    for table in (phone._CONFIRM, phone._PENDING, phone._BODY):
         table.clear()
     if setup:
         setup()

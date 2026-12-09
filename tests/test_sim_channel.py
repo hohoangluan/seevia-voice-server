@@ -1,16 +1,15 @@
-"""Kênh SIM (CONTACT_CHANNEL=sim): gọi/nhắn qua danh bạ + SIM điện thoại; kênh internet giữ nguyên."""
+"""Gọi, gửi SMS và khẩn cấp đi qua điện thoại thử."""
 
 import pytest
 
 import config
 from handlers import phone as phone_handlers, result_speech
 from lanes import phone
-from live import messages
 from models import llm
-from pipeline import final_router, tts
+from pipeline import tts
 from tests.test_v2_api import _gemma, world  # noqa: F401 (fixture)
-from tests.test_v2_calls_routing import (  # noqa: F401 (fixture rig)
-    DEV, _err, _hello, _ok, _say, _starts, _wait, rig,
+from tests.sim_phone_fixture import (  # noqa: F401 (fixture rig)
+    _hello, _ok, _say, _starts, _wait, rig,
 )
 from tests.test_v2_session import _recv_result_reply, _recv_until_end, _send_turn
 
@@ -18,12 +17,8 @@ from tests.test_v2_session import _recv_result_reply, _recv_until_end, _send_tur
 @pytest.fixture
 def srig(rig, monkeypatch):  # noqa: F811
     """`rig` ở kênh SIM, handler thật, TTS ghi lại câu đọc, Gemma trích tham số theo `rig.extract`."""
-    monkeypatch.setattr(config, "CONTACT_CHANNEL", "sim")
     monkeypatch.setattr(config, "VISIONCARE_FAST_ACTION_SECONDS", 0.1)
-    monkeypatch.setitem(phone.HANDLERS, "message_send", phone_handlers.handle_message_send)
-    monkeypatch.setitem(phone.HANDLERS, "message_read", phone_handlers.handle_message_read)
     phone._BODY.clear()
-    messages.reset()
     spoken: list[str] = []
     extract: dict = {"contact_name": "em iu", "text": ""}
 
@@ -63,29 +58,10 @@ def _turn(rig, text, intent, until=None, turn="T1", pushed=True):
                 _recv_result_reply(ws)  # để phiên rảnh trước khi thoát `with`
 
 
-def test_internet_channel_still_blocks_without_own_token(monkeypatch):
-    """(a) Kênh internet: thiếu phiên/token riêng thì chặn TRƯỚC khi hỏi tên / đọc lại, đúng như cũ."""
-    import asyncio
-    from types import SimpleNamespace
-
-    monkeypatch.setattr(config, "CONTACT_CHANNEL", "internet")
-    from live import call_bridge
-
-    monkeypatch.setattr(final_router, "_call_blocker", lambda ctx: call_bridge.NEED_UPDATE)
-    d = SimpleNamespace(intent="contact_call")
-    reply = asyncio.run(final_router._lane_d(SimpleNamespace(device="d"), d, "gọi cho em iu", {"contact_name": "em iu"}))
-    assert reply.speech == [call_bridge.NEED_UPDATE]
-    d = SimpleNamespace(intent="message_send")
-    reply = asyncio.run(final_router._lane_d(SimpleNamespace(device="d"), d, "x", {"contact_name": "a", "text": "b"}))
-    assert reply.speech == [phone_handlers.MSG_NEED_UPDATE]  # nhắn tin nói "nhắn tin" thay vì "gọi điện"
-
-
-def test_sim_channel_skips_blocker(srig, monkeypatch):
-    """(b) Kênh SIM: "gọi cho em iu" không bị chặn (blocker thật vẫn bật, kính chưa có phiên) và gọi contact/call."""
-    monkeypatch.setattr(final_router, "_call_blocker", lambda ctx: "CHẶN")
+def test_sim_call_sends_to_phone(srig):
+    """Kính gửi đúng lệnh tìm liên hệ và gọi qua SIM."""
     _finish(srig, "/contact/call", result={"contact_name": "em iu", "call_state": "calling"})
     _turn(srig, "gọi cho em iu", "contact_call", until=lambda: _starts(srig, "/contact/call"))
-    assert not _said(srig, "CHẶN")
     assert _starts(srig, "/contact/call")[0]["name"] == "em iu"
     assert not _starts(srig, "/call/start")  # không đi đường AB
 
@@ -125,16 +101,10 @@ def test_sim_errors_speak_short_sentences(srig, state, error, expected):
 def test_new_sentences_are_prebuilt():
     """(f) Câu mới có trong STATIC_SPEECH (dựng sẵn audio)."""
     assert phone_handlers._SMS_READ_ACK in phone_handlers.STATIC_SPEECH
-    assert "Đã gửi." in phone_handlers.STATIC_SPEECH and "Đã gửi." in result_speech.STATIC_SPEECH
+    assert "Đã gửi." in result_speech.STATIC_SPEECH
     assert result_speech._ERROR_SPEECH["SMS_SEND_FAILED"] in result_speech.STATIC_SPEECH
 
 
-def test_sim_channel_sends_emergency_through_the_phone(monkeypatch):
-    monkeypatch.setattr(config, "CONTACT_CHANNEL", "sim")
-    assert phone.handler_for("emergency_call") is phone_handlers.handle_emergency
-    assert phone.handler_for("message_send") is phone_handlers.handle_message_sms
-
-
-def test_internet_channel_keeps_the_call_chain(monkeypatch):
-    monkeypatch.setattr(config, "CONTACT_CHANNEL", "internet")
-    assert phone.handler_for("emergency_call") is phone_handlers.handle_emergency_call
+def test_sim_channel_sends_emergency_through_the_phone():
+    assert phone.HANDLERS["emergency_call"] is phone_handlers.handle_emergency
+    assert phone.HANDLERS["message_send"] is phone_handlers.handle_message_sms

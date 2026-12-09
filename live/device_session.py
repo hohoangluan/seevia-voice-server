@@ -7,9 +7,8 @@ gom body, còn WS giữ kết nối nóng nên audio tới server theo từng m�
 Giao thức (JSON text; binary có byte đầu là loại):
     kính -> server  hello | turn_start | 0x01 JPEG lượt | 0x03 ADPCM lượt | turn_end
                     | 0x04 JPEG khung live | cancel | played | ping
-                    | 0x05 ADPCM mic cuộc gọi | call_answer | call_hangup
     server -> kính  hello_ok | reply | 0x02 khối audio | reply_end | cam/capture/cue/hazard/end
-                    (live, giữ nguyên `live/protocol.py`) | call_state | pong | error
+                    (live, giữ nguyên `live/protocol.py`) | pong | error
 
 Khung debug (`hello.debug=true`, dùng cho công cụ kiểm; kính thật không gửi nên không đổi gì): trace | say | det | ocr
 | mode, JSON text, gửi không chờ khoá audio và nuốt mọi lỗi gửi (xem `docs/FIRMWARE_ENDPOINTS.md`, mục Debug).
@@ -25,7 +24,6 @@ khi kính đã rớt mạng hay bấm lại.
 import asyncio
 import collections
 import contextlib
-import contextvars
 import json
 import logging
 import secrets
@@ -38,8 +36,7 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 
 import config
 from lanes import phone
-from live import call_bridge, messages, phone_events, protocol
-from live.call_bridge import calls
+from live import messages, phone_events, protocol
 from live.observers import ANY_DEVICE, observers
 from live.session import sessions
 from live.ws_adapter import LiveSocket
@@ -56,7 +53,6 @@ logger = logging.getLogger("blind_assist")
 T_TURN_IMAGE = 0x01
 T_TURN_AUDIO = 0x03
 T_LIVE_FRAME = 0x04
-T_CALL_AUDIO = 0x05  # mic kính trong cuộc gọi (tách khỏi 0x03 của lượt lệnh)
 PING_S = 25
 IDLE_TIMEOUT_S = PING_S * 3 + 15  # Cloudflare cắt idle ~100 s; kính ping mỗi PING_S
 HELLO_TIMEOUT_S = 10.0
@@ -157,8 +153,6 @@ class DeviceSession:
         self._results: collections.deque[tuple[str, str]] = collections.deque()
         self._result_task: asyncio.Task | None = None
         # Tin nhắn tới (C7): KHÔNG bị `_cancel_work` xoá (bấm nút không được làm mất tin); chỉ đọc khi kính rảnh.
-        self._messages: collections.deque[tuple[str, str, str]] = collections.deque()  # (id, người gửi, nội dung)
-        self._unread_task: asyncio.Task | None = None
         self._nav_suspended = False  # OCR live đã thay nav live: dựng lại nav khi OCR xong
         self._resume_task: asyncio.Task | None = None
         # Có lượt nói đang xử lý (từ lúc nhận turn_start tới khi xong). Lượt mới huỷ OCR live thì việc dựng lại cảnh báo
@@ -246,11 +240,10 @@ class DeviceSession:
 
         live = sessions.active(self.device)
         state = device_state()
-        call = calls.by_device(self.device)
         return {"t": "mode", "obstacle": live is not None and live.mode == "nav",
                 "ocr": live is not None and live.mode == "ocr",
                 "navigating": bool(state.get("navigating")), "music": bool(state.get("music_playing")),
-                "call": call.state if call is not None else None}  # ringing_out|ringing_in|active|None
+                "call": None}  # Giữ trường tương thích cho client debug cũ.
 
     def emit_mode(self) -> None:
         if not (self.debug or self._observed()) or self._shut:
@@ -325,11 +318,7 @@ class DeviceSession:
             await self.send_json(ok, tee=False)
             observers.text(self.device, self._glasses_frame(True))
             self.emit_mode()
-            self._fetch_unread()
             contacts.prefetch(self.device)  # danh bạ AB: hotword tên người thân + tách tên/lời nhắn, không chờ
-            pending = calls.by_device(self.device)
-            if pending is not None and pending.session is None and pending.state != call_bridge.ENDED:
-                self._attach_call(pending)  # chuỗi khẩn cấp còn chuông từ phiên trước: gắn lại đầu kính
             await self._loop()
         except (WebSocketDisconnect, RuntimeError):
             pass
@@ -414,19 +403,13 @@ class DeviceSession:
         usage_sessions.close_session(self._usage_conn, end)
         usage_sessions.connection_ended(self.device, end)
         observers.text(self.device, self._glasses_frame(False))
-        for task in [*self._debug_tasks, *self._status_tasks, self._debug_pump, self._unread_task]:
+        for task in [*self._debug_tasks, *self._status_tasks, self._debug_pump]:
             if task is not None:
                 task.cancel()
-        call = calls.by_device(self.device)
-        for timer in (self._app_call_timer, self._hazard_timer):
+        for timer in (self._sim_call_timer, self._app_call_timer, self._hazard_timer):
             if timer is not None:
                 timer.cancel()
         await self._cancel_work(reason)
-        if call is not None and call.session is self:  # kính rớt/bị thay giữa cuộc gọi
-            if call.emergency and call.state == call_bridge.RINGING_OUT:
-                call.detach_glasses()  # chuỗi khẩn cấp còn chuông: KHÔNG dừng (Ruling C4); phiên mới gắn lại ở `run`
-            else:  # cúp, báo AB, đóng đầu app
-                await call.hangup("glasses_disconnect", by="glasses")
 
     # ---------- báo đổi chế độ ----------
     def _announce(self, text: str) -> None:
@@ -469,7 +452,7 @@ class DeviceSession:
             timer.cancel()
         self._playback_pending.clear()
 
-    async def _cancel_work(self, reason: str, keep_nav: bool = False, keep_results: bool = False,
+    async def _cancel_work(self, reason: str, keep_nav: bool = False,
                            keep_questions: bool = False) -> None:
         """Huỷ lệnh chờ làn D, lượt và live đang chạy.
 
@@ -482,8 +465,7 @@ class DeviceSession:
         if not keep_questions:
             phone.clear_pending(self.device)
         tasks = []
-        if not keep_results:
-            self._results.clear()  # bấm nút/huỷ/ngắt: người dùng đã chuyển sang việc khác, bỏ câu kết quả chưa đọc
+        self._results.clear()  # bấm nút/huỷ/ngắt: người dùng đã chuyển sang việc khác, bỏ câu kết quả chưa đọc
         if self._result_task is not None:
             self._result_task.cancel()
             tasks.append(self._result_task)
@@ -513,55 +495,6 @@ class DeviceSession:
             tasks.append(self._live_task)
         self._live_task = self._live_session = self._live_sock = None
         return tasks
-
-    # ---------- cuộc gọi (plan 2 C5) ----------
-    def _attach_call(self, call) -> None:
-        """Chạy trên event loop: gắn đầu kính của `call` vào phiên này rồi báo `call_state` đầu tiên."""
-        if call.session is self:
-            return  # đã gắn (cuộc mới tạo lúc phiên vào + gắn lại ở `run`)
-        if self._shut:
-            if not call.emergency:  # khẩn cấp: để nguyên cho phiên kế tiếp gắn lại
-                call.hangup_threadsafe("glasses_disconnect", by="glasses")
-            return
-        call.attach_glasses(self._send_call_audio, self.send_json, self._on_call_state, session=self)
-        task = asyncio.get_running_loop().create_task(call.announce())
-        self._debug_tasks.add(task)
-        task.add_done_callback(self._debug_tasks.discard)
-
-    async def _send_call_audio(self, adpcm_bytes: bytes) -> None:
-        # Chỉ `_send_lock` từng khung (không `_audio_lock`): chờ tối đa MỘT khung đang gửi.
-        await self.send_bytes(protocol.audio(adpcm_bytes))
-
-    def _on_call_button(self, kind: str, frame: dict) -> None:
-        call = calls.by_device(self.device)
-        if call is None or call.session is not self:
-            return  # mỗi kính một cuộc gọi: không so id (id tạm `local-…` đổi sang id AB sau `bind`)
-        if kind == "call_hangup":
-            task = asyncio.get_running_loop().create_task(call.hangup("glasses_hangup", by="glasses"))
-        elif call.state == call_bridge.RINGING_IN:
-            task = asyncio.get_running_loop().create_task(call.glasses_answer())  # AB HTTP: không chặn vòng nhận
-        else:
-            return
-        self._debug_tasks.add(task)
-        task.add_done_callback(self._debug_tasks.discard)
-
-    async def _on_call_state(self, call) -> None:
-        """Mỗi lần trạng thái cuộc gọi đổi: `active` -> dừng mọi thứ đang nói/live (tránh vật cản tạm dừng,
-        bật lại khi cúp); `ended` -> bật lại tránh vật cản + đọc phần hàng đợi bị giữ; luôn phát khung `mode`."""
-        if self._shut:
-            return
-        if call.state == call_bridge.ACTIVE:
-            live = self._live_session
-            if live is not None and live.mode == "nav" and not live.closed.is_set():
-                self._nav_suspended = True
-            self._results = collections.deque(r for r in self._results if not r[0].startswith("call-"))  # "đang gọi" đã lỗi thời
-            # huỷ lượt/câu đang đọc + live; kênh 0x02 chỉ còn cuộc gọi. Hàng đợi câu/tin xếp sẵn được GIỮ, đọc sau cúp.
-            await self._cancel_work("cuộc gọi", keep_results=True)
-        elif call.state == call_bridge.ENDED:
-            if self._nav_suspended:
-                await self._resume_nav(None)
-            self._kick_results()
-        self.emit_mode()
 
     # ---------- vòng nhận ----------
     async def _loop(self) -> None:
@@ -644,8 +577,6 @@ class DeviceSession:
                 "device": self.device, "turn": turn_id,
                 "glasses": {k: v for k, v in marks.items() if k in ("first_byte_ms", "first_audio_ms")},
             })
-        elif kind in ("call_answer", "call_hangup"):
-            self._on_call_button(kind, frame)
         elif kind == "hello":
             pass  # hello lặp: bỏ qua
         else:
@@ -656,11 +587,6 @@ class DeviceSession:
             await self.error("bad_frame")
             return
         kind, payload = data[0], data[1:]
-        if kind == T_CALL_AUDIO:  # đường nóng của cuộc gọi: đồng bộ, không khoá, không chờ app
-            call = calls.by_device(self.device)
-            if call is not None and call.session is self:
-                call.from_glasses(payload)
-            return
         turn = self._turn
         if kind == T_LIVE_FRAME:
             # Khung live vượt trần/fps do runner bỏ (ocr_live.receive_frames); ngoài live thì bỏ ở đây.
@@ -700,9 +626,6 @@ class DeviceSession:
         if self._shut:
             return
         marks = turn_trace.Marks()  # TRƯỚC khi huỷ việc cũ: đây là lúc nhận `turn_start`
-        call = calls.by_device(self.device)
-        if call is not None and call.state in (call_bridge.RINGING_OUT, call_bridge.ACTIVE):
-            return  # đang gọi: nút = cúp (`call_hangup`), không mở lượt lệnh (spec §6)
         self._turn_idle.clear()  # TRƯỚC khi huỷ: việc dựng lại cảnh báo do huỷ OCR sinh ra sẽ chờ lượt này
         self._usage_cut_playing()  # bấm nút giữa lúc kính còn đọc lời đáp trước
         await self._cancel_work("lượt mới", keep_nav=True, keep_questions=True)
@@ -933,48 +856,13 @@ class DeviceSession:
         self._results.append((request_id, text))
         self._kick_results()
 
-    def _in_call(self) -> bool:
-        call = calls.by_device(self.device)
-        return call is not None and call.session is self and call.state == call_bridge.ACTIVE
-
     def _message_idle(self) -> bool:
-        """Kính rảnh để đọc tin tới: không có lượt đang chạy (từ lúc bấm nút tới hết câu trả lời), không OCR live,
-        không cuộc gọi (kể cả đang chuông). Tin tới lúc bận chờ ở `_messages`, đọc ngay khi hết bận."""
+        """Báo đến khi không xử lý lượt nói hay đọc chữ live."""
         turn = self._turn
         if turn is not None and turn.task is not None and not turn.task.done():
             return False
         live = self._live_session
-        if live is not None and live.mode == "ocr" and not live.closed.is_set():
-            return False
-        call = calls.by_device(self.device)
-        return call is None or call.state == call_bridge.ENDED
-
-    def enqueue_message(self, message_id: str, name: str, text: str) -> None:
-        """Tin nhắn của người thân (callback AB hoặc `unread` lúc vào phiên). Chạy trên event loop."""
-        if self._shut or messages.was_spoken(message_id) or any(m[0] == message_id for m in self._messages):
-            return
-        self._messages.append((message_id, name, text))
-        self._kick_results()
-
-    def _fetch_unread(self) -> None:
-        """Vừa vào phiên: lấy tin chưa đọc ở AB (callback có thể đã bị bỏ sau 8 lần thử) và xếp hàng như tin tới."""
-        if not self.per_device:
-            return
-        self._unread_task = asyncio.get_running_loop().create_task(self._load_unread())
-
-    async def _load_unread(self) -> None:
-        from services import visioncare_client
-
-        device_ctx.current.set(self.device)  # AB suy chủ kính từ glasses_device_id; không có user chung cho cả server
-        try:
-            unread = await asyncio.to_thread(visioncare_client.messages_unread)
-        except Exception:  # noqa: BLE001 - AB tạm lỗi: tin vẫn chưa đọc, lần vào phiên sau lấy lại
-            logger.warning("v2 session %s: không lấy được tin chưa đọc", self.session_id)
-            return
-        for item in unread:
-            if item.get("message_id") and item.get("text"):
-                self.enqueue_message(str(item["message_id"]), str(item.get("from_display_name") or ""),
-                                     str(item["text"]))
+        return live is None or live.mode != "ocr" or live.closed.is_set()
 
     def receive_phone_event(self, event: dict) -> None:
         """Queue names privately and give calls priority over messages."""
@@ -1071,10 +959,10 @@ class DeviceSession:
                 logger.warning("Không phát được thông báo điện thoại")
 
     def _kick_results(self) -> None:
-        """Bắt đầu đọc hàng đợi câu kết quả/tin nhắn — trừ khi đang trong cuộc gọi (không chen vào kênh 0x02)."""
-        if self._shut or self._in_call():
+        """Bắt đầu đọc hàng đợi câu kết quả và báo từ điện thoại."""
+        if self._shut:
             return
-        if not self._results and not (self._messages and self._message_idle()) and not self._announcement_ready():
+        if not self._results and not self._announcement_ready():
             return
         if self._result_task is None or self._result_task.done():
             self._result_task = asyncio.create_task(self._drain_results())
@@ -1084,8 +972,7 @@ class DeviceSession:
         device_ctx.per_device.set(self.per_device)
         # Task này sinh từ thread Timer/làn D (context trống hoặc của phiên cũ): đặt lại móc `say` của phiên NÀY.
         device_ctx.say.set(self._say_hook)
-        while not self._in_call():
-            msg = None
+        while not self._shut:
             if self._results:
                 request_id, text = self._results.popleft()
             elif self._announcement_ready():
@@ -1102,11 +989,6 @@ class DeviceSession:
                         self._phone_events.appendleft(item)
                     raise
                 continue
-            elif self._messages and self._message_idle():
-                msg = self._messages.popleft()
-                if not messages.mark_spoken(msg[0]):
-                    continue  # đã đọc bằng "đọc tin nhắn" rồi
-                request_id, text = f"msg-{msg[0]}", messages.speech(msg[1], msg[2])
             else:
                 break
             try:
@@ -1115,19 +997,6 @@ class DeviceSession:
             except (WebSocketDisconnect, RuntimeError) as exc:
                 logger.info("v2 session %s: socket đứt khi đọc kết quả (%r)", self.session_id, exc)
                 return
-            except asyncio.CancelledError:  # bấm nút giữa chừng: tin chưa nghe trọn thì trả về hàng đợi
-                if msg is not None:
-                    messages.unmark_spoken(msg[0])
-                    self._messages.appendleft(msg)
-                raise
-            if msg is not None:
-                # Đã đọc xong: báo AB đánh dấu đã đọc, ở nền (lỗi thì thôi: AB giữ chưa đọc, lần sau đọc lại).
-                from handlers import phone as phone_handlers
-
-                # `run_in_executor` KHÔNG chép contextvars: chép tay để `mark_read` mang đúng kính của phiên này
-                # (AB suy chủ tin từ glasses_device_id; thiếu là rơi về VISIONCARE_DEVICE_ID mặc định -> 404).
-                self._evloop.run_in_executor(None, contextvars.copy_context().run, phone_handlers.mark_read, msg[0])
-
     async def navigation_alert(self, state: str, navigation_id: str | None) -> str | None:
         from handlers.navigation import ALERT_ENABLED, ALERT_UNAVAILABLE
         from live import hazard
@@ -1147,8 +1016,6 @@ class DeviceSession:
             if self._nav_alert_owner is not None:
                 self._nav_alert_owner = navigation_id
             return None
-        if self._in_call():
-            return ALERT_UNAVAILABLE
 
         self._nav_alert_epoch += 1
         epoch = self._nav_alert_epoch
@@ -1157,7 +1024,7 @@ class DeviceSession:
         except Exception:
             logger.warning("Không nạp được bộ phát hiện vật cản")
             return ALERT_UNAVAILABLE
-        if detector is None or self._shut or self._in_call() or epoch != self._nav_alert_epoch:
+        if detector is None or self._shut or epoch != self._nav_alert_epoch:
             return ALERT_UNAVAILABLE
         live = sessions.active(self.device)
         if live is not None and live.mode == "nav":
@@ -1223,7 +1090,7 @@ class DeviceSession:
         finally:
             self.emit_mode()  # live kết thúc (runner đã nhả phiên)
             asyncio.get_running_loop().call_soon(self._kick_results)  # tin nhắn xếp hàng trong lúc OCR live
-            if live.mode == "ocr" and self._nav_suspended and not self._shut and not self._in_call():
+            if live.mode == "ocr" and self._nav_suspended and not self._shut:
                 self._resume_task = asyncio.get_running_loop().create_task(self._resume_nav(live))
 
     async def _resume_nav(self, ended) -> None:
@@ -1233,8 +1100,8 @@ class DeviceSession:
                 await asyncio.wait_for(self._turn_idle.wait(), RESUME_WAIT_S)
             except asyncio.TimeoutError:
                 pass
-        if self._shut or not self._nav_suspended or self._in_call():
-            return  # đang gọi: để `_nav_suspended` nguyên, bật lại khi cúp (`_on_call_state`)
+        if self._shut or not self._nav_suspended:
+            return
         if self._live_session is not None and self._live_session is not ended:
             return
         self._nav_suspended = False
@@ -1322,17 +1189,6 @@ def sessions_watched(watch: str) -> "list[DeviceSession]":
 def session_for(device: str) -> "DeviceSession | None":
     session = _registry.get(device)
     return None if session is None or session._shut else session
-
-
-def _on_call_created(call) -> None:
-    """`calls.create` (có thể từ thread nền): gắn cuộc gọi vào phiên WS của kính, trên event loop của phiên."""
-    session = session_for(call.device)
-    if session is not None:
-        call.loop = session._evloop  # để hangup_threadsafe/discard từ thread nền luôn đi qua loop của phiên
-        session._evloop.call_soon_threadsafe(session._attach_call, call)
-
-
-calls.attach_hook = _on_call_created
 
 
 async def serve(ws: WebSocket, reply_audio: ReplyAudio) -> None:

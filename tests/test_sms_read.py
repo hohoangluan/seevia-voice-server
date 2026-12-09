@@ -23,9 +23,7 @@ def _inbox(count=4):
 
 @pytest.fixture
 def phone_result(monkeypatch):
-    messages.reset()
     result = _inbox()
-    monkeypatch.setattr(config, "CONTACT_CHANNEL", "sim")
     monkeypatch.setattr(action_flow, "action_callbacks", ActionCallbackRegistry())
 
     def post(path, body):
@@ -37,8 +35,7 @@ def phone_result(monkeypatch):
 
     monkeypatch.setattr(action_flow, "call_service_api", post)
     monkeypatch.setattr(action_flow, "get_request_status", lambda _: result)
-    yield result
-    messages.reset()
+    return result
 
 
 def test_callback_formatting_does_not_consume_messages(phone_result):

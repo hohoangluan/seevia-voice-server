@@ -13,13 +13,12 @@ Bảy điểm dưới đây là chỗ kính gửi/nhận khác với tài liệu
 1. **`played` bắt buộc cho MỌI `reply` có audio, kể cả `result-*` và `result-phone-*`** (mục 7, 17.3). Từ 09/12 server dùng nó làm biên nhận khi
    đọc tin nhắn nhiều dòng và báo tin/cuộc gọi đến: chỉ phát tiếp dòng sau khi kính báo `played` của dòng trước. Không gửi thì server chờ
    (độ dài câu + 10 s) rồi bỏ phần còn lại; gửi `"aborted":true` khi phát bị cắt giữa chừng thì server dừng đọc.
-2. **Token riêng từng kính là bắt buộc** cho đọc tin, báo tin/cuộc gọi đến, gọi, nhắn, khẩn cấp (mục 2, 17.1). Token dùng chung chỉ chạy lượt lệnh/live.
+2. **Token riêng từng kính là bắt buộc** để nhận báo tin và cuộc gọi đến (mục 2, 17.3). Lệnh SIM dùng phiên đã xác thực.
 3. **Ảnh `capture` (mục 6.1):** trả đúng một JPEG có bề rộng **≥ 90 % cỡ xin** bằng khung `0x04`, trong vòng ~12 s. Từ 09/12 server nhận ảnh
    này kể cả khi nó tới sát một khung live (trước đó bị bỏ và kính phải chờ 12 s). Vẫn nên ngừng gửi khung live lúc đang chụp.
 4. **Kính phải làm theo `cam` / `hazard` / `end` bất cứ lúc nào, kể cả khi không có lượt nói trước đó** (mục 17.2): sau "đã gửi chỉ đường" server tự bật
    cảnh báo vật cản (`cam qvga 8 fps`) và tự tắt (`end`) khi dừng chỉ đường.
-5. **Gọi/nhắn chỉ còn qua SIM điện thoại; kênh internet đã NGỪNG DÙNG** (quyết định 09/12, mục 16 và 17.1). Firmware **không cần** làm `call_state`, `0x05`
-   (mic cuộc gọi), `call_answer`, `call_hangup`; nếu đã viết thì để đó, server sẽ không gửi/nhận các khung này.
+5. **Gọi và nhắn qua SIM điện thoại** (mục 17.1). Kính dùng lượt thoại thường và nhận kết quả bằng `reply result-*`.
 6. **Khung `reply` có thể đến không do bấm nút** (`result-*`, `result-phone-*`): không được coi là trả lời cho lượt gần nhất, không được dừng
    audio đang phát của câu khác (server đã xếp hàng, mục 4.2).
 7. **Đường lên vẫn là chỗ nghẽn** (mục 12.1): đo thật 08/12 cho thấy `turn_end` tới server trễ 5–8 s vì ảnh `0x01` lớn gửi trước giữ cả audio.
@@ -389,7 +388,7 @@ hello đóng `4400`). Token riêng chỉ xem được đúng kính của nó (kh
 | server → trang | `{"t":"hello_ok","role":"observer","watch":"<kính hoặc *>","ping_s":25,"glasses":bool}` | `glasses` = có kính đang nối |
 | server → trang | `{"t":"glasses","online":bool,"device","session"}` | kính nối/ngắt; người xem vào giữa chừng nhận ngay một khung `online:true` + `mode` |
 | từ kính | `{"t":"turn_start","turn"}`, `{"t":"turn_end","turn"}`, binary `0x01` + JPEG | đúng ảnh kính gửi lúc bấm nút (không có audio `0x03` của kính) |
-| từ server tới kính | `reply`, `reply_end`, `cam`, `capture`, `cue`, `hazard`, `end`, `call_state`; binary `0x02` + ADPCM | bản sao nguyên văn (không có `pong`/`error`) |
+| từ server tới kính | `reply`, `reply_end`, `cam`, `capture`, `cue`, `hazard`, `end`; binary `0x02` + ADPCM | bản sao nguyên văn (không có `pong`/`error`) |
 | debug | `trace`, `say`, `mode` | như 15.2, nhưng kính **không phải khai `debug`**; `trace` đi trước `reply` |
 | debug + JPEG | binary `0x04` + JPEG **ngay trước** JSON `det`/`ocr` của chính nó | JPEG là khung server vừa xử lý, nên box khớp hình dù server bỏ khung khi bận |
 
@@ -408,59 +407,11 @@ mọi hành vi khác giữ nguyên. Khung debug **không chờ khoá audio** (xe
 | `{"t":"det","w","h","boxes":[{"kind","score","box":[x0,y0,x1,y1],"level"}],"hazard":{"level","dir","kind"}\|null,"sent":bool}` | mỗi khung live nav đã xử lý | `box` chuẩn hoá 0..1 theo `w,h` (ảnh đã giải mã); `level` từng hộp theo `hazard.level_of`; `hazard` null khi khung an toàn; `sent` = khung `hazard` có thật sự đi tới kính (qua chống làm phiền) |
 | `{"t":"ocr","w","h","boxes":[[x0,y0,x1,y1]],"cue":str\|null,"capture":false}` | mỗi khung live OCR đã giải mã | `boxes` là **pixel** theo `w,h` (ảnh xám đã thu nhỏ, tối đa 800 px cạnh dài); `cue` = cue căn khung vừa gửi |
 | `{"t":"ocr","w","h","boxes":[],"cue":null,"capture":true,"capture_size":str,"capture_ms":int}` | đã nhận JPEG đủ cỡ cho OCR, cả đường căn khung và chụp một ảnh | `capture_size` là cỡ trong lệnh `capture`; `w,h` là kích thước JPEG nhận được; `capture_ms` tính từ lúc server bắt đầu gửi lệnh đến lúc nhận ảnh |
-| `{"t":"mode","obstacle":bool,"ocr":bool,"navigating":bool,"music":bool,"call":str\|null}` | ngay sau `hello_ok`; mỗi khi live bắt đầu/kết thúc; sau mỗi lượt và mỗi `result-*` | `obstacle` = live nav đang chạy, `ocr` = live OCR đang chạy, `navigating`/`music` = điện thoại đang dẫn đường/phát nhạc; `call` = `"ringing_out"\|"ringing_in"\|"active"\|null` (trạng thái cuộc gọi, mục 16) |
+| `{"t":"mode","obstacle":bool,"ocr":bool,"navigating":bool,"music":bool,"call":null}` | ngay sau `hello_ok`; mỗi khi live bắt đầu/kết thúc; sau mỗi lượt và mỗi `result-*` | `obstacle` = live nav đang chạy, `ocr` = live OCR đang chạy, `navigating`/`music` = điện thoại đang dẫn đường/phát nhạc; `call` cố định `null` cho client debug cũ |
 
-## 16. Cuộc gọi và tin nhắn (qua internet, như Messenger)
+## 16. Giao thức cuộc gọi internet cũ
 
-> **NGỪNG DÙNG (09/12/2026): mục 16 mô tả kênh INTERNET, người dùng đã quyết định bỏ.** Server chạy kênh **SIM** (mục 17.1, `CONTACT_CHANNEL=sim`) nên không có
-> `call_state`, `0x05`, `call_answer`, `call_hangup`. Code kênh internet còn trong VH cho tới khi được gỡ; **firmware không làm theo mục này**. Giữ lại chỉ để tham khảo.
-
-Gọi điện/nhắn tin kênh internet đi qua server (kính ↔ VH ↔ app server ↔ app người thân), **không dùng SIM, SMS hay số điện thoại, không video**. Chỉ chạy khi phiên
-xác thực bằng **token RIÊNG của kính** (mục 2; token dùng chung vẫn vào được nhưng bị từ chối gọi/nhắn bằng câu "Kính chưa sẵn sàng để gọi điện, cần được cài đặt lại." — nhắn tin: "…để nhắn tin, …" (`live/call_bridge.py` NEED_OWN_TOKEN; tránh chữ "token" với người dùng)) và
-đang có phiên `WS /v2/session` (kính chỉ dùng POST thì nghe "Kính cần cập nhật để gọi điện."). Kính KHÔNG cần biết ai là người thân: nói "gọi cho mẹ" như mọi
-lệnh khác, server khớp tên.
-
-### 16.1. Khung mới
-
-| Hướng | Khung | Ý nghĩa |
-|---|---|---|
-| server → kính | text `{"t":"call_state","call":"<id>","state":"ringing_out"\|"ringing_in"\|"active"\|"ended","peer":"Mẹ","reason"?:"..."}` | trạng thái cuộc gọi. Gửi khi tạo, khi đổi, khi kết thúc (kèm `reason`). `call` là id của app server (có thể đổi từ id tạm sang id thật sau khi gọi xong, kính chỉ cần dùng id mới nhất) |
-| kính → server | binary `0x05` + ADPCM | **mic trong cuộc gọi** (chỉ khi `active`; ngoài `active` bị bỏ). Cùng định dạng `0x03`: IMA ADPCM 4-bit, mono, 16 kHz, khối 256 B (505 mẫu ≈ 31,6 ms). Có thể gửi một hay nhiều khối mỗi khung, mảnh lẻ được ghép lại. KHÔNG dùng `0x03` (đó là lượt lệnh) |
-| server → kính | binary `0x02` + ADPCM | tiếng đầu kia, như audio trả lời (bội số 256 B, kính phát ngay). Trong `active` kênh `0x02` chỉ còn tiếng cuộc gọi |
-| kính → server | text `{"t":"call_answer","call":"<id>"}` | bấm nút khi `ringing_in` = nghe (server không so id) |
-| kính → server | text `{"t":"call_hangup","call":"<id>"}` | bấm nút khi `ringing_out` hoặc `active` = cúp / huỷ / **dừng chuỗi khẩn cấp** |
-
-Mic PCM mono 16 kHz 16-bit chia khung **20 ms = 640 byte** ở phía app (server giải mã ADPCM rồi cắt); độ trễ thêm của cầu ở kính → app ≈ 1 ms, đệm chống giật
-app → kính mặc định 60 ms (`CALL_JITTER_MS`).
-
-### 16.2. Nút và trạng thái
-
-- `ringing_in` (người thân gọi tới): server đọc "{tên} đang gọi. Bấm nút để nghe." → bấm = `call_answer`. Kính đang bận hoặc không có phiên: server từ chối, người gọi nhận `call_ended` (`busy`/`glasses_offline`).
-- `ringing_out` (kính gọi đi, kể cả chuỗi khẩn cấp): bấm = `call_hangup`. Đừng gửi `turn_start`.
-- `active`: bấm = `call_hangup`. **Không gửi `turn_start` trong lúc gọi** (server cũng bỏ qua `turn_start` khi `ringing_out|active`). Server tự dừng mọi câu đang đọc, tạm dừng
-  chế độ tránh vật cản (live nav) và bật lại khi cúp; kính ngừng stream `0x04` khi `active` thì tốt hơn (server không gộp hazard vào cuộc gọi).
-- `ended` (kèm `reason`: `glasses_hangup|app_hangup|rejected|missed|timeout|emergency_exhausted|peer_disconnect|media_timeout|revoked|busy|...`): dừng mic `0x05`, trở về IDLE. Có lời đọc kèm
-  sau đó ("Mẹ chưa nghe máy. Bạn muốn nhắn tin không?") qua `reply result-*` như mục 4.1; lượt kế "Có." = nhắn tin.
-- Mất phiên WS giữa cuộc gọi thường (`ringing_in`, `active`, hoặc `ringing_out` không phải khẩn cấp): server cúp và báo app server; kính mở lại phiên thì không có cuộc gọi nào còn.
-- **Ngoại lệ khẩn cấp**: nếu socket rớt khi chuỗi khẩn cấp còn đang `ringing_out`, server **không** cúp, chuỗi vẫn gọi tiếp người thân kế (người dùng có thể đang cần giúp).
-  Kính mở lại phiên thì ngay sau `hello_ok` nhận lại `call_state` `ringing_out` (kèm `call` id hiện tại) dù chưa bấm gì: firmware phải vào thẳng trạng thái
-  gọi đi từ khung này, không giả định IDLE. Bấm nút lúc đó = `call_hangup` dừng cả chuỗi. Chỉ lý do `glasses_hangup` và `timeout` mới dừng chuỗi; chuỗi
-  đã `active` mà rớt socket thì cúp như cuộc thường.
-- Cue riêng cho chuông/kết nối/kết thúc CHƯA có clip (`CUE_VERSION` không đổi): kính tự phát âm báo theo `call_state` nếu muốn; giọng đọc đã đủ cho người dùng.
-- Khẩn cấp ("cấp cứu, gọi người thân giúp tôi"): đọc "Đang gọi người thân khẩn cấp, bấm nút để huỷ.", sau cửa sổ huỷ là `ringing_out` kéo dài tối đa 3 vòng x số người
-  (mỗi người ≤ `CALL_RING_TIMEOUT_S`); người nghe thì `active`. Hết vòng: `ended` với `reason:"emergency_exhausted"` và câu "Chưa liên lạc được người thân nào.".
-
-### 16.3. Tin nhắn
-
-Không có khung riêng: lời nhắn đi bằng lượt lệnh bình thường ("nhắn tin cho mẹ là con về muộn"; "đọc tin nhắn"). Tin tới từ người thân được server đọc
-"{tên} nhắn: {nội dung}" bằng một `reply result-*` (mục 4.1) khi kính **rảnh** (không trong lượt, không OCR live, không cuộc gọi); đang bận thì xếp hàng và đọc sau,
-không chen ngang. Vừa vào phiên (token riêng), server tự lấy tin chưa đọc ở app server và xếp hàng như tin tới, nên kính có thể nhận `reply result-*` ngay sau
-kết nối dù chưa bấm nút. Đọc xong server báo app server là đã đọc.
-
-### 16.4. Đã kiểm
-
-`tools/e2e_calls.py` (kính giả gửi `0x05` ADPCM, nhận `0x02`, bấm `call_answer`/`call_hangup`): bảng số đo ở `docs/E2E_FULL_FLOW.md` mục "Cuộc gọi, tin nhắn, khẩn cấp".
-**Chưa đo trên kính thật/Cloudflare, và firmware chưa gửi `0x05`/khử vọng (AEC) chưa kiểm.**
+VH đã gỡ cầu âm thanh internet. Gọi, nhắn và khẩn cấp dùng SIM qua lượt lệnh ở mục 17.1.
 
 ## 17. Kênh SIM, báo tin đến, chỉ đường kèm cảnh báo vật cản (09/12/2026)
 
@@ -476,14 +427,13 @@ Cần **token riêng** của kính: báo tin/cuộc gọi đến chỉ tới đ�
 
 "Chỉ đường đến …" thành công (điện thoại báo `navigation_state=navigating`) thì server tự bật live nav: kính nhận `{"t":"cam","size":"qvga","fps":8,"quality":15}` rồi
 gửi khung `0x04` như cảnh báo vật cản thường (mục 6); câu "Đã bật cảnh báo vật cản." được đọc sau lời báo kết quả chỉ đường. "Dừng chỉ đường" (hoặc bấm nút không nói khi đang chỉ
-đường) thì server gửi `{"t":"end"}`. Hai khung này đến **không kèm lượt nói nào của kính**; firmware làm theo `cam`/`end` bất kể trạng thái. Đang gọi
-(kênh internet) thì không bật được và người dùng nghe "không bật được cảnh báo". Google Maps không báo "đã tới nơi" về server nên cảnh báo chạy tới khi người dùng
+đường) thì server gửi `{"t":"end"}`. Hai khung này đến **không kèm lượt nói nào của kính**; firmware làm theo `cam`/`end` bất kể trạng thái. Google Maps không báo "đã tới nơi" về server nên cảnh báo chạy tới khi người dùng
 dừng chỉ đường.
 
 ### 17.3 Đọc tin nhắn và báo tin/cuộc gọi đến
 
 - **"Đọc tin nhắn"** (kênh SIM): server hỏi điện thoại, đọc tối đa 3 tin chưa đọc trong 48 giờ (SMS + thông báo Zalo/Messenger/Telegram/WhatsApp/Viber/Grab). Mỗi tin là
-  **một `reply result-*` riêng**; server chỉ đọc tin kế khi kính đã báo `played` cho tin trước và tin đó đánh dấu "đã đọc" khi `played` không có `aborted`. Không có tin thì kính nghe "Không có tin nhắn mới."
+  **một `reply result-*` riêng**; server chỉ đọc tin kế khi kính đã báo `played` cho tin trước và VH lưu dấu đã đọc vào `storage/sms-read.sqlite3` khi nhận `played` không có `aborted`. Dấu đọc vẫn còn khi khởi động lại VH. Không có tin thì kính nghe "Không có tin nhắn mới."
 - **Báo đến** (điện thoại báo lên server qua `/internal/device-events`): `reply` có `turn` = `result-phone-<hex>`, `intent:"result"`, một câu ngắn, ví dụ "Mẹ đang gọi tới điện thoại.",
   "Mẹ vừa nhắn tin cho bạn. Nói đọc tin nhắn để nghe.". `MSG_ANNOUNCE=name` (mặc định) chỉ đọc **tên người gửi**, `full` đọc cả nội dung, `off` im. Chỉ phát khi kính rảnh
   (không trong lượt, không đang đọc câu khác, không hazard vừa báo, không cuộc gọi SIM); đang bận thì xếp hàng và đọc sau; cuộc gọi đến có ưu tiên hơn tin; tin trùng trong 30 s chỉ báo một lần.

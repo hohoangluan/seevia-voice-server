@@ -1,7 +1,7 @@
 """Báo vào/ra chế độ cho người chỉ nghe: lời báo cực ngắn, KHÔNG làm trễ đường đi chính.
 
 - DeviceSession: OCR live thay nav live -> "Tạm tắt cảnh báo."; dựng lại nav -> "Bật lại cảnh báo."
-  (kể cả sau cúp máy); "tắt cảnh báo" lúc đang tạm dừng thì không bao giờ tự bật lại.
+  "tắt cảnh báo" lúc đang tạm dừng thì không bao giờ tự bật lại.
 - ocr_live.run: đọc xong / không thấy chữ / hết trần không ảnh -> "Thoát đọc chữ." SAU nội dung;
   đọc tiền lại xong -> "Thoát đọc tiền."; huỷ hoặc ngắt kết nối -> im.
 """
@@ -15,7 +15,7 @@ from PIL import Image
 
 import config
 from lanes import nav_live, ocr_live
-from live import call_bridge, device_session
+from live import device_session
 from live.device_session import DeviceSession
 from live.session import LiveSession, sessions
 from live.ws_adapter import LiveSocket
@@ -36,7 +36,6 @@ class _World:
         self.said: list[str] = []
         self.ran: list[str] = []
         self.ocr_done = asyncio.Event()
-        self.calls = SimpleNamespace(call=None, by_device=lambda device: self.calls.call)
 
         async def adpcm_stream(text):
             self.said.append("".join(text))
@@ -68,7 +67,6 @@ class _World:
         monkeypatch.setattr(speech, "adpcm_stream", adpcm_stream)
         monkeypatch.setattr(nav_live, "run", nav_run)
         monkeypatch.setattr(ocr_live, "run", ocr_run)
-        monkeypatch.setattr(device_session, "calls", self.calls)
         self.session = DeviceSession(Ws(), None)
         self.session.device = DEV
         monkeypatch.setitem(device_session._registry, DEV, self.session)
@@ -115,42 +113,6 @@ def test_ocr_replacing_nav_says_pause_once_then_resume(monkeypatch):
         await w.finish_ocr()
         assert w.said == [PAUSED, RESUMED]
         assert w.ran == ["nav", "ocr", "nav"] and not w.session._nav_suspended
-
-    _run(monkeypatch, scenario)
-
-
-def test_resume_after_hangup_says_resume(monkeypatch):
-    async def scenario(w):
-        w.start_nav()
-        await w.settle()
-        call = SimpleNamespace(state=call_bridge.ACTIVE, session=w.session, emergency=False)
-        w.calls.call = call
-        await w.session._on_call_state(call)  # đang gọi: nav tạm dừng, KHÔNG nói gì (đang trong cuộc gọi)
-        await w.settle()
-        assert w.said == [] and w.session._nav_suspended
-        call.state = call_bridge.ENDED
-        await w.session._on_call_state(call)
-        await w.settle()
-        assert w.said == [RESUMED] and w.ran == ["nav", "nav"]
-
-    _run(monkeypatch, scenario)
-
-
-def test_ocr_cut_by_call_defers_resume_to_hangup(monkeypatch):
-    async def scenario(w):
-        w.start_nav()
-        await w.settle()
-        await w.start_ocr()
-        await w.settle()
-        call = SimpleNamespace(state=call_bridge.ACTIVE, session=w.session, emergency=False)
-        w.calls.call = call
-        await w.session._on_call_state(call)  # cuộc gọi nhấc máy: huỷ OCR live; `_in_call()` chặn dựng lại
-        await w.settle()
-        assert w.said == [PAUSED]  # đang gọi: chưa dựng lại, chưa báo
-        call.state = call_bridge.ENDED
-        await w.session._on_call_state(call)
-        await w.settle()
-        assert w.said == [PAUSED, RESUMED]
 
     _run(monkeypatch, scenario)
 

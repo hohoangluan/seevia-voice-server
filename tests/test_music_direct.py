@@ -69,7 +69,6 @@ def test_emergency_negated_or_hypothetical_still_asks(ctx, text):
 
 
 def test_message_reads_whole_content_then_sends(ctx, monkeypatch):
-    monkeypatch.setattr(final_router, "_call_blocker", lambda ctx: None)
     reply = run_text(ctx, "message_send", "nhắn cho mẹ là con không cần đón",
                      {"contact_name": "mẹ", "text": "con không cần đón"})
     assert list(reply.speech) == ["Nhắn cho mẹ: con không cần đón."]
@@ -78,5 +77,4 @@ def test_message_reads_whole_content_then_sends(ctx, monkeypatch):
 
 
 def test_phone_call_still_asks(ctx, monkeypatch):
-    monkeypatch.setattr(final_router, "_call_blocker", lambda ctx: None)
     assert run_text(ctx, "contact_call", "gọi cho mẹ", {"contact_name": "mẹ"}, 1.0).reprompt == ["confirm"]

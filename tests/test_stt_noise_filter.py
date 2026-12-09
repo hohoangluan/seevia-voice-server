@@ -167,7 +167,6 @@ def test_unknown_contact_says_not_in_book(monkeypatch):
     monkeypatch.setattr(phone.contacts, "cached_names", lambda: ["em iu", "em yêu"])
     monkeypatch.setattr(phone.contacts, "cached_groups", lambda: [("em iu", "em yêu")])
     monkeypatch.setattr(phone.llm, "complete_tool", tool)
-    monkeypatch.setattr(final_router, "_call_blocker", lambda ctx: None)
 
     async def run():
         ctx = final_router.TurnContext("kinh-danh-ba", "t", None, asyncio.get_running_loop())

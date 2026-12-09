@@ -101,7 +101,6 @@ def test_auto_read_selects_announced_sender_and_formats_apps():
         {"id": "app:3", "from": "Mẹ", "text": "Tin nhóm", "app": "Zalo", "group": True,
          "received_at": "2026-12-08T23:00:00Z"},
     ]}}
-    messages.reset()
     with device_ctx.use("k1"):
         assert list(phone._read_sms_result(inbox)) == [
             "Mẹ nhắn trên Zalo: Tin nhóm", "Grab: Đơn hàng. Đang giao", "Mẹ nhắn trên Zalo: Tin mẫu",
@@ -138,7 +137,6 @@ def test_full_announcement_uses_sms_read_and_acknowledges_message(monkeypatch):
         monkeypatch.setattr(session, "send_bytes", send_bytes)
         monkeypatch.setattr(phone, "handle_message_read_sim", read)
         monkeypatch.setattr(config, "MSG_ANNOUNCE", "full")
-        messages.reset()
         session.receive_phone_event({"type": "app_message_received", "app": "Zalo", "sender": "Mẹ"})
         for _ in range(2):
             turn = await asyncio.wait_for(frames.get(), 1)
@@ -147,7 +145,6 @@ def test_full_announcement_uses_sms_read_and_acknowledges_message(monkeypatch):
         assert reads == [("Zalo", "Mẹ", None)]
         assert lines == ["Mẹ vừa nhắn tin cho bạn trên Zalo.", "Mẹ nhắn trên Zalo: Tin mẫu"]
         assert messages.was_spoken(messages.sms_key("k1", "app:1"))
-        messages.reset()
 
     asyncio.run(run())
 
@@ -157,7 +154,6 @@ def test_full_sms_does_not_read_another_contact_with_the_same_name():
         {"id": "1", "from": "Mẹ", "text": "Tin mẫu", "number_tail": "768", "received_at": "2026-12-09T01:00:00Z"},
         {"id": "2", "from": "Mẹ", "text": "Tin khác", "number_tail": "123", "received_at": "2026-12-09T00:00:00Z"},
     ]}}
-    messages.reset()
     assert list(phone._read_sms_result(inbox, sender="Mẹ", number_tail="768")) == ["Mẹ nhắn: Tin mẫu"]
 
 

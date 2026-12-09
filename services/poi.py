@@ -3,7 +3,11 @@
 import contextlib
 import math
 import sqlite3
+from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
+
+from pipeline.hearfix import fold
 
 INDEX_PATH = Path(__file__).resolve().parents[1] / "models/poi/vietnam.sqlite"
 _RADIUS_M = 100
@@ -59,3 +63,54 @@ def nearby_name(lat, lng, index=INDEX_PATH):
         return None
     near = min(candidates)[0] + _PREFERENCE_M
     return min((priority, distance, name) for distance, priority, name in candidates if distance <= near)[2]
+
+
+@dataclass(frozen=True)
+class Place:
+    name: str
+    lat: float
+    lng: float
+
+
+@lru_cache(maxsize=2)
+def _names(index: Path, mtime_ns: int) -> dict[str, list[Place]]:
+    """Build a folded name index from the existing read-only OSM database."""
+    names: dict[str, list[Place]] = {}
+    with contextlib.closing(sqlite3.connect(f"{index.resolve().as_uri()}?mode=ro", uri=True)) as db:
+        for name, lat, lng in db.execute("SELECT name, lat, lng FROM places"):
+            key = fold(name)
+            if key:
+                names.setdefault(key, []).append(Place(name, lat, lng))
+    return names
+
+
+def prepare_destination_index(index: Path = INDEX_PATH) -> dict[str, list[Place]]:
+    try:
+        return _names(index, index.stat().st_mtime_ns)
+    except (OSError, sqlite3.Error):
+        return {}
+
+
+def find_destination(query: str, lat: float, lng: float, index: Path = INDEX_PATH) -> tuple[Place, ...]:
+    """Return the closest distinct places with the best matching Vietnamese name."""
+    key = fold(query)
+    if not key:
+        return ()
+    names = prepare_destination_index(index)
+    matches = names.get(key)
+    if not matches and len(key) >= 4:
+        word_group = f" {key} "
+        matches = [place for name, places in names.items() if word_group in f" {name} " for place in places]
+    if not matches:
+        return ()
+    ranked = sorted((_distance(lat, lng, p.lat, p.lng), p.name, p.lat, p.lng) for p in matches)
+    distance, *best = ranked[0]
+    nearest = Place(*best)
+    for other_distance, *candidate in ranked[1:]:
+        if other_distance > distance * 1.5 + 200:
+            break
+        other = Place(*candidate)
+        if (_distance(nearest.lat, nearest.lng, other.lat, other.lng) >= 160
+                or fold(nearest.name) != fold(other.name)):
+            return nearest, other
+    return (nearest,)

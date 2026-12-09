@@ -3,7 +3,7 @@
 import contextvars
 import json
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import threading
 import time
 
@@ -136,6 +136,15 @@ def reset(device: str) -> None:
     with _lock:
         if device in _ledgers:
             _ledgers[device]._retire()
+
+
+def cancel_last_reprompt(device: str, reply_text: str) -> None:
+    """Giữ lịch sử nhưng bỏ quyền dùng câu hỏi cuối để chạy lệnh ở lượt sau."""
+    with _lock:
+        book = _ledgers.get(device)
+        turns = book.turns() if book is not None else ()
+        if turns and turns[-1].status == "reprompt" and turns[-1].reply_text == reply_text:
+            book.replace(turns[-1], replace(turns[-1], status="cancelled"))
 
 
 def reset_all() -> None:

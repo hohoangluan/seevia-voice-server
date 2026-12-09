@@ -42,7 +42,7 @@ from live.call_bridge import calls
 from live.observers import ANY_DEVICE, observers
 from live.session import sessions
 from live.ws_adapter import LiveSocket
-from pipeline import conversation
+from pipeline import conversation, final_router
 from pipeline import adpcm, cues, device_ctx, guard, metrics, pending_action, speech, usage_sessions, usage_turn
 from pipeline import turn_audit, turn_trace
 from pipeline import turn as turn_v2
@@ -499,6 +499,8 @@ class DeviceSession:
             tasks.extend(self._stop_live())
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
+        if not keep_questions:
+            final_router.cancel_alert_choice(self.device)
         logger.info("v2 session %s: huỷ (%s)", self.session_id, reason)
 
     def _stop_live(self) -> list[asyncio.Task]:

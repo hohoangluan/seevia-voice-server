@@ -59,7 +59,7 @@ def _after_choice(ctx):
     ctx.context_turns = (conversation.Turn(0, "alert_on", "C", "Cảnh báo", CHOICE, status="reprompt"),)
 
 
-@pytest.mark.parametrize("text", ["Bật", "Mát", "Mất", "Một mình", "Bịt lên đi", "Bật lên", "Luật"])
+@pytest.mark.parametrize("text", ["Bật", "Mát", "Mất", "Một", "Bịt lên", "Bật lên", "Luật"])
 def test_alert_choice_answer_on_variants(ctx, text):
     _after_choice(ctx)
     reply = asyncio.run(final_router.route(ctx, label("chat"), text))
@@ -122,3 +122,38 @@ def test_followup_without_image_forbids_new_objects():
 @pytest.mark.parametrize("text", ["Căng âm lượng lên", "Căng tiếng lên"])
 def test_volume_up_stt_variant(text):
     assert asyncio.run(phone.extract("music_volume", text)) == {"direction": "up"}
+
+
+@pytest.mark.parametrize("text", ["Một mình", "Bịt lên đi", "Bật quạt", "Vật cản"])
+def test_e2e09_alert_choice_requires_short_direction(ctx, text):
+    _after_choice(ctx)
+    reply = asyncio.run(final_router.route(ctx, label("chat"), text))
+    assert reply.live is None
+
+
+@pytest.mark.parametrize("pieces", [
+    ("Tôi ", "đã b", "ật cảnh báo vật cản rồi."),
+    ("Tôi đã\n", "bật cảnh báo."),
+    ("Được. ", "Tôi sẽ bật ngay cảnh báo."),
+    ("Đã tắt cảnh báo.",),
+    ("Tôi vừa gọi điện cho mẹ.",),
+    ("Cuộc gọi ", "thành công."),
+    ("Tin nhắn đã được gửi đi.",),
+    ("Tôi đang phát bài bạn chọn.",),
+])
+def test_e2e09_chat_does_not_speak_unconfirmed_actions(monkeypatch, pieces):
+    async def fake_stream(messages):
+        assert "không được khẳng định" in messages[0]["content"].lower()
+        for piece in pieces:
+            yield piece
+
+    monkeypatch.setattr(general.llm, "stream_chat", fake_stream)
+
+    async def answer():
+        return "".join([piece async for piece in general.answer("chat", "giúp tôi")])
+
+    spoken = asyncio.run(answer())
+    assert spoken.strip()
+    assert all(phrase not in spoken.lower() for phrase in (
+        "đã bật", "sẽ bật", "đã tắt", "vừa gọi", "cuộc gọi thành công", "đã được gửi", "đang phát",
+    ))

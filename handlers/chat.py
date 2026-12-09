@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 
 import config
 from models import vlm
-from pipeline import conversation, device_ctx, intent_early
+from pipeline import conversation, device_ctx
 from services import poi, visioncare_client
 
 logger = logging.getLogger("blind_assist")
@@ -44,6 +44,8 @@ _SYSTEM_PROMPT = (
     "thẳng chuyện, bỏ phần dẫn dắt.\n"
     "\n"
     "KHÔNG BỊA — đây là ràng buộc quan trọng nhất:\n"
+    "- Trò chuyện không điều khiển thiết bị. Tuyệt đối không được khẳng định hay hứa rằng bạn "
+    "đã, đang hoặc sẽ bật, tắt, gọi điện, nhắn tin hay phát nhạc. Nếu yêu cầu chưa rõ, hãy hỏi làm rõ.\n"
     "- Không biết thì nói thẳng là không biết. Không suy đoán, không lấp chỗ "
     "trống bằng thứ nghe có vẻ hợp lý.\n"
     "- Câu người dùng vừa nói là do máy nhận dạng giọng nói ghi lại, nên có thể "
@@ -396,7 +398,9 @@ def handle(image: bytes, command_text: str, params: dict | None = None) -> Itera
     chính model quyết lúc sinh chữ. Giữ tham số lại để không phải sửa `router`
     và các handler khác cho khớp chữ ký.
     """
-    if intent_early.is_location_question(command_text):
+    from pipeline.intent_early import is_location_question
+
+    if is_location_question(command_text):
         return iter((where_am_i(),))
     if not config.CHAT_ALWAYS_SEARCH:
         # `search_failed=True`, không phải prompt trần. Tắt tra cứu bằng cấu hình

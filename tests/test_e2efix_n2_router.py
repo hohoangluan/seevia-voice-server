@@ -64,7 +64,7 @@ def ctx():
 def lanes(monkeypatch):
     mocks = {}
     for lane in "abd":
-        async def fake_lane(ctx, d, text, lane=lane.upper()):
+        async def fake_lane(ctx, d, text, params=None, lane=lane.upper()):
             return Reply(intent=d.intent, lane=lane)
         mocks[lane] = AsyncMock(side_effect=fake_lane)
         monkeypatch.setattr(final_router, "_lane_" + lane, mocks[lane])
@@ -238,3 +238,109 @@ def test_n27_clef_log_includes_followup(monkeypatch, caplog):
         result = asyncio.run(clef.classify("Nhân đôi"))
     assert result.followup == 0.87
     assert "followup=0.87" in caplog.text
+
+
+@pytest.mark.parametrize("text", [
+    "Mát cành máu vật cản", "Mách cành máu vật cản", "Một chế độ cảnh báo chướng ngại vật",
+    "Mat canh bao vat can", "Mo canh bao chuong ngai vat",
+])
+def test_e2e09_object_anchors_misheard_alert_on(ctx, text):
+    reply = asyncio.run(final_router.route(ctx, label("chat"), text))
+    assert (reply.intent, reply.live, reply.cues) == ("alert_on", "nav", ["nav_alert_on"])
+
+
+@pytest.mark.parametrize("text", ["Các chế độ cảnh báo chướng ngại vật", "Tat canh bao vat can"])
+def test_e2e09_object_anchors_misheard_alert_off(ctx, monkeypatch, text):
+    ctx.device_state["alerting"] = True
+    close = Mock()
+    monkeypatch.setattr(final_router.sessions, "close_device", close)
+    reply = asyncio.run(final_router.route(ctx, label("chat"), text))
+    assert (reply.intent, reply.live, reply.cues) == ("alert_off", None, ["nav_alert_off"])
+    close.assert_called_once_with(ctx.device, "nav")
+
+
+@pytest.mark.parametrize("text", [
+    "Mát cành máu vật cản hay tắt cảnh báo", "Đừng mát cành máu vật cản",
+    "Mẹ bảo mát cành máu vật cản", "Mát cành máu vật cản hoạt động thế nào",
+])
+def test_e2e09_fuzzy_alert_does_not_override_qualifiers(ctx, lanes, text):
+    reply = asyncio.run(final_router.route(ctx, label("chat"), text))
+    assert reply.live is None
+
+
+def test_e2e09_chat_about_unspecified_alert_asks_direction(ctx, lanes):
+    reply = asyncio.run(final_router.route(ctx, label("chat"), "Chế độ cảnh báo chướng ngại vật"))
+    assert reply.speech == [final_router.ALERT_CHOICE]
+    assert reply.live is None and reply.reprompt == ["clarify_alert"]
+    lanes["a"].assert_not_awaited()
+
+
+def test_e2e09_ambiguous_off_never_becomes_on(ctx):
+    reply = asyncio.run(final_router.route(ctx, label("chat"), "Các chế độ cảnh báo chướng ngại vật"))
+    assert (reply.intent, reply.live, reply.speech) == ("alert_off", None, [final_router.ALERT_CHOICE])
+
+
+@pytest.mark.parametrize("text", [
+    "Mẹ bảo tôi nhớ gọi điện cho bà vào cuối tuần",
+    "Có nhiều người đi ngang qua các gian hàng trong hội chợ rồi mới ghé vào quán ở phía bên kia đường",
+])
+def test_e2e09_confident_chat_skips_hearfix(ctx, lanes, monkeypatch, text):
+    suggest = Mock(return_value=hearfix.Suggestion("confirm", "contact_call", 0.87))
+    monkeypatch.setattr(hearfix, "suggest", suggest)
+    monkeypatch.setattr(phone, "extract", AsyncMock(return_value={}))
+    reply = asyncio.run(final_router.route(ctx, label("chat"), text))
+    assert (reply.intent, reply.lane) == ("chat", "A")
+    suggest.assert_not_called()
+
+
+@pytest.mark.parametrize("text,state,intent,params", [
+    ("Tin gắn đường", "navigating", "nav_stop", None),
+    ("Phim ngắn đường", "navigating", "nav_stop", None),
+    ("Quỳ trước đó xem", "ride_quote_pending", "ride_confirm", {"confirm": False}),
+])
+def test_e2e09_stateful_stop_beats_ocr(ctx, lanes, text, state, intent, params):
+    ctx.device_state[state] = True
+    reply = asyncio.run(final_router.route(ctx, label("ocr", ocr_mode="reread"), text))
+    assert (reply.intent, reply.lane) == (intent, "D")
+    if params:
+        assert lanes["d"].await_args.kwargs["params"] == params
+    ctx.device_state.clear()
+    reply = asyncio.run(final_router.route(ctx, label("ocr"), text))
+    assert (reply.intent, reply.lane) == ("ocr", "B")
+
+
+@pytest.mark.parametrize("text", ["Mấy giờ rồi", "Hôm nay là ngày mấy", "Một ngày thứ mấy"])
+def test_e2e09_local_clock_skips_decision(monkeypatch, text):
+    model = AsyncMock(return_value=None)
+    monkeypatch.setattr(intent_early.classifier, "available", lambda: True)
+    monkeypatch.setattr(intent_early.classifier, "classify", model)
+
+    async def decide():
+        early = intent_early.EarlyIntent()
+        early.on_partial(text, now=10)
+        early.on_partial(text, now=20)
+        return await early.decide(text)
+
+    d = asyncio.run(decide())
+    assert (d.intent, d.lane) == ("chat", "A")
+    model.assert_not_awaited()
+
+
+def test_e2e09_vocative_and_future_self_action_stay_chat(monkeypatch):
+    classifier = AsyncMock(return_value=clef.ClefResult("message_send", 0.95))
+    monkeypatch.setattr(intent_early.classifier, "classify", classifier)
+    d = asyncio.run(intent_early.EarlyIntent().decide("Lan ơi lát nữa em gọi bố nhé"))
+    assert (d.intent, d.lane) == ("chat", "A")
+    classifier.assert_not_awaited()
+
+
+def test_e2e09_explicit_no_more_music_is_stop(ctx, lanes):
+    text = "Thôi đừng mờ nhạc nữa để tôi yên một chút"
+    reply = asyncio.run(final_router.route(ctx, label("chat"), text))
+    assert (reply.intent, reply.lane) == ("music_stop", "D")
+
+
+@pytest.mark.parametrize("text,intent", [("Táo ấy", "chat"), ("Đọc cái đó", "ocr")])
+def test_e2e09_short_reference_needs_a_verb_to_reread(ctx, lanes, text, intent):
+    reply = asyncio.run(final_router.route(ctx, label("ocr", ocr_mode="reread"), text))
+    assert (reply.intent, reply.lane) == (intent, "A")

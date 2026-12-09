@@ -13,7 +13,7 @@ from collections.abc import AsyncIterator
 
 import config
 from handlers import ask_image, chat, describe_hazard, describe_space, find_object, read_money
-from lanes import repeat_guard
+from lanes import chat_guard, repeat_guard
 from models import llm
 
 logger = logging.getLogger("blind_assist")
@@ -159,8 +159,10 @@ async def answer(intent: str, text: str, image: bytes | None = None,
             yield local + "\n"
             return
     size = 0
-    stream = llm.stream_chat(messages(intent, text, image, search, search_failed, history=history))
-    async for piece in short_first_sentence(_stop_on_loop(stream)):
+    stream = _stop_on_loop(llm.stream_chat(messages(intent, text, image, search, search_failed, history=history)))
+    if intent == "chat":
+        stream = chat_guard.safe_sentences(stream)
+    async for piece in short_first_sentence(stream):
         size += len(piece)
         yield piece
     logger.info("làn A %s xong %.2fs (%d ký tự)", intent, time.monotonic() - started, size)

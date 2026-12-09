@@ -17,6 +17,7 @@ import time
 from dataclasses import dataclass
 
 import config
+from handlers.chat import clock_answer
 from pipeline import intent_classifier as classifier
 
 logger = logging.getLogger("blind_assist")
@@ -39,6 +40,9 @@ _NON_COMMAND = (
     r"đặt (?:xe|chuyến)|(?:dẫn|chỉ) đường)"
     # Nhạc/cảnh báo: chỉ câu kể quá khứ. "Đừng phát nhạc nữa" lúc đang phát là lệnh DỪNG -> để bộ phân loại quyết.
     r"|(?:đã |vừa |từng |quên |chưa )(?:bật|tắt|phát|mở|nghe) (?:nhạc|cảnh báo))"
+    # Lời người nói tự kể việc sắp làm, kể cả khi mở đầu bằng tên người nghe.
+    r"|^(?:\w+(?: \w+){0,2} ơi[, ]+)?(?:lát nữa|chút nữa|tí nữa|ngày mai) "
+    r"(?:tôi|mình|em|con) (?:sẽ )?(?:gọi|nhắn) (?!giúp |giùm )[\w ]{1,60}[.?!]*$"
     r"|^nhạc [\w ]{1,60} (?:khác|so với)|^so sánh (?:nhạc|bài hát)"
     r"|^(?:bật|tắt|mở) (?:chức năng |chế độ )?cảnh báo(?: vật cản)? "
     r"(?:là gì|nghĩa là gì|để làm gì|hoạt động (?:ra sao|thế nào))"
@@ -256,6 +260,7 @@ class EarlyIntent:
             or len(text.split()) < config.EARLY_CLASSIFY_MIN_WORDS
             or is_feature_question(text)
             or is_location_question(text)
+            or clock_answer(text)
             or now - self._stable_since < config.EARLY_CLASSIFY_STABLE_S
             or text in self._classified
             or self._calls >= config.EARLY_CLASSIFY_MAX_CALLS
@@ -283,6 +288,9 @@ class EarlyIntent:
 
         if is_location_question(text):
             return Decision("chat", source="keyword-location")
+
+        if clock_answer(text):
+            return Decision("chat", source="keyword-clock")
 
         rule = keyword_rule(text)
         if rule is not None and rule[0] == "chat":

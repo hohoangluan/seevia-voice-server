@@ -18,6 +18,7 @@ from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 
 import config
+from handlers.chat import clock_answer
 from lanes import general, phone
 from pipeline import conversation, device_ctx, final_router, metrics, pending_action, stt_filter, turn_audit, usage_turn, vad
 from pipeline.final_router import Speculation, TurnContext
@@ -120,7 +121,7 @@ async def _partial_loop(transcriber: StreamingTranscriber, early: EarlyIntent, s
 
 def _speculate(ctx: TurnContext, early: EarlyIntent, text: str) -> None:
     """Sau bản ghi cuối, trong lúc chờ Clef: chạy trước phần KHÔNG có tác dụng phụ."""
-    if is_location_question(text):
+    if is_location_question(text) or clock_answer(text):
         return
     guess = early.guess or keyword_rule(text)
     if not config.SPECULATIVE_FINAL or guess is None:
@@ -247,7 +248,7 @@ async def run(
         if audit is not None:
             audit.event("stt_final", text=text)
         reply = None
-        if button_stop and (decision.source == "no_speech" or not text.strip()):
+        if button_stop and not transcriber.rejected_audio and (decision.source == "no_speech" or not text.strip()):
             reply = _bypass(device, device_state)  # chỉ bấm nút, không nói: dừng nhạc/chỉ đường
             if reply is not None:
                 decision = Decision(reply.intent, source="bypass")

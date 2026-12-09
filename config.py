@@ -445,7 +445,7 @@ DECISION_URL = get("DECISION_URL", "https://generativelanguage.googleapis.com/v1
 # SerpAPI cho làn A. Trống key (hoặc tra hỏng) thì Gemma nói thẳng là chưa tra được.
 SERPAPI_API_KEY = get("SERPAPI_API_KEY", "")
 # Trần cứng: quá hạn là bỏ, không để làn A kẹt cả lượt.
-SEARCH_TIMEOUT_S = float(get("SEARCH_TIMEOUT_S", "2.5"))
+SEARCH_TIMEOUT_S = float(get("SEARCH_TIMEOUT_S", "4.0"))
 # Phát "Để tôi tra cứu." ngay trong lúc chờ SerpAPI (chưa đo trên bench_live: chưa có khoá).
 SEARCH_FILLER = get("SEARCH_FILLER", "1") != "0"
 

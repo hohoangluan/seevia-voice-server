@@ -165,7 +165,9 @@ async def run(
     button_stop = _button_stop(device_state)
 
     prewarmer = Prewarmer(device, turn_id)
-    segmenter = vad.Segmenter() if vad.available() else None
+    # Mỗi lượt có ORT session Silero riêng. Nạp model ở worker để nhiều
+    # kính bấm cùng lúc không giữ vòng nhận WS và trì hoãn khung cảnh báo.
+    segmenter = await asyncio.to_thread(vad.Segmenter) if vad.available() else None
     transcriber = StreamingTranscriber(content_type, segmenter, device_state=device_state)
 
     def on_guess(intent: str, mode: str, source: str) -> None:

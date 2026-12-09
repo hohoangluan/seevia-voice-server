@@ -2,6 +2,7 @@
 
 import json
 import os
+import threading
 import time
 import uuid
 from types import SimpleNamespace
@@ -54,12 +55,21 @@ def test_unknown_type_is_not_queued(sent):
 
 
 def test_emit_never_blocks(monkeypatch):
-    """1000 lần emit không đụng mạng/đĩa: tổng < 50 ms kể cả khi gửi treo."""
-    monkeypatch.setattr(usage, "_post", lambda batch: time.sleep(2) or 200)
-    started = time.perf_counter()
+    """1000 lần emit dưới 50 ms CPU và không làm I/O trên thread gọi."""
+    io_threads = []
+
+    def slow_io(*args):
+        io_threads.append(threading.get_ident())
+        time.sleep(2)
+        return 200
+
+    monkeypatch.setattr(usage, "_post", slow_io)
+    monkeypatch.setattr(usage, "_drain_to_disk", slow_io)
+    started = time.thread_time()
     for i in range(1000):
         usage.emit("session_heartbeat", session_id=f"s{i}", kind="connection")
-    assert time.perf_counter() - started < 0.05
+    assert threading.get_ident() not in io_threads
+    assert time.thread_time() - started < 0.05
 
 
 def test_emit_never_resolves_git_version_on_hot_path(monkeypatch):

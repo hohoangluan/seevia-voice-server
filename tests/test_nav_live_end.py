@@ -68,3 +68,53 @@ def test_disconnect_does_not_send_end(monkeypatch):
 
     asyncio.run(scenario())
     assert "end" not in [t["t"] for t in texts]
+
+
+def test_nav_socket_drops_stale_burst_before_receiver_runs():
+    async def send(_):
+        pass
+
+    async def scenario():
+        ws = LiveSocket(send, send, latest_only=True)
+        for i in range(8):
+            ws.feed_frame(bytes([i]))
+        msg = await ws.receive()
+        assert msg["bytes"] == b"\x01\x07"
+
+        ws.feed_frame(b"old")
+        ws.feed_disconnect()
+        assert (await ws.receive())["type"] == "websocket.disconnect"
+
+    asyncio.run(scenario())
+
+
+def test_nav_runs_while_default_executor_is_busy(monkeypatch):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    ws, session, _ = _setup(monkeypatch)
+    entered = asyncio.Event()
+    unblock = threading.Event()
+
+    async def scenario():
+        loop = asyncio.get_running_loop()
+        loop.set_default_executor(ThreadPoolExecutor(max_workers=1))
+        busy = loop.run_in_executor(None, unblock.wait)
+        process = nav_live.process_frame
+
+        def observed(*args):
+            loop.call_soon_threadsafe(entered.set)
+            return process(*args)
+
+        monkeypatch.setattr(nav_live, "process_frame", observed)
+        runner = asyncio.create_task(nav_live.run(ws, session))
+        try:
+            ws.feed_frame(b"\xff\xd8jpeg")
+            await asyncio.wait_for(entered.wait(), 1)
+        finally:
+            unblock.set()
+            await busy
+            ws.feed_disconnect()
+            await asyncio.wait_for(runner, 2)
+
+    asyncio.run(scenario())

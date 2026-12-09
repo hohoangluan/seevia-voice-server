@@ -19,6 +19,7 @@ Nên một khối chứa `1 + (block_align - 4) * 2` mẫu: với 256 byte là *
 """
 
 import struct
+from array import array
 
 import numpy as np
 
@@ -38,6 +39,20 @@ _INDEX_TABLE = [-1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8]
 _STEP = np.array(_STEP_TABLE, dtype=np.int32)
 _INDEX = np.array(_INDEX_TABLE, dtype=np.int32)
 _MAX_INDEX = len(_STEP_TABLE) - 1
+
+
+def _transitions(step_index: int) -> tuple[tuple[int, int], ...]:
+    step = _STEP_TABLE[step_index]
+    row = []
+    for code in range(16):
+        diff = (step >> 3) + ((step >> 2) if code & 1 else 0)
+        diff += ((step >> 1) if code & 2 else 0) + (step if code & 4 else 0)
+        next_index = min(_MAX_INDEX, max(0, step_index + _INDEX_TABLE[code]))
+        row.append((-diff if code & 8 else diff, next_index))
+    return tuple(row)
+
+
+_TRANSITIONS = tuple(_transitions(i) for i in range(len(_STEP_TABLE)))
 
 # Giá trị hợp đồng với board.
 FORMAT_TAG = 0x0011
@@ -65,17 +80,37 @@ def samples_per_block(block_align: int) -> int:
 # ── Giải mã ──────────────────────────────────────────────────────────────
 
 
+def _decode_small(data: bytes, block_align: int, n_blocks: int) -> np.ndarray:
+    """Các gói WS nhỏ: bảng tra tránh hàng nghìn phép NumPy trên mảng vài phần tử."""
+    pcm = array("h")
+    append = pcm.append
+    for start in range(0, n_blocks * block_align, block_align):
+        pred, index = struct.unpack_from("<hB", data, start)
+        index = min(index, _MAX_INDEX)
+        append(pred)
+        for pair in data[start + 4:start + block_align]:
+            for code in (pair & 15, pair >> 4):
+                delta, index = _TRANSITIONS[index][code]
+                pred += delta
+                if pred < -32768:
+                    pred = -32768
+                elif pred > 32767:
+                    pred = 32767
+                append(pred)
+    return np.asarray(pcm)
+
+
 def decode_blocks(data: bytes, block_align: int = BLOCK_ALIGN) -> np.ndarray:
     """Các khối ADPCM -> mảng int16 mono.
 
-    Vector hoá theo CHIỀU KHỐI chứ không theo chiều mẫu: trong một khối, mẫu sau
-    phụ thuộc mẫu trước nên không song song được, nhưng mỗi khối lại tự mang
-    predictor/index riêng nên các khối độc lập nhau hoàn toàn. Vòng lặp 504 bước
-    chạy trên cả trăm khối một lúc, thay vì lặp Python trên từng mẫu.
+    Gói stream nhỏ dùng bảng tra. File lớn vector hoá theo chiều khối: mẫu sau
+    phụ thuộc mẫu trước, nhưng mỗi khối mang predictor/index độc lập.
     """
     n_blocks = len(data) // block_align
     if n_blocks == 0:
         return np.zeros(0, dtype=np.int16)
+    if n_blocks <= 32 and block_align >= 4:
+        return _decode_small(data, block_align, n_blocks)
 
     blocks = np.frombuffer(
         data[: n_blocks * block_align], dtype=np.uint8

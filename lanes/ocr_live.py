@@ -253,15 +253,22 @@ class _Mailbox:
         self.received_at = time.monotonic()
         self.event.set()
 
-    async def take(self, timeout: float) -> bytes | None:
+    async def ready(self, timeout: float) -> bool:
         try:
-            await asyncio.wait_for(self.event.wait(), timeout)
+            async with asyncio.timeout(timeout):
+                await self.event.wait()
         except asyncio.TimeoutError:
-            return None
+            return False
+        return True
+
+    def pop(self) -> bytes | None:
         self.event.clear()
         frame, self.frame, self.frame_w = self.frame, None, 0
         self.taken_at = self.received_at
         return frame
+
+    async def take(self, timeout: float) -> bytes | None:
+        return self.pop() if await self.ready(timeout) else None
 
 
 async def receive_frames(ws: WebSocket, box: _Mailbox, session: LiveSession) -> None:

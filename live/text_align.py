@@ -79,6 +79,7 @@ class PPOCRDetector:
         from models import onnx_session
 
         self._sess = onnx_session.session(path, threads=4)
+        self._run = onnx_session.runner(self._sess)
         self._input = self._sess.get_inputs()[0].name
         self.provider = self._sess.get_providers()[0]
 
@@ -89,7 +90,7 @@ class PPOCRDetector:
         img = cv2.resize(gray, (nw, nh)) if (nh, nw) != (h, w) else gray
         rgb = np.repeat(img[:, :, None], 3, axis=2).astype(np.float32)
         blob = ((rgb - self._MEAN) / self._STD).transpose(2, 0, 1)[None]
-        prob = self._sess.run(None, {self._input: blob})[0][0, 0]
+        prob = self._run(None, {self._input: blob})[0][0, 0]
         mask = (prob > 0.3).astype(np.uint8)
         contours, _ = cv2.findContours(mask, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
         sx, sy = w / nw, h / nh

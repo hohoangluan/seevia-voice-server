@@ -74,6 +74,7 @@ class OnnxYolo:
         from models import onnx_session
 
         self._sess = onnx_session.session(path, config.HAZARD_NUM_THREADS)
+        self._run = onnx_session.runner(self._sess)
         self._input = self._sess.get_inputs()[0].name
         self.imgsz = imgsz
         self.provider = self._sess.get_providers()[0]
@@ -87,7 +88,7 @@ class OnnxYolo:
         top, left = (s - nh) // 2, (s - nw) // 2
         canvas[top:top + nh, left:left + nw] = cv2.resize(bgr, (nw, nh), interpolation=cv2.INTER_LINEAR)
         blob = canvas[:, :, ::-1].transpose(2, 0, 1)[None].astype(np.float32) / 255.0
-        out = self._sess.run(None, {self._input: blob})[0][0].T  # (N, 84)
+        out = self._run(None, {self._input: blob})[0][0].T  # (N, 84)
 
         scores = out[:, 4:]
         cls = scores.argmax(axis=1)

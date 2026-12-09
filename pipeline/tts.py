@@ -558,10 +558,10 @@ def synthesize_text_stream(text_chunks: Iterable[str]) -> Iterator[bytes]:
     stop = threading.Event()
     smooth = config.SPEECH_SMOOTH_JOINS
 
-    def put(pcm: bytes) -> bool:
+    def put(item: object) -> bool:
         while not stop.is_set():
             try:
-                queue.put(pcm, timeout=0.1)
+                queue.put(item, timeout=0.1)
                 return True
             except Full:
                 continue
@@ -589,7 +589,7 @@ def synthesize_text_stream(text_chunks: Iterable[str]) -> Iterator[bytes]:
         except BaseException as exc:  # noqa: BLE001 - chuyển nguyên vẹn sang consumer
             failure.append(exc)
         finally:
-            queue.put(done)
+            put(done)
 
     thread = device_ctx.run_in_thread(worker, name="tts-pipeline")
 

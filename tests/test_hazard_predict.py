@@ -299,11 +299,12 @@ def test_predict_crowded_frame_fast():
     times, levels = [], []
     for k in range(200):  # người dùng đi 0,25 m/s dọc dãy xe: Z giảm dần, không xe nào vào |X| < 0,6
         dets = [Detection("motorbike", "vehicle", 0.9, _proj(x, z - 0.25 * k * DT, 1.2, 0.6)) for x, z in objs]
-        t0 = time.perf_counter()
+        t0 = time.thread_time()
         h = tracker.assess(dets, k * DT)
-        times.append(time.perf_counter() - t0)
+        times.append(time.thread_time() - t0)
         levels.append(h.level)
-    # 2 ms vì máy dùng chung; ngân sách thật 1 ms do phép đo C1c + luật chọn của bench giữ
+    # Chỉ tính CPU của tracker, không tính thời gian thread bị scheduler ngắt.
+    # Ngân sách 1 ms ngoài thực tế vẫn do phép đo C1c kiểm riêng.
     assert float(np.percentile(times, 90)) < 2e-3
     assert max(levels) < 2
 

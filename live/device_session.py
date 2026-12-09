@@ -57,7 +57,7 @@ T_TURN_AUDIO = 0x03
 T_LIVE_FRAME = 0x04
 T_CALL_AUDIO = 0x05  # mic kính trong cuộc gọi (tách khỏi 0x03 của lượt lệnh)
 PING_S = 25
-IDLE_TIMEOUT_S = PING_S * 3 + 15  # Cloudflare cắt idle ~100 s; kính ping mỗi PING_S
+IDLE_TIMEOUT_S = PING_S * 2 + 10  # cho phép lỡ một ping, đóng trước mốc 70 s của kính
 HELLO_TIMEOUT_S = 10.0
 AUDIO_CONTENT_TYPE = "audio/x-adpcm-ima; rate=16000; channels=1; block=256"
 RESPONSE_FORMAT = "adpcm_stream"  # khối 256 byte trần: không header RIFF qua WS
@@ -330,7 +330,9 @@ class DeviceSession:
             if pending is not None and pending.session is None and pending.state != call_bridge.ENDED:
                 self._attach_call(pending)  # chuỗi khẩn cấp còn chuông từ phiên trước: gắn lại đầu kính
             await self._loop()
-        except (WebSocketDisconnect, RuntimeError):
+        except WebSocketDisconnect as exc:
+            logger.info("v2 session %s: đóng reason=peer_disconnect code=%s", self.session_id, exc.code)
+        except RuntimeError:
             pass
         except Exception:
             self._usage_end = "error"
@@ -566,13 +568,16 @@ class DeviceSession:
     async def _loop(self) -> None:
         while True:
             try:
-                msg = await asyncio.wait_for(self.ws.receive(), IDLE_TIMEOUT_S)
+                async with asyncio.timeout(IDLE_TIMEOUT_S):
+                    msg = await self.ws.receive()
             except asyncio.TimeoutError:
-                logger.info("v2 session %s: idle quá %ds, đóng", self.session_id, IDLE_TIMEOUT_S)
+                logger.info("v2 session %s: đóng reason=idle_timeout code=1001 idle_s=%d",
+                            self.session_id, IDLE_TIMEOUT_S)
                 self._usage_end = "timeout"
                 await self._close(1001)
                 return
             if msg["type"] == "websocket.disconnect":
+                logger.info("v2 session %s: đóng reason=peer_disconnect code=%s", self.session_id, msg.get("code"))
                 return
             data = msg.get("bytes")
             size = len(data) if data is not None else len(msg.get("text") or "")
@@ -1199,7 +1204,7 @@ class DeviceSession:
         from lanes import nav_live, ocr_live
 
         sock = LiveSocket(self._send_live_text, self.send_bytes, speak_cues=self.cue_version < cues.CUE_VERSION,
-                          audio_lock=self._audio_lock, debug=self.emit_debug)
+                          audio_lock=self._audio_lock, debug=self.emit_debug, latest_only=live.mode == "nav")
         runner = ocr_live.run if live.mode == "ocr" else nav_live.run
         if live.mode == "nav":  # bật lại / dựng lại sau OCR live: vẫn cùng phiên chế độ cảnh báo
             usage_sessions.open_session("alert_mode", self.device)

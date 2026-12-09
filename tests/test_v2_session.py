@@ -529,3 +529,60 @@ def test_session_idle_budget_and_peer_close_reason(caplog):
         asyncio.run(DeviceSession._loop(peer))
     assert 2 * PING_S < IDLE_TIMEOUT_S < 70
     assert "idle-test" in caplog.text and "reason=peer_disconnect code=1006" in caplog.text
+
+
+def test_e2e09_cancel_discards_alert_choice(world):  # noqa: F811
+    rec, labels, _ = world
+    labels["cảnh báo"] = clef.ClefResult("chat", 0.99)
+    labels["bật"] = clef.ClefResult("chat", 0.99)
+    with client.websocket_connect("/v2/session") as ws:
+        _hello(ws, device="s1-cancel-alert")
+        assert json.loads(ws.receive_text())["t"] == "hello_ok"
+        rec.text = "CẢNH BÁO"
+        _send_turn(ws, "ask-alert")
+        reply, _, _ = _recv_until_end(ws, "ask-alert")
+        assert reply["live"] is None
+        ws.send_text('{"t":"cancel"}')
+        _sync(ws)
+        rec.text = "BẬT"
+        _send_turn(ws, "after-cancel")
+        reply, _, _ = _recv_until_end(ws, "after-cancel")
+        assert reply["live"] is None
+
+
+def test_e2e09_long_audio_with_weak_single_word_is_no_speech(world, monkeypatch):  # noqa: F811
+    from pipeline import vad
+
+    class VoiceDetector:
+        def accept_waveform(self, samples):
+            pass
+
+        def is_speech_detected(self):
+            return True
+
+        def empty(self):
+            return True
+
+    rec, labels, calls = world
+    rec.text = "Ừ"
+    labels["ừ"] = clef.ClefResult("chat", 0.95)
+    create_stream = rec.create_stream
+
+    def scored():
+        stream = create_stream()
+        stream.result.ys_log_probs = [-3.05]
+        return stream
+
+    monkeypatch.setattr(rec, "create_stream", scored)
+    monkeypatch.setattr(config, "VAD_ENABLED", True)
+    monkeypatch.setattr(vad, "_make_detector", VoiceDetector)
+    with client.websocket_connect("/v2/session") as ws:
+        _hello(ws, device="s1-music-noise")
+        assert json.loads(ws.receive_text())["t"] == "hello_ok"
+        ws.send_text('{"t":"turn_start","turn":"music-noise"}')
+        for chunk in _adpcm_chunks(seconds=4):
+            ws.send_bytes(b"\x03" + chunk)
+        ws.send_text('{"t":"turn_end","turn":"music-noise"}')
+        reply, audio, _ = _recv_until_end(ws, "music-noise")
+        assert reply["cues"] == ["no_speech"] and audio == 0
+        assert not calls["clef"]

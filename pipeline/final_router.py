@@ -130,7 +130,17 @@ _BARE_FEATURE = {
 }
 _BARE_NOISE = re.compile(r"[^\w\s]|\b(?:xin|làm ơn|hãy|đi|nhé|nha|ạ|giúp tôi|cho tôi|giùm tôi)\b")
 _ALERTS = {"alert_on", "alert_off"}
-_BARE_ALERT = re.compile(r"(?:(?:mất|bất) )?cảnh báo(?: (?:vật|bất|vất|bậc) cản| chướng ngại(?: vật)?)?")
+_ALERT_OBJECT = r"(?:(?:vat|bat|bac) can|vat (?:chan|cam)|chuong ngai(?: vat)?)"
+_ALERT_NAME = r"(?:(?:chuc nang|che do) )?canh? (?:bao|mau)"
+_BARE_ALERT = re.compile(rf"(?:(?:mat|bat) )?{_ALERT_NAME}(?: {_ALERT_OBJECT})?")
+_FUZZY_ALERT = re.compile(
+    rf"(?P<verb>\w+) (?:lai )?{_ALERT_NAME} {_ALERT_OBJECT}(?: (?:len|di|ngay|nua|duoc khong))?"
+)
+# “Mất cảnh báo” có thể là lời báo trạng thái. Giữ hỏi lại nếu cụm “cảnh báo” nghe rõ.
+_UNCLEAR_ALERT_ON = re.compile(r"^(?:mất|bất) (?:lại )?(?:chức năng |chế độ )?cảnh báo\b")
+_ALERT_ON_SOUNDS = frozenset({"bat", "bac", "bit", "mat", "mach", "mot", "mo", "luat"})
+_ALERT_OFF_SOUNDS = frozenset({"tat", "tac", "cat", "cac", "ngat", "dung", "ngung"})
+_CLEAR_ALERT_OFF = frozenset({"tat", "ngat", "dung", "ngung"})
 _ALERT_ON_COMMAND = r"(?:bật|mở|nhận|kích hoạt) (?:lại )?(?:chức năng |chế độ )?cảnh báo"
 _ALERT_ON = re.compile(
     rf"\b(?:{_ALERT_ON_COMMAND}|theo dõi đường và báo chỗ vướng|(?:gặp |ở )?vật chắn đường thì nhắc)\b",
@@ -153,10 +163,16 @@ _ALERT_RETRACT_OFF = re.compile(r"\b(?:bật|mở)(?: lại| lên| ngay)?$")
 _STOP_WITHOUT_OBJECT = re.compile(r"(?:tắt|dừng|ngừng)(?: (?:lại|ngay))?")
 # Trả lời "Bạn muốn bật hay tắt cảnh báo?": câu chỉ có hai đáp án nên nhận cả biến âm STT hay gặp
 # ("Bật" -> "Mát/Mất/Một/Bịt/Luật", "Tắt" -> "Tắc/Tất"). Họ "tắt" xét trước; ngoài hai họ thì hỏi như lượt mới.
-_ALERT_CHOICE_OFF = re.compile(r"(?:tắt|tắc|tất|tát|tạt|tặc|ngắt|dừng|ngừng|thôi|không|đừng)(?: \w+){0,3}")
-_ALERT_CHOICE_ON = re.compile(r"(?:bật|bậc|bạt|bặt|bất|bắt|bịt|mất|mát|mật|một|mở|phát|luật|vật)(?: \w+){0,3}")
+_ALERT_CHOICE_OFF = re.compile(r"(?:tắt|tắc|tất|tát|tạt|tặc|ngắt|dừng|ngừng|thôi|không|đừng)(?: (?:đi|lại|ngay|ạ|nhé|nha))?")
+_ALERT_CHOICE_ON = re.compile(r"(?:bật|bậc|bạt|bặt|bất|bắt|bịt|mất|mát|mật|một|mở|luật)(?: (?:lên|đi|lại|ngay|ạ|nhé|nha))?")
+_NAV_STOP_SOUND = re.compile(r"(?:dung (?:dan|chi) duong|tin gan duong|phim ngan duong)(?: (?:lai|di|ngay))?")
+_RIDE_CANCEL_SOUND = re.compile(r"(?:huy chuyen (?:do(?: xem)?|xe)|quy truoc do xem)(?: (?:di|ngay))?")
+_NO_MORE_MUSIC = re.compile(
+    r"(?:thôi )?đừng (?:mở|mờ|phát) nhạc nữa(?: (?:đi|nhé|nha|ạ|để (?:tôi|mình) yên(?: một chút)?))?"
+)
 _REPEAT_OCR = re.compile(r"^(?:(?:bạn|hãy|xin)\s+)?(?:nhắc|lặp|đọc) lại\b", re.IGNORECASE)
 _CONTINUE_SCENE = re.compile(r"(?:còn gì nữa(?: không)?|mô tả thêm|nói thêm)[.!?…]*", re.IGNORECASE)
+_BARE_REFERENCE = re.compile(r"(?:(?!(?:đọc|nhắc|lặp|nói|phát|nghe|xem)\b)\w+ ){0,2}(?:ấy|đó)")
 _OCR_INFERENCE = re.compile(
     r"^(?:(?:hãy|xin|giúp tôi) )?(?:nhân (?:đôi|ba|với|cho|\d)|cộng(?: thêm| với)?|"
     r"trừ(?: đi| bớt)?|chia (?:đôi|ba|cho)|tính|so sánh)\b"
@@ -185,22 +201,26 @@ def _dropped_stop(ctx: TurnContext, d: Decision, text: str) -> str | None:
 def _answers_alert_choice(ctx: TurnContext) -> bool:
     """Lượt trước vừa hỏi "Bạn muốn bật hay tắt cảnh báo?"."""
     return bool(ctx.context_turns and ctx.context_turns[-1].status == "reprompt"
+                and not ctx.context_turns[-1].cancelled
                 and ctx.context_turns[-1].reply_text == ALERT_CHOICE)
+
+
+def cancel_alert_choice(device: str) -> None:
+    conversation.cancel_last_reprompt(device, ALERT_CHOICE)
 
 
 async def _route_alert(ctx: TurnContext, d: Decision, text: str) -> Reply | None:
     lowered = text.lower()
     answered_choice = _answers_alert_choice(ctx)
-    if not answered_choice and d.intent not in _ALERTS and not any(
-        phrase in lowered for phrase in ("cảnh báo", "vật cản", "vật chắn", "chướng ngại")
-    ):
-        return None
     words = " ".join(_BARE_NOISE.sub(" ", lowered).split())
     words = _ALERT_REQUEST_PREFIX.sub("", words)
-    if answered_choice and _ALERT_CHOICE_OFF.fullmatch(words):
-        words = "tắt cảnh báo"
-    elif answered_choice and _ALERT_CHOICE_ON.fullmatch(words):
-        words = "bật cảnh báo"
+    if answered_choice:
+        answer = " ".join(re.sub(r"[^\w\s]", " ", lowered).split())
+        if _ALERT_CHOICE_OFF.fullmatch(answer):
+            words = "tắt cảnh báo"
+        elif _ALERT_CHOICE_ON.fullmatch(answer):
+            words = "bật cảnh báo"
+    folded = hearfix.fold(words)
     on, off = _ALERT_ON.search(words), _ALERT_OFF.search(words)
     alerting = ctx.device_state.get("alerting")
     switch = _ALERT_CONFLICT.match(words)
@@ -213,7 +233,14 @@ async def _route_alert(ctx: TurnContext, d: Decision, text: str) -> Reply | None
         or (d.intent == "alert_off" and alerting and _STOP_WITHOUT_OBJECT.fullmatch(words)
             and not (ctx.device_state.get("music_playing") or ctx.device_state.get("navigating")))
     )
-    if not (starts_on or starts_off or switch or d.intent in _ALERTS or _BARE_ALERT.fullmatch(words)):
+    # Một đối tượng cụ thể mới đủ để cứu động từ STT nghe sai. Chỉ khớp cả câu
+    # mệnh lệnh để câu kể, câu hỏi và lệnh đổi chiều vẫn qua các chốt bên trên.
+    fuzzy = _FUZZY_ALERT.fullmatch(folded)
+    verb = fuzzy["verb"] if fuzzy else ""
+    starts_on = starts_on or (verb in _ALERT_ON_SOUNDS and not _UNCLEAR_ALERT_ON.match(words))
+    starts_off = starts_off or verb in (_ALERT_OFF_SOUNDS if alerting else _CLEAR_ALERT_OFF)
+    unclear_off = verb in _ALERT_OFF_SOUNDS
+    if not (starts_on or starts_off or switch or d.intent in _ALERTS or unclear_off or _BARE_ALERT.fullmatch(folded)):
         return None
     ctx.cancel_speculation()
     phone.clear_pending(ctx.device)
@@ -231,10 +258,10 @@ async def _route_alert(ctx: TurnContext, d: Decision, text: str) -> Reply | None
             return Reply(speech=[ALERT_ALREADY_OFF], intent="alert_off", lane="C")
         if starts_off:
             return await _lane_c(ctx, Decision("alert_off"), text)
-    if alerting:
+    if alerting and d.intent != "chat":
         phone.set_pending_confirm(ctx.device, "alert_off", {})
         return Reply(speech=[phone.STOP_QUESTIONS["alert_off"]], intent="alert_off", lane="C", reprompt=["confirm"])
-    intent = d.intent if d.intent in _ALERTS else "alert_on"
+    intent = "alert_off" if unclear_off else d.intent if d.intent in _ALERTS else "alert_on"
     return Reply(speech=[ALERT_CHOICE], intent=intent, lane="C", reprompt=["clarify_alert"])
 
 
@@ -626,7 +653,7 @@ async def _lane_d(ctx: TurnContext, d: Decision, text: str, params: dict | None 
         # music_stop / music_volume: không nguy hiểm, chạy ngay như cũ.
         return Reply(speech=phone.speech(intent, text, params), intent=intent, lane="D", params=params,
                      private_speech=intent == "message_read" and config.CONTACT_CHANNEL == "sim")
-    if not (_trusted(d) or _direct(d, text)):
+    if not (_trusted(d) or _direct(d, text) or d.source == "stateful-ride-cancel"):
         return _ask_back(ctx, d, params, "D")
     fired = _fire_after_readback(ctx, intent, text, params)
     if fired is None:
@@ -680,6 +707,11 @@ async def route(ctx: TurnContext, d: Decision, text: str) -> Reply:
     if d.source == "no_speech":
         return Reply(cues=["no_speech"])
 
+    if d.source == "keyword-clock":
+        phone.clear_pending(ctx.device)
+        ctx.cancel_speculation()
+        return Reply(speech=[chat.clock_answer(text)], intent="chat", lane="A")
+
     if intent_early.is_location_question(text):
         phone.clear_pending(ctx.device)
         ctx.cancel_speculation()
@@ -690,6 +722,23 @@ async def route(ctx: TurnContext, d: Decision, text: str) -> Reply:
     if intent_early.is_feature_question(text):
         phone.clear_pending(ctx.device)
         return await _lane_a(ctx, replace(d, intent="chat", needs_web=False), text)
+
+    if d.intent in ("chat", "music_play") and _NO_MORE_MUSIC.fullmatch(text.lower().strip(" .!?")):
+        ctx.cancel_speculation()
+        phone.clear_pending(ctx.device)
+        return await _lane_d(ctx, Decision("music_stop"), text, params={})
+
+    if d.intent == "ocr" and (ctx.device_state.get("navigating") or ctx.device_state.get("ride_quote_pending")):
+        words = hearfix.fold(_BARE_NOISE.sub(" ", text.lower()))
+        if ctx.device_state.get("navigating") and _NAV_STOP_SOUND.fullmatch(words):
+            ctx.cancel_speculation()
+            phone.clear_pending(ctx.device)
+            return await _lane_d(ctx, Decision("nav_stop", source="stateful-nav-stop"), text)
+        if ctx.device_state.get("ride_quote_pending") and _RIDE_CANCEL_SOUND.fullmatch(words):
+            ctx.cancel_speculation()
+            phone.clear_pending(ctx.device)
+            return await _lane_d(ctx, Decision("ride_confirm", source="stateful-ride-cancel"), text,
+                                 params={"confirm": False})
 
     if (d.lane in ("A", "B") and conversation.is_followup(d.followup)
             and not _REPEAT_OCR.match(text.strip()) and _OCR_INFERENCE.search(text.strip())
@@ -814,6 +863,15 @@ async def route(ctx: TurnContext, d: Decision, text: str) -> Reply:
         ctx.cancel_speculation(keep_params=True)
         return await _lane_d(ctx, d, text, params)
 
+    if d.intent in ("ocr", "ask") and _BARE_REFERENCE.fullmatch(text.lower().strip(" .!?")):
+        reread_without_command = d.intent == "ocr" and d.ocr_mode == "reread"
+        ask_without_context = (
+            d.intent == "ask" and image_buffer.get(ctx.device, ctx.turn_id) is None
+            and not any(turn.intent in general.VISION_INTENTS for turn in ctx.context_turns)
+        )
+        if reread_without_command or ask_without_context:
+            return await _lane_a(ctx, replace(d, intent="chat", needs_web=False), text)
+
     stop = _dropped_stop(ctx, d, text)
     if stop is not None:
         ctx.cancel_speculation()
@@ -827,7 +885,8 @@ async def route(ctx: TurnContext, d: Decision, text: str) -> Reply:
         d = replace(d, intent="ask")
     if (d.intent == "chat" and not d.needs_web and d.source != "keyword-chat"
             and not (d.source in ("model", "model-cache") and d.confidence_known
-                     and d.confidence >= 0.5 and hearfix.is_past_narrative(text))):
+                     and (d.confidence >= 0.5 and hearfix.is_past_narrative(text)
+                          or d.confidence >= 0.9 and hearfix.is_reported_or_long(text)))):
         fixed = await _hearfix(ctx, text)
         if fixed is not None:
             return fixed

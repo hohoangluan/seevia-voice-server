@@ -22,6 +22,10 @@ NOISE_WORDS = frozenset({
     "thì", "là", "mà", "trong", "của",
 })
 _MAX_NOISE_WORDS = 2
+# Với nhạc nền E2E, Silero giữ hơn 2 giây audio nhưng Zipformer chỉ ra “Ừ” (-3,05).
+# Chỉ lọc điểm thấp trên một đoạn dài, để giữ lời đáp ngắn và lệnh nhiều từ.
+LONG_SINGLE_WORD_S = 2.0
+_LONG_SINGLE_WORD_MIN_LOGPROB = -2.5
 
 
 def _words(text: str) -> list[str]:
@@ -44,3 +48,8 @@ def accept_fallback(text: str, mean_log_prob: float | None) -> bool:
         return False
     floor = config.STT_FALLBACK_MIN_LOGPROB_1W if len(_words(text)) == 1 else config.STT_FALLBACK_MIN_LOGPROB
     return mean_log_prob >= floor
+
+
+def is_weak_single_word(text: str, mean_log_prob: float | None) -> bool:
+    return (mean_log_prob is not None and mean_log_prob < _LONG_SINGLE_WORD_MIN_LOGPROB
+            and len(_words(text)) == 1)

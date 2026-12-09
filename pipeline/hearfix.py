@@ -58,12 +58,22 @@ _PAST_NARRATIVE = re.compile(
     r")\b"
 )
 _EXPLICIT_REQUEST = re.compile(r"\b(?:hãy|làm ơn|(?:giúp|giùm) (?:tôi|mình|em|con)|được không)\b")
+_REPORTED = re.compile(
+    r"\b(?:nói|kể|dặn|bảo(?! (?:hành|hiểm|mật|vệ|đảm|quản|trì|tàng)\b)) \w"
+    r"|(?<!như )\b(?:hôm qua|lúc nãy|hồi nãy|ban nãy)\b"
+)
 
 
 def is_past_narrative(text: str) -> bool:
     """Mốc kể chuyện đứng đầu, không chặn lệnh có mốc thời gian ở phần sau."""
     words = " ".join(re.sub(r"[^\w\s]", " ", text.lower()).split())
     return bool(_PAST_NARRATIVE.match(words) and not _EXPLICIT_REQUEST.search(words))
+
+
+def is_reported_or_long(text: str) -> bool:
+    """Dùng khi bộ phân loại đã nhận ra câu trò chuyện với độ chắc cao."""
+    words = " ".join(re.sub(r"[^\w\s]", " ", text.lower()).split())
+    return bool(len(words.split()) > config.HEARFIX_MAX_WORDS or _REPORTED.search(words))
 
 
 # ── chuẩn hoá ────────────────────────────────────────────────────────────────

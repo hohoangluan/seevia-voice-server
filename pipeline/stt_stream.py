@@ -18,7 +18,7 @@ import threading
 import numpy as np
 
 import config
-from pipeline import adpcm, stt, stt_dual
+from pipeline import adpcm, stt, stt_dual, stt_filter
 
 logger = logging.getLogger("blind_assist")
 
@@ -94,6 +94,7 @@ class StreamingTranscriber:
         self._decode_lock = threading.Lock()
         self._decoded_at = -1  # khoá của lần giải gần nhất (số mẫu, hoặc đoạn tiếng khi có VAD)
         self._text = ""
+        self._rejected_word_at = None
         self.bytes_in = 0
         self.capped = False
         self.fallback_info: tuple[str, float | None, bool] | None = None  # (chữ, log-prob TB, nhận?) của `fallback`
@@ -210,8 +211,6 @@ class StreamingTranscriber:
         Firmware khuếch đại tự động (đỉnh ~ -12 dBFS mọi lượt) nên tạp âm nền lên -25…-31 dBFS; lời phát qua loa
         PC méo tới mức Silero bỏ sót cả câu. Gọi trên thread (giải ~0,1 s). Ghi `fallback_info` cho log.
         """
-        from pipeline import stt_filter
-
         self.fallback_info = None
         level = self.level_dbfs()
         if level is None or level[0] < config.STT_VAD_FALLBACK_MIN_DBFS:
@@ -235,6 +234,10 @@ class StreamingTranscriber:
     @property
     def decoded_key(self):
         return self._decoded_at
+
+    @property
+    def rejected_audio(self) -> bool:
+        return self._rejected_word_at is not None and self._rejected_word_at == self._final_key
 
     def span_key(self):
         with self._lock:
@@ -290,7 +293,16 @@ class StreamingTranscriber:
                         logger.exception("STT dual: nhánh 2 lỗi -> dùng nhánh 1")
                         self._h2, self._decoded2_at, self._dual = None, -1, False
             else:
-                self._decoded_at, self._text = key, stt._normalize(stt.decode_samples(samples, self._hotwords))
+                if self._vad is not None and samples.size >= stt_filter.LONG_SINGLE_WORD_S * 16000:
+                    raw, score = stt.decode_scored(samples, self._hotwords)
+                    text = stt._normalize(raw)
+                    if stt_filter.is_weak_single_word(text, score):
+                        logger.info("STT: bỏ một từ '%s' (log-prob %.2f, đoạn %.2fs)", text, score, samples.size / 16000)
+                        self._rejected_word_at = key
+                        text = ""
+                else:
+                    text = stt._normalize(stt.decode_samples(samples, self._hotwords))
+                self._decoded_at, self._text = key, text
             return self._text
 
     def partial(self) -> str:

@@ -675,6 +675,14 @@ class DeviceSession:
                 turn.stt = result.transcript
                 if self.debug or self._observed():
                     await self._send_trace(turn, result)
+                    plan = reply.ocr_plan
+                    if plan is not None:
+                        entry = image_buffer.get(self.device, turn.id)
+                        if entry is not None:
+                            w, h = plan.gray_size
+                            self.emit_debug({"t": "ocr", "phase": "read", "turn": turn.id, "w": w, "h": h,
+                                             "boxes": plan.boxes, "cue": None, "capture": False,
+                                             protocol.DEBUG_JPEG: entry.jpeg})
             except Exception:  # noqa: BLE001 - kính luôn phải nghe được gì đó
                 logger.exception("v2 session turn %s thất bại", turn.id)
                 reply, released = Reply(cues=["system_busy"]), time.monotonic()

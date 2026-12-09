@@ -25,6 +25,13 @@ Box = tuple[int, int, int, int]  # x0, y0, x1, y1
 
 _EDGE_MARGIN = 0.02  # hộp cách mép dưới 2% khung = chạm mép
 _OVERFLOW_FILL = 0.9  # chữ phủ > 90% cả hai chiều = tràn khung
+_CUE_REFRESH_S = 1.8
+
+
+def target_region(w: int, h: int) -> tuple[float, float, float, float]:
+    """Khung trong lề dùng để xét hộp chạm mép. Cỡ chữ và độ nét xét riêng."""
+    mx, my = w * _EDGE_MARGIN, h * _EDGE_MARGIN
+    return mx, my, w - mx, h - my
 
 
 def decode_gray(jpeg: bytes, max_side: int = 800) -> tuple[np.ndarray, int] | None:
@@ -144,9 +151,9 @@ def assess(boxes: list[Box], frame_w: int, frame_h: int, scale_to_capture: float
         return "look_around"
     x0 = min(b[0] for b in boxes); y0 = min(b[1] for b in boxes)
     x1 = max(b[2] for b in boxes); y1 = max(b[3] for b in boxes)
-    mx, my = frame_w * _EDGE_MARGIN, frame_h * _EDGE_MARGIN
-    left, right = x0 <= mx, x1 >= frame_w - mx
-    top, bottom = y0 <= my, y1 >= frame_h - my
+    tx0, ty0, tx1, ty1 = target_region(frame_w, frame_h)
+    left, right = x0 <= tx0, x1 >= tx1
+    top, bottom = y0 <= ty0, y1 >= ty1
 
     if (left and right and (x1 - x0) >= frame_w * _OVERFLOW_FILL) and (top or bottom):
         return "move_away"
@@ -192,6 +199,7 @@ class ReadPlan:
     boxes: tuple[Box, ...] = ()
     box: Box | None = None
     blur: float = 0.0  # `blur_ratio` của vùng chữ; 0 = không đo được. Dưới OCR_BLUR_RATIO là mờ rõ rệt -> chụp lại một lần.
+    gray_size: tuple[int, int] = (0, 0)  # hệ tọa độ của boxes
 
 
 def line_height(boxes: list[Box], gray_w: int, native_w: int) -> float:
@@ -230,12 +238,12 @@ def blur_ratio(gray: np.ndarray, boxes: list[Box]) -> float:
 def plan_read(boxes: list[Box], gray_w: int, gray_h: int, native_w: int, gray: np.ndarray | None = None) -> ReadPlan:
     """Quyết định cách đọc từ hộp chữ dò được trên ảnh lượt (thuần luật, không model)."""
     if not boxes:
-        return ReadPlan("try", width=native_w)
+        return ReadPlan("try", width=native_w, gray_size=(gray_w, gray_h))
     line = line_height(boxes, gray_w, native_w)
     k = native_w / gray_w
     box = text_region(boxes, gray_w, gray_h)
     box = (int(box[0] * k), int(box[1] * k), int(box[2] * k), int(box[3] * k))
-    common = dict(line_px=line, width=native_w, boxes=tuple(boxes), box=box,
+    common = dict(line_px=line, width=native_w, boxes=tuple(boxes), box=box, gray_size=(gray_w, gray_h),
                   blur=blur_ratio(gray, boxes) if gray is not None else 0.0)
     if line >= config.OCR_READ_LINE_PX:
         return ReadPlan("read", **common)
@@ -269,14 +277,23 @@ class Action:
 class Aligner:
     """Trạng thái căn khung của MỘT phiên: chống nói dồn, đếm khung đạt."""
 
-    def __init__(self, clock=time.monotonic) -> None:
+    def __init__(self, clock=time.monotonic, *, opening_cue: bool = False) -> None:
         self._clock = clock
         self._last_problem: str | None = None
         self._streak = 0
+        self._bad_since: float | None = None
         self._good = 0
-        self._last_cue_at = -1e9
-        self._last_look_around_at = -1e9
+        self._last_cue_at = clock() if opening_cue else -float("inf")
+        self._audio_until = 0.0
+        self._gap = min(_CUE_REFRESH_S, max(1.5, config.OCR_CUE_MIN_GAP_S))
         self._best_sharpness = 0.0
+        self.problem: str | None = None
+
+    def audio_sent(self, remaining_s: float) -> None:
+        self._audio_until = self._clock() + remaining_s
+
+    def cue_wait(self) -> float:
+        return max(0.0, max(self._last_cue_at + self._gap, self._audio_until) - self._clock())
 
     def step_gray(self, gray: np.ndarray, boxes: list[Box]) -> Action | None:
         h, w = gray.shape
@@ -294,22 +311,24 @@ class Aligner:
         if problem is None:
             self._good += 1
             self._last_problem, self._streak = None, 0
+            self._bad_since = None
             if self._good >= config.OCR_GOOD_FRAMES:
+                self.problem = None
                 return Action("capture")
             return None
 
         self._good = 0
+        if self._bad_since is None:
+            self._bad_since = now
         if problem == self._last_problem:
             self._streak += 1
         else:
             self._last_problem, self._streak = problem, 1
-        if self._streak < 2:  # một vấn đề phải lặp 2 khung mới nói
+        # Lọc nhiễu một khung, nhưng vẫn nhắc nếu vấn đề đổi liên tục.
+        if self._streak < 2 and now - max(self._bad_since, self._last_cue_at) < _CUE_REFRESH_S:
             return None
-        if now - self._last_cue_at < config.OCR_CUE_MIN_GAP_S:
+        self.problem = problem
+        if self.cue_wait() > 0:
             return None
-        if problem == "look_around":
-            if now - self._last_look_around_at < config.OCR_LOOK_AROUND_GAP_S:
-                return None
-            self._last_look_around_at = now
         self._last_cue_at = now
         return Action("cue", problem)

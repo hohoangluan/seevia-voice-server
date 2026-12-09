@@ -2,6 +2,7 @@
 
 import json
 import time
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -9,6 +10,7 @@ from fastapi.testclient import TestClient
 from app import app
 from live import hazard
 from live.observers import observers
+from pipeline import adpcm, cues, speech
 from tests.conftest import TEST_DEVICE_TOKEN
 from tests.test_debug_frames import DEBUG_FRAMES
 from tests.test_device_tokens import TOK_A, TOK_B, per_device_tokens  # noqa: F401 (fixture)
@@ -226,6 +228,105 @@ def test_observer_sees_requested_and_received_ocr_capture(world, monkeypatch, on
         assert (event["capture_size"], event["w"], event["h"]) == (size, 1000, 750)
         assert isinstance(event["capture_ms"], int) and event["capture_ms"] >= 0
         assert all(k != "json" or v["t"] != "ocr" for k, v in _read(glasses, lambda f: f["t"] == "end"))
+
+
+def test_observer_sees_boxes_on_the_turn_image_used_for_direct_ocr(world, monkeypatch):  # noqa: F811
+    import config
+    from live import text_align
+
+    monkeypatch.setattr(config, "OCR_ACCEPT_BUFFER", True)
+    boxes = [(90, 150, 510, 190)]
+    plan = text_align.plan_read(boxes, 640, 480, 1280)
+    monkeypatch.setattr(text_align, "plan_jpeg", lambda _: plan)
+    rec, labels, _ = world
+    rec.text = "Đọc giúp tôi"
+    labels[rec.text.lower()] = _gemma("ocr")
+    image = _jpeg(1280, 960, text_lines=True)
+    with client.websocket_connect("/v2/observe") as obs, client.websocket_connect("/v2/session") as glasses:
+        _observe_hello(obs)
+        _hello_ok(obs)
+        _hello(glasses, device="obs-ocr-direct")
+        glasses.receive_text()
+        glasses.send_text('{"t":"turn_start","turn":"oci"}')
+        glasses.send_bytes(b"\x01" + image)
+        for chunk in _adpcm_chunks():
+            glasses.send_bytes(b"\x03" + chunk)
+        glasses.send_text('{"t":"turn_end","turn":"oci"}')
+
+        seen = _read(obs, lambda f: f["t"] == "reply_end")
+        index, frame = next((i, v) for i, (k, v) in enumerate(seen) if k == "json" and v["t"] == "ocr")
+        assert seen[index - 1] == ("bin", b"\x04" + image)
+        assert frame == {"t": "ocr", "phase": "read", "turn": "oci", "w": 640, "h": 480,
+                         "boxes": [list(box) for box in boxes], "cue": None, "capture": False}
+        wire = _read(glasses, lambda f: f["t"] == "reply_end")
+        reply = next(v for k, v in wire if k == "json" and v["t"] == "reply")
+        assert reply["live"] is None
+        assert all(k != "json" or v["t"] not in {"ocr", "cam"} for k, v in wire)
+
+
+@pytest.mark.parametrize("version", [0, 2])
+def test_session_ocr_guides_with_tts_or_flash(world, monkeypatch, version):  # noqa: F811
+    import config
+    from live import text_align
+
+    monkeypatch.setattr(config, "OCR_ACCEPT_BUFFER", False)
+    monkeypatch.setattr(config, "OCR_CUE_MIN_GAP_S", 1.5)
+    monkeypatch.setattr(config, "OCR_GOOD_FRAMES", 2)
+    monkeypatch.setattr(config, "LIVE_MAX_FPS", 0)
+    boxes = [(0, 140, 290, 180)]
+    monkeypatch.setattr(text_align, "detector", lambda: SimpleNamespace(detect=lambda _: boxes))
+    rec, labels, _ = world
+    rec.text = "Đọc giúp tôi"
+    labels[rec.text.lower()] = _gemma("ocr")
+    spoken = []
+    test_audio = b"\x10\x00" * (adpcm.SAMPLES_PER_BLOCK * 2)
+    test_blocks = adpcm.encode_blocks(test_audio)
+
+    async def fake_adpcm(lines):
+        spoken.extend(lines)
+        yield test_blocks
+
+    monkeypatch.setattr(speech, "adpcm_stream", fake_adpcm)
+    with client.websocket_connect("/v2/session") as glasses:
+        _hello(glasses, device="obs-ocr-cues", cue_version=version)
+        glasses.receive_text()
+        glasses.send_text('{"t":"turn_start","turn":"align"}')
+        frame = _jpeg(640, 480, text_lines=True)
+        glasses.send_bytes(b"\x01" + frame)
+        for chunk in _adpcm_chunks():
+            glasses.send_bytes(b"\x03" + chunk)
+        glasses.send_text('{"t":"turn_end","turn":"align"}')
+        opening = _read(glasses, lambda f: f["t"] == "cam")
+        reply = next(v for k, v in opening if k == "json" and v["t"] == "reply")
+        assert reply["live"] == "ocr"
+        if version == 2:
+            assert reply["cues"] == ["ocr_start"]
+            assert reply["audio"] is None
+        else:
+            assert reply["cues"] == [] and reply["audio"]
+            assert any(k == "bin" and v[0] == 2 for k, v in opening)
+        for _ in range(10):
+            glasses.send_bytes(b"\x04" + frame)
+            time.sleep(0.2)
+        if version == 2:
+            assert _read(glasses, lambda f: f["t"] == "cue")[-1][1]["id"] == "look_left"
+        else:
+            assert glasses.receive_bytes() == b"\x02" + test_blocks
+            assert spoken == [cues.fallback_text("look_left")]
+
+        boxes[:] = [(140, 140, 500, 180)]  # giấy vào giữa, chờ lời giữ yên trước khi chụp
+        for _ in range(3):
+            glasses.send_bytes(b"\x04" + frame)
+            time.sleep(0.1)
+        before = _read(glasses, lambda f: f["t"] == "capture")
+        if version == 2:
+            assert before[0] == ("json", {"t": "cue", "id": "hold_still"})
+            assert _read(glasses, lambda f: f["t"] == "cue")[-1][1]["id"] == "shutter"
+        else:
+            assert ("bin", b"\x02" + test_blocks) in before
+            assert spoken[-1] == cues.fallback_text("hold_still")
+            shutter = glasses.receive_bytes()
+            assert shutter[0] == 2 and adpcm.decode_blocks(shutter[1:]).any()
 
 
 def test_observer_registry_is_cleaned_up(world):  # noqa: F811

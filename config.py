@@ -516,7 +516,6 @@ FIRST_SENTENCE_MAX_WORDS = int(get("FIRST_SENTENCE_MAX_WORDS", "8"))
 LIVE_TOKEN_TTL_S = float(get("LIVE_TOKEN_TTL_S", "10"))
 OCR_ALIGN_TIMEOUT_S = float(get("OCR_ALIGN_TIMEOUT_S", "12"))
 OCR_CUE_MIN_GAP_S = float(get("OCR_CUE_MIN_GAP_S", "1.5"))
-OCR_LOOK_AROUND_GAP_S = float(get("OCR_LOOK_AROUND_GAP_S", "3"))
 OCR_GOOD_FRAMES = int(get("OCR_GOOD_FRAMES", "3"))
 # Chiều cao dòng tối thiểu tính trên ảnh UXGA (spec OCR: ~28 px/dòng).
 OCR_MIN_LINE_PX = float(get("OCR_MIN_LINE_PX", "20"))

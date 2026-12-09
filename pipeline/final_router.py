@@ -440,10 +440,11 @@ async def _lane_b(ctx: TurnContext, d: Decision, text: str) -> Reply:
         blurry = bool(plan.blur) and plan.blur < config.OCR_BLUR_RATIO and plan.kind in ("read", "capture")
         if plan.kind == "read" and not blurry:
             return Reply(speech=_sync(ctx, ocr_live.spoken(entry.jpeg, mode, ctx.device)),
-                         intent="ocr", lane="B")
+                         intent="ocr", lane="B", ocr_plan=plan)
         if plan.kind == "try":
             reply, fallback_no_text = await _try_read(ctx, entry.jpeg, mode)
             if reply is not None:
+                reply.ocr_plan = plan
                 return reply
         if plan.kind == "capture" or blurry:
             # Chữ nhỏ HOẶC ảnh mờ rõ rệt: xin ĐÚNG MỘT ảnh cỡ nhỏ nhất đủ (không stream khung, không căn khung). Không

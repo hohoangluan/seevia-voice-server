@@ -182,6 +182,8 @@ Live chạy **trên chính socket này**, bật sau `reply_end` của lượt c�
   cách với khung live, nhưng nên: ngừng gửi khung live khi bắt đầu chụp; sau khi gửi ảnh nét nhường ~300 ms rồi mới gửi lại khung live
   (trang giả lập `demo-web/client.js` làm đúng vậy: `CAPTURE_GAP_MS` 120, `CAPTURE_HOLD_MS` 300).
 - Chụp hỏng thì đừng gửi lại ảnh cũ; để server hết 12 s hoặc nhận `end`.
+- Đọc chữ qua `capture`: server gửi `hold_still`, đợi câu hướng dẫn phát, rồi gửi `capture` và cue `shutter`. Với
+  `cue_version` 0, server chuyển lời hướng dẫn thành ADPCM qua TTS và phát tiếng chụp bằng clip có sẵn.
 - Sau ảnh nét server đọc rồi gửi khối `0x02` và `end`. Lời đọc có số được kèm câu "Có con số tôi đọc chưa chắc…" **chỉ khi** model tự chấm
   độ chắc dưới 90/100 (trước 09/12 mọi câu có số đều bị kèm).
 
@@ -204,7 +206,7 @@ server {"t":"reply","turn":"result-9f1c...",...} ; 0x02... ; {"t":"reply_end","t
 
 -- OCR live --
 server reply(live:"ocr", cues:["ocr_start"]) ; reply_end ; {"t":"cam","size":"vga","fps":5,"quality":12}
-kính   0x04 <JPEG>...   server {"t":"cue","id":"look_left"} ... {"t":"capture","size":"uxga"}   kính 0x04 <UXGA>
+kính   0x04 <JPEG>...   server cue(look_left) ... cue(hold_still) ; capture(uxga) ; cue(shutter)   kính 0x04 <UXGA>
 server 0x02... (đọc nội dung) ; {"t":"end"}
 
 -- đọc tiền (đọc chắc, ~49 %): y như chat, không live --
@@ -408,8 +410,9 @@ mọi hành vi khác giữ nguyên. Khung debug **không chờ khoá audio** (xe
 | `{"t":"trace","turn",...}` | sau khi lượt xử lý xong, **trước** `reply` | `transcript:str`, `intent:str\|null`, `lane:str\|null`, `source:str` (nguồn quyết định ý định), `confidence:float\|null` (null khi không có bộ phân loại chấm), `params:dict` (tham số làn D; `{}` nếu không có), `cues:[str]`, `live:"ocr"\|"nav"\|null`, `timings:{audio_s,upload_s,final_stt_s,intent_s,route_s,release_to_reply_s}` (giây), `pending:str\|null` (câu đang chờ lượt sau, vd "Bạn muốn đi đâu?" / "Chỉ đường tới … phải không?") |
 | `{"t":"say","turn","text"}` | mỗi câu được đưa vào TTS: lượt thường, `result-*`, outbox live nav, OCR đọc, cue đọc thay clip | `text:str`; `turn` là id lượt đang nói (`result-<id>` cho kết quả hành động) |
 | `{"t":"det","w","h","boxes":[{"kind","score","box":[x0,y0,x1,y1],"level"}],"hazard":{"level","dir","kind"}\|null,"sent":bool}` | mỗi khung live nav đã xử lý | `box` chuẩn hoá 0..1 theo `w,h` (ảnh đã giải mã); `level` từng hộp theo `hazard.level_of`; `hazard` null khi khung an toàn; `sent` = khung `hazard` có thật sự đi tới kính (qua chống làm phiền) |
-| `{"t":"ocr","w","h","boxes":[[x0,y0,x1,y1]],"cue":str\|null,"capture":false}` | mỗi khung live OCR đã giải mã | `boxes` là **pixel** theo `w,h` (ảnh xám đã thu nhỏ, tối đa 800 px cạnh dài); `cue` = cue căn khung vừa gửi |
-| `{"t":"ocr","w","h","boxes":[],"cue":null,"capture":true,"capture_size":str,"capture_ms":int}` | đã nhận JPEG đủ cỡ cho OCR, cả đường căn khung và chụp một ảnh | `capture_size` là cỡ trong lệnh `capture`; `w,h` là kích thước JPEG nhận được; `capture_ms` tính từ lúc server bắt đầu gửi lệnh đến lúc nhận ảnh |
+| `{"t":"ocr","phase":"align"\|"hold","w","h","boxes","target","guidance","cue","capture":false}` | mỗi khung live OCR đã giải mã | `boxes` và `target` đều theo pixel ảnh xám `w,h`, dạng `[x0,y0,x1,y1]`. `target` là vùng trong lề 2% dùng để xét chạm mép. `guidance` là cue hiện tại hoặc `null`. `cue` chỉ có mã ở khung phát tiếng. `hold` báo khung đã đạt và chuẩn bị chụp. |
+| `{"t":"ocr","phase":"read","turn","w","h","boxes","cue":null,"capture":false}` | đọc thẳng ảnh lượt | `boxes` theo pixel ảnh xám bộ dò, ghép với JPEG ảnh lượt. Có thể rỗng nếu bộ dò bỏ sót và model vẫn đọc được. |
+| `{"t":"ocr","phase":"captured","w","h","boxes":[],"cue":null,"capture":true,"capture_size":str,"capture_ms":int}` | đã nhận JPEG đủ cỡ cho OCR, cả đường căn khung và chụp một ảnh | `capture_size` là cỡ trong lệnh `capture`. `w,h` là kích thước JPEG nhận được. `capture_ms` tính từ lúc server bắt đầu gửi lệnh đến lúc nhận ảnh. |
 | `{"t":"mode","obstacle":bool,"ocr":bool,"navigating":bool,"music":bool,"call":null}` | ngay sau `hello_ok`; mỗi khi live bắt đầu/kết thúc; sau mỗi lượt và mỗi `result-*` | `obstacle` = live nav đang chạy, `ocr` = live OCR đang chạy, `navigating`/`music` = điện thoại đang dẫn đường/phát nhạc; `call` cố định `null` cho client debug cũ |
 
 ## 16. Giao thức cuộc gọi internet cũ

@@ -159,8 +159,9 @@ def test_one_shot_asks_exactly_one_capture_and_reads_it(monkeypatch):
     hi = _jpeg(1280, 960)
     rig.ws.feed_frame(hi)
     asyncio.run(ocr_live.run(rig.ws, rig.session))
-    assert rig.sent[0] == {"t": "capture", "size": "sxga"}
-    assert {"t": "cue", "id": "hold_still"} in rig.sent
+    assert rig.sent[:3] == [
+        {"t": "cue", "id": "hold_still"}, {"t": "capture", "size": "sxga"}, {"t": "cue", "id": "shutter"},
+    ]
     assert not any(f["t"] == "cam" for f in rig.sent), "không stream khung live"
     assert rig.read == [hi]
     assert rig.sent[-1] == {"t": "end"}

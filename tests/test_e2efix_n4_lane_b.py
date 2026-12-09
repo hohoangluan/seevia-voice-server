@@ -103,7 +103,7 @@ def test_ocr_one_shot_uses_a_usable_frame(monkeypatch, turn_level, capture_level
     asyncio.run(ocr_live.run(sock, session))
 
     expected = {"capture": capture_image, "turn": turn_image}
-    assert sent == ["capture", "cue", "end"]
+    assert sent == ["cue", "capture", "cue", "end"]
     assert read == ([expected[wanted]] if wanted else [])
     assert said == ([] if wanted else [image_quality.reject_reason("ocr", turn_image)])
 

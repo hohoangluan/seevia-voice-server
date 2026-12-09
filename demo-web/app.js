@@ -409,10 +409,9 @@ function paintOcr(ctx, R, o, scale = 1) {
     ctx.strokeRect(...box);
   };
   if (o.target) {
-    ctx.save();
     ctx.setLineDash([8 * scale, 5 * scale]);
     outline(rect(o.target), "#fff");
-    ctx.restore();
+    ctx.setLineDash([]);
   }
   for (const box of o.boxes) {
     const area = rect(box);
@@ -732,7 +731,7 @@ const NAV_STATUS = {
 function renderNavigation() {
   const nav = modeFrame.navigation;
   const destination = nav?.destination || navDestination;
-  const distance = Number.isFinite(nav?.distance_m) ? ` · ${fmtNum(nav.distance_m)} m` : "";
+  const distance = Number.isFinite(nav?.distance_m) ? ` · ${fmtNum(nav.distance_m, 0)} m` : "";
   const next = nav?.next_instruction ? nav.next_instruction + distance : "";
   const status = nav ? NAV_STATUS[nav.status] || next || navInstruction : navInstruction;
   $("nav-status").hidden = !(nav || modeFrame.navigating && (destination || status));
@@ -1478,6 +1477,7 @@ const session = {
             capture.received(f);
             ocrChip("ocr_captured");
           } else if (f.phase === "hold" || f.capture || capture.since !== null) {
+            if (f.capture && capture.since === null) capture.start();
             ocrChip("ocr_hold");
           } else if (f.phase === "read") {
             ocrChip("ocr_read");

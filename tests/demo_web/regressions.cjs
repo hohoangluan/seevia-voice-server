@@ -11,7 +11,7 @@ test("U1/L6: hiện lệnh chụp và cue kể cả khi thiếu khung căn chữ
   b.json({ t: "ocr", w: 320, h: 240, boxes: [[2, 4, 10, 12]], capture: true, cue: "hold_still" });
   await b.flush();
   assert.match(text(b, "capture-text"), /Đang chờ ảnh nét/);
-  assert.equal(text(b, "ocr-text"), "Giữ yên");
+  assert.equal(text(b, "ocr-text"), "Giữ yên → chụp");
   const cue = b.$("ocr-text").firstChild;
   b.json({ t: "cue", id: "hold_still" });
   assert.equal(b.$("ocr-text").firstChild, cue);
@@ -24,7 +24,7 @@ test("U1/L6: hiện lệnh chụp và cue kể cả khi thiếu khung căn chữ
     oneshot.json({ t: "capture", size });
     oneshot.json({ t: "cue", id: "hold_still" });
     assert.match(text(oneshot, "capture-text"), new RegExp(`Đang chờ ảnh nét.*${size.toUpperCase()}.*${dims}`));
-    assert.equal(text(oneshot, "ocr-text"), "Giữ yên");
+    assert.equal(text(oneshot, "ocr-text"), "Giữ yên → chụp");
     await oneshot.advance(1510);
     assert.match(text(oneshot, "capture-time"), /1,5 s/);
   }
@@ -54,7 +54,8 @@ test("U4/L7: ghép kết quả theo mã yêu cầu và giữ nguyên các câu c
   say("result-n1.1", "Đã gửi chỉ đường đi bộ sang Google Maps trên điện thoại.");
   say("result-n1.1", "Điện thoại sẽ đọc hướng dẫn.");
   end("result-n1.1");
-  assert.match(task("Chỉ đường").textContent, /Xong.*Google Maps.*Điện thoại sẽ đọc/s);
+  assert.match(task("Chỉ đường").textContent, /Xong.*Đã bắt đầu dẫn đường.*Điện thoại sẽ đọc/s);
+  assert.doesNotMatch(task("Chỉ đường").textContent, /Google Maps/);
   say("result-msg-7", "Mẹ nhắn: Đã dừng phát nhạc.");
   end("result-msg-7");
   assert.doesNotMatch(task("Dừng nhạc").textContent, /Đã dừng phát nhạc|Xong/);
@@ -74,6 +75,53 @@ test("U4/L7: ghép kết quả theo mã yêu cầu và giữ nguyên các câu c
   say("cancel", "Đã huỷ.");
   end("cancel");
   assert.match(task("Gọi điện").textContent, /Đã huỷ/);
+});
+
+test("OCR ghép khung đích và giữ lời hướng dẫn giữa các cue, đọc thẳng thì giữ ảnh lượt", async () => {
+  const b = boot("app");
+  b.json({ t: "turn_start", turn: "live" });
+  const box = [0, 115, 184, 142], target = [12.8, 9.6, 627.2, 470.4];
+  const frame = { t: "ocr", phase: "align", w: 640, h: 480, boxes: [box], target };
+  jpeg(b, 4, "align");
+  b.json({ ...frame, guidance: "look_left", cue: null });
+  await b.flush();
+  assert.equal(text(b, "ocr-text"), "Quay sang trái");
+  assert.equal(b.$("ocr-target-key").hidden, false);
+  assert.deepEqual(JSON.parse(b.run("JSON.stringify(pov.ocr.target)")), target);
+
+  jpeg(b, 4, "hold");
+  b.json({ ...frame, phase: "hold", guidance: null, cue: null });
+  await b.flush();
+  assert.equal(text(b, "ocr-text"), "Giữ yên → chụp");
+  b.json({ t: "end" });
+  assert.ok(b.$("ocr-chip").hidden);
+
+  b.json({ t: "turn_start", turn: "read" });
+  jpeg(b, 4, "direct");
+  b.json({ t: "ocr", phase: "read", turn: "read", w: 640, h: 480, boxes: [box] });
+  await b.flush();
+  assert.equal(b.run("pov.src"), "turn");
+  assert.deepEqual(JSON.parse(b.run("JSON.stringify(pov.ocr.boxes)")), [box]);
+  assert.equal(text(b, "ocr-text"), "Đọc từ ảnh lúc bấm nút");
+  assert.ok(b.$("ocr-target-key").hidden);
+});
+
+test("Dẫn đường hiện bước kế tiếp và khoảng cách, có dự phòng từ lời nói", () => {
+  const b = boot("app");
+  b.json({ t: "mode", navigating: true, navigation: { status: "guiding", destination: "Bưu điện",
+    next_instruction: "Rẽ phải", distance_m: 18 } });
+  assert.equal(text(b, "nav-destination"), "Đến Bưu điện");
+  assert.equal(text(b, "nav-instruction"), "Rẽ phải · 18 m");
+  b.json({ t: "mode", navigating: false, navigation: { status: "arrived", destination: "Bưu điện" } });
+  assert.equal(text(b, "nav-instruction"), "Đã tới nơi");
+  b.json({ t: "mode", navigating: false, navigation: null });
+  assert.ok(b.$("nav-status").hidden);
+
+  b.json({ t: "trace", turn: "walk", lane: "D", intent: "nav_start", params: { destination: "Chợ Bến Thành" } });
+  b.json({ t: "mode", navigating: true });
+  b.json({ t: "say", turn: "navigation", text: "Khoảng 20 mét nữa rẽ trái vào Lê Lợi." });
+  assert.equal(text(b, "nav-destination"), "Đến Chợ Bến Thành");
+  assert.equal(text(b, "nav-instruction"), "Khoảng 20 mét nữa rẽ trái vào Lê Lợi.");
 });
 
 test("U3/L8: nghe, cúp và gửi mic cuộc gọi theo id mới nhất", async () => {

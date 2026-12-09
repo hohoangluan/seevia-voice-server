@@ -512,3 +512,20 @@ def test_oversized_ws_frame_is_rejected_not_buffered(world):  # noqa: F811
         assert json.loads(ws.receive_text()) == {"t": "error", "code": "too_large"}
         ws.send_text('{"t":"ping"}')
         assert json.loads(ws.receive_text()) == {"t": "pong"}
+
+
+def test_session_idle_budget_and_peer_close_reason(caplog):
+    import asyncio
+    import logging
+    from types import SimpleNamespace
+
+    from live.device_session import IDLE_TIMEOUT_S, PING_S, DeviceSession
+
+    async def receive():
+        return {"type": "websocket.disconnect", "code": 1006, "reason": "peer lost"}
+
+    peer = SimpleNamespace(ws=SimpleNamespace(receive=receive), session_id="idle-test")
+    with caplog.at_level(logging.INFO, logger="blind_assist"):
+        asyncio.run(DeviceSession._loop(peer))
+    assert 2 * PING_S < IDLE_TIMEOUT_S < 70
+    assert "idle-test" in caplog.text and "reason=peer_disconnect code=1006" in caplog.text

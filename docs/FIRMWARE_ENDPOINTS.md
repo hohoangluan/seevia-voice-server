@@ -35,7 +35,7 @@ Bảy điểm dưới đây là chỗ kính gửi/nhận khác với tài liệu
 3. Mở `wss://api.visioncare-host.uk/v2/session` (TLS, cổng 443). Server `accept` trước rồi mới kiểm `hello`, nên
    **luôn đọc mã đóng WS**, không dựa vào HTTP status.
 4. Gửi `hello` làm khung đầu tiên trong **10 s** (kèm token). Chờ `hello_ok` rồi mới được gửi `turn_start`.
-5. Gửi `ping` mỗi **25 s**, kể cả khi rảnh (Cloudflare cắt kết nối idle ~100 s; server tự đóng 1001 sau 90 s im lặng).
+5. Gửi `ping` mỗi **25 s**, kể cả khi rảnh. Server đóng 1001 sau **60 s** không nhận khung ứng dụng.
 6. **Giữ socket mở**, không mở lại mỗi lượt.
 
 **Bấm nút -> nhả nút (một lượt)**
@@ -291,7 +291,7 @@ Các đường HTTP là dự phòng; không có kênh đẩy `result-*`, không 
 | `4000` | phiên mới của cùng kính đã thay phiên này | không tự mở lại |
 | `4400` | khung đầu không phải `hello` hợp lệ, hoặc quá 10 s chưa có `hello` | sửa firmware |
 | `4401` | token sai/thiếu/server chưa cấu hình | không lặp lại; báo lỗi cấu hình |
-| `1001` | server đóng vì im lặng quá 90 s | mở lại theo backoff |
+| `1001` | server đóng vì 60 s không nhận khung ứng dụng | mở lại theo backoff |
 | `1009` | khung quá lớn | sửa firmware |
 | khác / rớt mạng | | mở lại theo backoff |
 

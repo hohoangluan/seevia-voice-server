@@ -35,15 +35,18 @@ def test_clear_music_command_plays_without_question(ctx):
     assert not reply.reprompt
 
 
+# 09/12 người dùng chốt: lệnh nhầm vô hại (nhạc, chỉ đường) làm luôn sau đọc lại, không hỏi "phải không?".
 @pytest.mark.parametrize("backend,confidence", [("hearfix", 0.99), ("clef", 0.5), ("", 0.99)])
-def test_unsure_music_command_still_asks(ctx, backend, confidence):
+def test_unsure_music_command_plays_after_readback(ctx, backend, confidence):
     reply = run(ctx, "music_play", {"song": "lạc trôi"}, backend, confidence)
-    assert reply.reprompt == ["confirm"]
+    assert not reply.reprompt
+    assert list(reply.speech) == ["Mở nhạc lạc trôi."]
 
 
-def test_navigation_still_asks(ctx):
+def test_navigation_starts_after_readback(ctx):
     reply = run(ctx, "nav_start", {"destination": "chợ Bến Thành"}, confidence=1.0)
-    assert reply.reprompt == ["confirm"]
+    assert not reply.reprompt
+    assert list(reply.speech) == ["Chỉ đường đi bộ tới chợ Bến Thành."]
 
 
 def test_music_wait_is_short_and_progress_claims_nothing():

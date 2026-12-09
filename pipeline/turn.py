@@ -46,8 +46,8 @@ class TurnResult:
 
 
 def _button_stop(device_state: dict) -> bool:
-    """Nhạc đang phát / ĐT đang dẫn đường: một lần bấm nút KHÔNG kèm lời nói nghĩa là "dừng"."""
-    return bool(device_state.get("music_playing") or device_state.get("navigating"))
+    """Nhạc đang phát / ĐT đang dẫn đường / đang bật cảnh báo vật cản: bấm nút KHÔNG kèm lời nói nghĩa là "dừng"."""
+    return bool(device_state.get("music_playing") or device_state.get("navigating") or device_state.get("alerting"))
 
 
 def _bypass(device: str, device_state: dict) -> Reply | None:
@@ -64,6 +64,12 @@ def _bypass(device: str, device_state: dict) -> Reply | None:
         return Reply(speech=speech("music_stop", "", {}), intent="music_stop", lane="D")
     if device_state.get("navigating"):
         return Reply(speech=speech("nav_stop", "", {}), intent="nav_stop", lane="D")
+    if device_state.get("alerting"):
+        # Chỉ bật "tránh vật cản" (không dẫn đường): bấm không nói = tắt cảnh báo. Trước đây ra `no_speech` và không có
+        # cách tắt nhanh nào (kính thật 09/12).
+        from pipeline.final_router import alert_off_now
+
+        return alert_off_now(device)
     return None
 
 

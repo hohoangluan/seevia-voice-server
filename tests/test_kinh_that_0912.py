@@ -1,0 +1,142 @@
+"""Hồi quy từ buổi thử kính thật 09/12 (BAO_LOI_SERVER_2026-12-09.md): hỏi đi hỏi lại, mất ngữ cảnh, huỷ không được,
+danh bạ khớp lỏng."""
+import asyncio
+import time
+
+import pytest
+
+from lanes import contact_names, phone
+from pipeline import device_ctx, final_router, stt_filter, turn
+from pipeline.intent_early import Decision
+
+DEV = "kinh-that-0912"
+BOOK = {name: ("***123",) for name in ("CSKH", "Mẹ bé iu", "em iu")}
+
+
+class _Prewarmer:
+    class _Session:
+        token = "tok"
+
+    def session(self, mode):
+        return self._Session()
+
+
+@pytest.fixture(autouse=True)
+def _clean(monkeypatch):
+    from services import phone_contacts
+
+    monkeypatch.setattr(phone_contacts, "cached", lambda device=None: BOOK)
+    phone.clear_pending(DEV)
+    token = device_ctx.current.set(DEV)
+    yield
+    device_ctx.current.reset(token)
+    phone.clear_pending(DEV)
+
+
+def _route(text, intent, state=None, backend="clef", confidence=0.9):
+    async def go():
+        ctx = final_router.TurnContext(DEV, "t", _Prewarmer(), asyncio.get_running_loop())
+        ctx.device_state = state or {}
+        return await final_router.route(ctx, Decision(intent, source="model", backend=backend,
+                                                      confidence=confidence), text)
+    return asyncio.run(go())
+
+
+@pytest.mark.parametrize("text", ["Đúng vậy", "Đúng rồi", "Có chứ", "Vâng ạ", "Ừ"])
+def test_yes_words_with_tails(text):
+    assert phone.is_yes(text) and not phone.is_no(text)
+
+
+@pytest.mark.parametrize("text", ["Hủy, không nhắn nữa", "Mình không chăng nữa", "Để xuôi bỏ đi", "Thôi, bỏ đi"])
+def test_cancel_phrases(text):
+    assert phone.is_cancel(text)
+
+
+@pytest.mark.parametrize("text", ["Con không về nữa đâu", "Gửi tin nhắn cho mẹ", "Có gì trước mặt"])
+def test_not_cancel(text):
+    assert not phone.is_cancel(text)
+
+
+def test_late_yes_says_question_expired(monkeypatch):
+    phone.set_pending_confirm(DEV, "contact_call", {"contact_name": "em iu"})
+    intent, params, at, action = phone._CONFIRM[DEV]
+    phone._CONFIRM[DEV] = (intent, params, at - phone._CONFIRM_TTL_S - 5, action)
+    reply = _route("Đúng rồi", "chat")
+    assert list(reply.speech) == [final_router.EXPIRED_MESSAGE]
+    assert not phone.has_pending(DEV)
+
+
+def test_answer_after_40s_still_counts():
+    assert phone._CONFIRM_TTL_S >= 60 and phone._PENDING_TTL_S >= 60
+
+
+def test_cancel_escapes_contact_choice():
+    phone.set_contact_question(DEV, contact_names.Question("message_send", {"phone_book": True},
+                                                           ("Mẹ bé iu", "em iu")))
+    reply = _route("Mình không chăng nữa", "message_send")
+    assert list(reply.speech) == ["Đã huỷ."]
+
+
+def test_llm_candidates_unlike_heard_name_are_dropped(monkeypatch):
+    async def tool(messages, tool):
+        return {"contact": "UNKNOWN", "contact_heard": "xà lách", "text": "tối nay về muộn",
+                "candidates": ["CSKH", "Mẹ bé iu", "em iu"]}
+
+    monkeypatch.setattr(phone.llm, "complete_tool", tool)
+    found = asyncio.run(phone.extract_phone_contact("message_send", "Gửi tin nhắn cho xà lách tối nay về muộn", BOOK))
+    assert found["candidates"] == () and found["heard"] == "xà lách"
+
+
+def test_llm_choice_unlike_heard_name_is_only_offered(monkeypatch):
+    async def tool(messages, tool):
+        return {"contact": "em iu", "contact_heard": "xà lách", "candidates": []}
+
+    monkeypatch.setattr(phone.llm, "complete_tool", tool)
+    found = asyncio.run(phone.extract_phone_contact("contact_call", "Gọi cho xà lách", BOOK))
+    assert "contact_name" not in found and found["candidates"] == ("em iu",)
+
+
+def test_unknown_clear_name_reports_not_found(monkeypatch):
+    async def tool(messages, tool):
+        return {"contact": "UNKNOWN", "contact_heard": "chú bảy xà lách", "candidates": []}
+
+    monkeypatch.setattr(phone.llm, "complete_tool", tool)
+    reply = _route("Gọi điện cho chú bảy xà lách", "contact_call")
+    assert list(reply.speech) == ["Không tìm thấy chú bảy xà lách trong danh bạ."]
+    assert not phone.has_contact_question(DEV)
+
+
+def test_sentence_after_dropped_music_confirm_is_not_a_song(monkeypatch):
+    phone.set_pending_confirm(DEV, "music_play", {"song": "một hai ba"})
+    seen = []
+
+    async def lane_a(ctx, d, text, params=None):
+        seen.append(d.intent)
+        return final_router.Reply(intent=d.intent, lane="A")
+
+    async def lane_d(ctx, d, text, params=None):
+        raise AssertionError("không được mở nhạc")
+
+    monkeypatch.setattr(final_router, "_lane_a", lane_a)
+    monkeypatch.setattr(final_router, "_lane_d", lane_d)
+    monkeypatch.setattr(final_router, "_hearfix", lambda ctx, text: asyncio.sleep(0, None))
+    _route("Nợ tiền bao nhiêu năm", "music_play")
+    assert seen == ["chat"]
+
+
+def test_fuzzy_yes_confirms_harmless_music():
+    phone.set_pending_confirm(DEV, "music_play", {"song": "Lạc Trôi"})
+    reply = _route("Năm rồi", "music_play")
+    assert reply.intent == "music_play" and not reply.reprompt
+
+
+def test_press_without_speech_turns_alert_off(monkeypatch):
+    closed = []
+    monkeypatch.setattr(final_router.sessions, "close_device", lambda dev, mode=None: closed.append(mode))
+    assert turn._button_stop({"alerting": True})
+    reply = turn._bypass(DEV, {"alerting": True})
+    assert reply.intent == "alert_off" and reply.cues == ["nav_alert_off"] and closed == ["nav"]
+
+
+def test_noise_em_is_dropped():
+    assert stt_filter.is_noise("Em")

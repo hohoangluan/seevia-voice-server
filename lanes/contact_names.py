@@ -2,6 +2,7 @@
 
 import re
 from dataclasses import dataclass
+from difflib import SequenceMatcher
 
 from pipeline import hearfix
 from services.phone_contacts import Book
@@ -57,6 +58,23 @@ def match(name: str, book: Book | tuple[str, ...]) -> tuple[str, ...]:
         if hits:
             return hits[:3]
     return ()
+
+
+def similar(heard: str, name: str) -> bool:
+    """Tên nghe được có đủ giống tên danh bạ để đưa ra hỏi lại không.
+
+    Lọc ứng viên do LLM đề xuất: kính thật 09/12 nghe đúng "xà lách" mà LLM đưa cả danh bạ ("CSKH hay Mẹ bé iu hay
+    em iu?") — dễ nhắn nhầm người thật. Giống = chung một từ (bỏ xưng hô), viết tắt khớp chữ đầu, hoặc gần âm >= 0,6.
+    """
+    a, b = _sound(heard), _sound(name)
+    if not a or not b:
+        return False
+    if set(a.split()) & set(b.split()):
+        return True
+    initials = "".join(word[0] for word in _plain(heard).split())
+    if len(initials) >= 2 and initials == _plain(name).replace(" ", ""):
+        return True
+    return SequenceMatcher(None, a, b).ratio() >= 0.6
 
 
 def prefixes(name: str, book: Book) -> tuple[str, ...]:

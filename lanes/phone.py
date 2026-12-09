@@ -406,10 +406,15 @@ async def extract_phone_contact(intent: str, text: str, book: phone_contacts.Boo
         if intent == "message_send" and not name_only and body:
             payload["text"] = body
         if chosen in book and chosen != contact_names.UNKNOWN:
-            return {**payload, "contact_name": chosen, "phone_book": True}
+            if not heard or contact_names.similar(heard, chosen):
+                return {**payload, "contact_name": chosen, "phone_book": True}
+            # LLM chọn một tên không giống tên nghe được: không gửi thẳng, hỏi "Ý bạn là … phải không?".
+            logger.info("danh bạ: LLM chọn %r không giống %r -> hỏi lại", chosen, heard)
+            return {**payload, "candidates": (chosen,), "heard": heard, "phone_book": True}
         if chosen == contact_names.UNKNOWN:
             candidates = tuple(dict.fromkeys(
-                name for name in args["candidates"] if isinstance(name, str) and name in book
+                name for name in args["candidates"]
+                if isinstance(name, str) and name in book and heard and contact_names.similar(heard, name)
             ))[:3]
     elif intent == "message_send" and not name_only:
         # The fallback can be uncertain about where a longer name ends. Ask for
@@ -457,7 +462,8 @@ def _extracted_values(intent: str, reply: dict) -> dict:
 
 _PENDING: dict[str, tuple[str, str, float, conversation.PhoneAction | None]] = {}
 _PENDING_LOCK = threading.Lock()
-_PENDING_TTL_S = 60.0
+# Người khiếm thị cần vài chục giây để trả lời là bình thường (kính thật 09/12: "Đúng rồi" sau 40 s bị bỏ).
+_PENDING_TTL_S = 90.0
 
 
 def set_pending(device: str, intent: str) -> None:
@@ -606,9 +612,12 @@ ALERT_ON_QUESTION = "Bạn muốn bật cảnh báo phải không?"
 
 
 _CONFIRM: dict[str, tuple[str, dict, float, conversation.PhoneAction | None]] = {}
-_CONFIRM_TTL_S = 30.0
-_YES_WORDS = {"đúng", "phải", "ừ", "ừm", "có", "ok", "đồng ý", "gọi đi", "được", "vâng", "dạ", "đúng rồi", "phải rồi"}
-_NO_WORDS = {"không", "thôi", "huỷ", "hủy", "sai"}
+_CONFIRM_TTL_S = 90.0
+_YES_WORDS = {"đúng", "phải", "ừ", "ừm", "có", "ok", "đồng ý", "gọi đi", "được", "vâng", "dạ", "đúng rồi", "phải rồi",
+              "rồi", "chính xác", "làm đi", "chuẩn"}
+_NO_WORDS = {"không", "thôi", "huỷ", "hủy", "sai", "không phải", "không cần", "khỏi", "bỏ đi"}
+# Đuôi đi kèm lời đáp ("Đúng vậy", "Có chứ", "Ừ làm luôn"): bỏ trước khi xét, miễn còn lại ít nhất một từ.
+_ANSWER_TAILS = {"vậy", "đi", "luôn", "chứ", "nhé", "nha", "ạ", "à", "mà", "rồi"}
 
 
 def _norm(text: str) -> str:
@@ -621,12 +630,16 @@ def _pure(text: str, words: set[str]) -> bool:
     "có gì trước mặt" KHÔNG phải xác nhận: chỉ khớp đầu câu là bẫy khi người dùng hỏi tiếp.
     """
     norm = _norm(text)
-    if not norm or len(norm.split()) > 3:
+    if not norm or len(norm.split()) > 4:
         return False
     rest = norm
     for phrase in sorted((w for w in words if " " in w), key=len, reverse=True):
-        rest = rest.replace(phrase, " ")
-    return all(w in words for w in rest.split())
+        rest = f" {rest} ".replace(f" {phrase} ", " ")
+    left = rest.split()
+    core = [w for w in left if w not in _ANSWER_TAILS] or left
+    if not left:
+        return True
+    return len(core) <= 3 and all(w in words for w in core)
 
 
 def is_yes(text: str) -> bool:
@@ -635,6 +648,30 @@ def is_yes(text: str) -> bool:
 
 def is_no(text: str) -> bool:
     return _pure(text, _NO_WORDS)
+
+
+# Lời huỷ dài hơn lời đáp "không": "Hủy, không nhắn nữa", "Thôi, bỏ đi", "Không gọi nữa". STT kính thật 09/12 ra
+# "Mình không chăng nữa", "Để xuôi bỏ đi": vẫn còn khung "không … nữa" / "bỏ đi". Chỉ dùng khi đang chờ câu trả lời
+# (chọn người nhận, xác nhận, tên bài/điểm đến); KHÔNG dùng cho lời nhắn ("Con không về nữa" là nội dung SMS).
+_CANCEL = re.compile(
+    r"^(?:\w+ ){0,2}(?:huỷ|hủy|thôi|bỏ đi|bỏ qua|dừng lại|khỏi)\b"
+    r"|\b(?:huỷ|hủy)(?: bỏ| lệnh| đi)?\b"
+    r"|\bbỏ đi$"
+    r"|\bkhông (?:\w+ )?nữa$"
+)
+
+
+def is_cancel(text: str) -> bool:
+    norm = _norm(text)
+    return bool(norm) and (is_no(text) or (len(norm.split()) <= 6 and _CANCEL.search(norm) is not None))
+
+
+# Lời "có" bị STT nghe méo nhưng còn đuôi xác nhận ("Đúng rồi" -> "Năm rồi", "Đúng vậy" -> "Chúng vậy"). Chỉ dùng
+# cho lệnh vô hại/đảo ngược được (cảnh báo, dừng, mở nhạc, chỉ đường), không cho gọi/nhắn người khác.
+def is_fuzzy_yes(text: str) -> bool:
+    words = _norm(text).split()
+    return len(words) == 2 and words[1] in {"rồi", "vậy"} and words[0] not in _NO_WORDS and words[0] not in {
+        "xong", "hết", "muộn", "trễ", "mệt", "chết", "thế"}
 
 
 # Đuôi lịch sự của lời đáp ("Vâng ạ", "Được nhé"): bỏ đi trước khi xét có phải lời đáp trống không.
@@ -661,6 +698,25 @@ def has_pending(device: str) -> bool:
             (_BODY.get(device), 1, _BODY_TTL_S),
         )
     return any(item is not None and now - item[at] <= ttl for item, at, ttl in checks)
+
+
+_EXPIRED_KEEP_S = 600.0
+
+
+def expired_question(device: str) -> str | None:
+    """Intent của câu hỏi đã quá hạn chờ (còn trong sổ, chưa quá 10 phút), không lấy ra. Để nói rõ "đã hết hạn"
+    thay vì "Mình chưa hỏi gì cả" khi người dùng trả lời muộn."""
+    now = time.monotonic()
+    with _PENDING_LOCK:
+        checks = (
+            (_CONFIRM.get(device), 2, _CONFIRM_TTL_S),
+            (_PENDING.get(device), 2, _PENDING_TTL_S),
+            (_BODY.get(device), 1, _BODY_TTL_S),
+        )
+    for item, at, ttl in checks:
+        if item is not None and ttl < now - item[at] <= _EXPIRED_KEEP_S:
+            return item[0] if isinstance(item[0], str) else "message_send"
+    return None
 
 
 def set_pending_confirm(device: str, intent: str, params: dict) -> None:
@@ -703,7 +759,7 @@ def _fold(text: str) -> str:
 
 _BODY: dict[str, tuple[dict, float, conversation.PhoneAction | None]] = {}
 _CONTACT_QUESTIONS: dict[str, tuple[contact_names.Question, float, conversation.PhoneAction | None]] = {}
-_BODY_TTL_S = 60.0
+_BODY_TTL_S = 90.0
 
 
 def clear_pending(device: str) -> None:

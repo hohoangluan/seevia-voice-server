@@ -119,9 +119,11 @@ CANCELLED_MESSAGE = "Đã huỷ."
 KEEP_MESSAGE = "Vẫn giữ nguyên."
 ALERT_CHOICE = "Bạn muốn bật hay tắt cảnh báo?"
 ALERT_ALREADY_OFF = "Cảnh báo đang tắt rồi"
+# Trả lời muộn hơn hạn chờ: nói rõ lệnh đã bỏ, đừng nói như chưa từng hỏi (kính thật 09/12).
+EXPIRED_MESSAGE = "Câu hỏi trước đã hết hạn. Bạn nói lại lệnh nhé."
 STATIC_SPEECH: tuple[str, ...] = (
     NO_LIVE_MESSAGE, NO_QUESTION_MESSAGE, CANCELLED_MESSAGE, KEEP_MESSAGE, phone.ALERT_ON_QUESTION,
-    ALERT_CHOICE, ALERT_ALREADY_OFF,
+    ALERT_CHOICE, ALERT_ALREADY_OFF, EXPIRED_MESSAGE,
     *phone.STOP_QUESTIONS.values(),
     *read_money.STATIC_SPEECH,
 )
@@ -168,6 +170,25 @@ _STOP_WITHOUT_OBJECT = re.compile(r"(?:tắt|dừng|ngừng)(?: (?:lại|ngay))?
 # ("Bật" -> "Mát/Mất/Một/Bịt/Luật", "Tắt" -> "Tắc/Tất"). Họ "tắt" xét trước; ngoài hai họ thì hỏi như lượt mới.
 _ALERT_CHOICE_OFF = re.compile(r"(?:tắt|tắc|tất|tát|tạt|tặc|ngắt|dừng|ngừng|thôi|không|đừng)(?: (?:đi|lại|ngay|ạ|nhé|nha))?")
 _ALERT_CHOICE_ON = re.compile(r"(?:bật|bậc|bạt|bặt|bất|bắt|bịt|mất|mát|mật|một|mở|luật)(?: (?:lên|đi|lại|ngay|ạ|nhé|nha))?")
+# Lệnh vô hại, đảo ngược được: trả lời câu "... phải không?" bằng chính lệnh đó (nói lại "tắt cảnh báo") hoặc
+# bằng động từ ("Có, tắt đi") cũng là đồng ý. Kính thật 09/12: hỏi lại "tắt cảnh báo phải không?" 4 lượt liền.
+_REPEAT_CONFIRMS = _ALERTS | set(phone.STOP_QUESTIONS)
+_CONFIRM_VERB = {
+    "alert_off": re.compile(r"(?:(?:có|ừ|đúng|vâng|ok) )?(?:tắt|tắc|tất|tát|ngắt|dừng|ngừng)(?: \w+){0,3}"),
+    "alert_on": re.compile(r"(?:(?:có|ừ|đúng|vâng|ok) )?(?:bật|mở)(?: \w+){0,3}"),
+    "nav_stop": re.compile(r"(?:(?:có|ừ|đúng|vâng|ok) )?(?:dừng|tắt|ngừng)(?: \w+){0,3}"),
+    "music_stop": re.compile(r"(?:(?:có|ừ|đúng|vâng|ok) )?(?:tắt|dừng|ngừng)(?: \w+){0,3}"),
+}
+# STT méo lời đáp "có" vẫn còn đuôi "rồi/vậy": chỉ nhận cho lệnh không liên lạc ai, không tốn tiền.
+_FUZZY_CONFIRMS = _REPEAT_CONFIRMS | {"music_play", "nav_start"}
+# Câu hỏi xác nhận vừa bị bỏ (lời đáp không phải có/không): bộ phân loại hay kéo câu sau về chính lệnh đó vì ngữ
+# cảnh ("Đây là tờ tiền bao nhiêu" -> "Mở bài Nợ tiền bao nhiêu năm phải không?"). Chỉ giữ lệnh đó khi câu có động
+# từ/danh từ của lệnh.
+_EXPLICIT_COMMAND = {
+    "music_play": re.compile(r"\b(?:mở|phát|bật|nghe|chơi|bài|nhạc|ca khúc)\b", re.I),
+    "nav_start": re.compile(r"\b(?:chỉ đường|dẫn đường|đường (?:đến|tới|đi)|đi (?:đến|tới)|đến|tới)\b", re.I),
+    "ride_quote": re.compile(r"\b(?:xe|grab|taxi|đặt|gọi xe|kêu xe)\b", re.I),
+}
 _NAV_STOP_SOUND = re.compile(r"(?:dung (?:dan|chi) duong|tin gan duong|phim ngan duong)(?: (?:lai|di|ngay))?")
 _RIDE_CANCEL_SOUND = re.compile(r"(?:huy chuyen (?:do(?: xem)?|xe)|quy truoc do xem)(?: (?:di|ngay))?")
 _NO_MORE_MUSIC = re.compile(
@@ -261,9 +282,17 @@ async def _route_alert(ctx: TurnContext, d: Decision, text: str) -> Reply | None
             return Reply(speech=[ALERT_ALREADY_OFF], intent="alert_off", lane="C")
         if starts_off:
             return await _lane_c(ctx, Decision("alert_off"), text)
+    if alerting and d.intent != "chat" and not conflict:
+        # Đang bật mà nghe mơ hồ về cảnh báo: chỉ có một việc làm được là tắt. Tắt luôn (kính phát cue "đã tắt", nói
+        # "bật cảnh báo" là bật lại) thay vì hỏi "tắt phải không?" (kính thật 09/12: kẹt 4 lượt không tắt được).
+        return await _lane_c(ctx, Decision("alert_off"), text)
     if alerting and d.intent != "chat":
         phone.set_pending_confirm(ctx.device, "alert_off", {})
         return Reply(speech=[phone.STOP_QUESTIONS["alert_off"]], intent="alert_off", lane="C", reprompt=["confirm"])
+    if not alerting and not conflict and not unclear_off:
+        # Cảnh báo đang tắt thì "… cảnh báo" mơ hồ chỉ có một nghĩa làm được: bật. Vô hại, đảo ngược được, kính bíp
+        # báo đã bật — hỏi "bật hay tắt?" chỉ làm kẹt (kính thật 09/12: 3 lượt "Xuân/Vẫn cảnh báo" đều bị hỏi lại).
+        return await _lane_c(ctx, Decision("alert_on"), text)
     intent = "alert_off" if unclear_off else d.intent if d.intent in _ALERTS else "alert_on"
     return Reply(speech=[ALERT_CHOICE], intent=intent, lane="C", reprompt=["clarify_alert"])
 
@@ -505,6 +534,11 @@ def _trusted(d: Decision) -> bool:
 # Lệnh chạy thẳng sau câu đọc lại + cửa sổ huỷ, không hỏi "phải không?" (người dùng chốt 08/12): nhạc (phát nhầm thì
 # dừng), khẩn cấp (không được chậm), nhắn tin (đọc nguyên nội dung trước khi gửi).
 _DIRECT_INTENTS = {"music_play", "emergency_call", "message_send"}
+# Lệnh nhầm cũng không hại ai (chỉ mở ứng dụng trên máy người dùng, nói "dừng"/"bài khác" là xong; Grab còn chờ
+# xác nhận chuyến): làm luôn sau câu đọc lại, không hỏi "phải không?" dù bộ phân loại kém chắc hay luật từ khoá.
+# Người dùng chốt 09/12: hỏi đi hỏi lại khó chịu hơn làm nhầm một lệnh vô hại. Chỉ gọi/nhắn/khẩn cấp/xác nhận chuyến
+# xe còn hỏi.
+_HARMLESS_INTENTS = {"music_play", "nav_start", "ride_quote"}
 _STARTS_NEGATED = re.compile(r"^\s*(?:đừng|không|khỏi|thôi)\b")
 _NOT_AN_EMERGENCY = re.compile(r"\b(?:đừng|không cần|khỏi|chưa cần|không phải|nếu|giả sử|khi nào)\b")
 
@@ -595,25 +629,28 @@ def _fire_after_readback(ctx: TurnContext, intent: str, text: str, params: dict,
     return line, arm
 
 
+def alert_off_now(device: str) -> Reply:
+    """Tắt cảnh báo vật cản ngay (lời nói "tắt cảnh báo" hoặc bấm không nói khi đang bật)."""
+    usage_sessions.close_kind(device, "alert_mode", "user_off")
+    sessions.close_device(device, "nav")
+    from live import device_session  # nhập muộn: device_session nhập pipeline
+
+    held = device_session.session_for(device)
+    if held is not None:
+        held.drop_suspended_nav()  # nav đang bị OCR tạm dừng: người dùng đã tắt, đừng bật lại
+    return Reply(cues=["nav_alert_off"], intent="alert_off", lane="C")
+
+
 async def _lane_c(ctx: TurnContext, d: Decision, text: str, params: dict | None = None) -> Reply:
     if ctx.single_shot and d.intent == "alert_on":
         return Reply(speech=[NO_LIVE_MESSAGE], intent=d.intent, lane="C")
     if d.intent == "alert_off":
-        usage_sessions.close_kind(ctx.device, "alert_mode", "user_off")
-        sessions.close_device(ctx.device, "nav")
-        from live import device_session  # nhập muộn: device_session nhập pipeline
-
-        held = device_session.session_for(ctx.device)
-        if held is not None:
-            held.drop_suspended_nav()  # nav đang bị OCR tạm dừng: người dùng đã tắt, đừng bật lại
-        return Reply(cues=["nav_alert_off"], intent=d.intent, lane="C")
+        return alert_off_now(ctx.device)
     # Làn C chỉ còn cảnh báo vật cản; dẫn đường (nav_start/nav_stop) là hành động điện thoại ở làn D.
     session = ctx.prewarmer.session("nav")  # alert_on
     return Reply(cues=["nav_alert_on"], live="nav", live_token=session.token, intent=d.intent, lane="C")
 
 
-# Token cuối tên ca sĩ có thể yếu hơn khi cắt VAD. Tra khớp tên và ca sĩ ở AB vẫn bắt buộc.
-_SONG_MIN_TOKEN_CONFIDENCE = 0.5
 # AB tra Spotify tối đa 1,2 s; p50 đo thật 455 ms (09/12). Lỡ trần thì phải hỏi lại cả lượt (~4 s).
 _SONG_MATCH_TIMEOUT_S = 1.5
 
@@ -656,7 +693,7 @@ def _ask_contact(ctx: TurnContext, question: contact_names.Question) -> Reply:
 
 async def _reply_to_contact(ctx: TurnContext, question: contact_names.Question, text: str) -> Reply:
     intent = question.intent
-    if phone.is_no(text):
+    if phone.is_no(text) or phone.is_cancel(text):
         return Reply(speech=["Đã huỷ."], intent=intent, lane="D", outcome="cancelled")
     book = phone_contacts.cached(ctx.device)
     params = question.params
@@ -693,7 +730,9 @@ def _resolve_phone_contact(ctx: TurnContext, intent: str, params: dict) -> Reply
         choices = tuple(dict.fromkeys(tails))[:3]
         return _ask_contact(ctx, contact_names.Question(intent, params, number_tails=choices))
     candidates = tuple(name for name in params.get("candidates", ()) if book is not None and name in book)
-    if not candidates and params.get("name_retried"):
+    # Nghe rõ một tên mà danh bạ không có ai giống: báo không tìm thấy ngay. Hỏi "nói lại tên" thì câu sau (thường là
+    # lệnh mới) bị nuốt làm tên (kính thật 09/12: "Không tìm thấy Cho xà lách là tối nay").
+    if not candidates and (params.get("name_retried") or (book is not None and params.get("heard"))):
         heard = params.get("heard") or "người này"
         return Reply(speech=[f"Không tìm thấy {heard} trong danh bạ."], intent=intent, lane="D",
                      outcome="failed", error_code="CONTACT_NOT_FOUND")
@@ -725,18 +764,10 @@ async def _lane_d(ctx: TurnContext, d: Decision, text: str, params: dict | None 
         song = params.get("song")
         if not music.names_a_song(song):
             return _ask_song(ctx)
-        score_title = getattr(ctx, "song_confidence", None)
-        if score_title is not None:
-            confirmed = d.source == "confirmed"
-            if not confirmed and (
-                not (_trusted(d) or _direct(d, text))
-                or (score_title(song) or 0) < _SONG_MIN_TOKEN_CONFIDENCE
-            ):
-                return _ask_back(ctx, d, params, "D")
+        if getattr(ctx, "song_confidence", None) is not None:
+            # Không hỏi "Mở bài … phải không?" nữa (09/12): phát nhầm thì người dùng nói bài khác/dừng. Không khớp
+            # Spotify thì để Android tìm; điện thoại xác nhận bài thật trước khi câu kết quả nói "đang phát".
             uri = await _match_song(song)
-            if uri is None and not confirmed:
-                return _ask_back(ctx, d, params, "D")
-            # A confirmed but unmatched title can be searched by Android, which verifies playback.
             params = {**params, "spotify_uri": uri or f"spotify:search:{quote(song)}"}
     slot = phone.SLOT.get(intent)
     if slot and not params.get(slot):
@@ -754,7 +785,8 @@ async def _lane_d(ctx: TurnContext, d: Decision, text: str, params: dict | None 
         # music_stop / music_volume: không nguy hiểm, chạy ngay như cũ.
         return Reply(speech=phone.speech(intent, text, params), intent=intent, lane="D", params=params,
                      private_speech=intent == "message_read")
-    if not (known_contact or _trusted(d) or _direct(d, text) or d.source == "stateful-ride-cancel"):
+    harmless = intent in _HARMLESS_INTENTS and not _STARTS_NEGATED.search(text)
+    if not (known_contact or harmless or _trusted(d) or _direct(d, text) or d.source == "stateful-ride-cancel"):
         return _ask_back(ctx, d, params, "D")
     fired = _fire_after_readback(ctx, intent, text, params)
     if fired is None:
@@ -891,14 +923,29 @@ async def route(ctx: TurnContext, d: Decision, text: str) -> Reply:
         # Không phải một lần dùng (lệnh vừa huỷ đã được đếm ở lượt của nó).
         if pending_action.take_recent_cancel(ctx.device) and phone.is_no(text):
             return Reply(speech=[CANCELLED_MESSAGE], intent="chat", lane="A", counted=False)
+        expired = phone.expired_question(ctx.device)
+        if expired is not None:
+            phone.clear_pending(ctx.device)
+            logger.info("lời đáp tới sau hạn chờ câu hỏi %s", expired)
+            return Reply(speech=[EXPIRED_MESSAGE], intent=expired, lane=Decision(expired).lane, outcome="cancelled")
         logger.info("lời đáp có/không không có câu hỏi chờ")
         return Reply(speech=[NO_QUESTION_MESSAGE], intent="chat", lane="A", counted=False)
 
     # Lượt trước hỏi "... phải không?": câu này là có/không.
     confirm = phone.take_pending_confirm(ctx.device)
+    dropped_confirm = None
     if confirm is not None:
         intent, params = confirm
-        if phone.is_yes(text):
+        answer = " ".join(re.sub(r"[^\w\s]", " ", text.lower()).split())
+        yes = (
+            phone.is_yes(text)
+            or (intent in _REPEAT_CONFIRMS and (d.intent == intent or bool(
+                _CONFIRM_VERB.get(intent) and _CONFIRM_VERB[intent].fullmatch(answer))))
+            or (intent in _FUZZY_CONFIRMS and phone.is_fuzzy_yes(text))
+        )
+        if yes and not phone.is_yes(text):
+            logger.info("nhận '%s' là đồng ý cho %s", text, intent)
+        if yes:
             ctx.cancel_speculation()
             d = Decision(intent, source="confirmed", backend="gemma", confidence=1.0)
             if intent in _ALERTS:
@@ -906,12 +953,18 @@ async def route(ctx: TurnContext, d: Decision, text: str) -> Reply:
             if intent in phone.STOP_QUESTIONS:
                 return await _lane_d(ctx, d, text)
             return await _lane_d(ctx, d, text, params)
-        if phone.is_no(text):
+        if phone.is_no(text) or phone.is_cancel(text):
             ctx.cancel_speculation()
             if intent in phone.STOP_QUESTIONS or intent in _ALERTS:
                 return Reply(speech=[KEEP_MESSAGE], intent=intent, lane=Decision(intent).lane, outcome="cancelled")
             return Reply(speech=["Đã huỷ."], intent=intent, lane="D", outcome="cancelled")
         # Câu khác: bỏ lệnh chờ, xử lý như lượt mới.
+        dropped_confirm = intent
+    if (dropped_confirm is not None and d.intent == dropped_confirm and dropped_confirm in _EXPLICIT_COMMAND
+            and not _EXPLICIT_COMMAND[dropped_confirm].search(text)):
+        logger.info("bỏ %s: câu sau câu hỏi xác nhận không có lệnh rõ -> chat", dropped_confirm)
+        phone.clear_pending(ctx.device)
+        d = replace(d, intent="chat", needs_web=False, source="model")
 
     if d.source != "keyword-chat":
         alert = await _route_alert(ctx, d, text)
@@ -950,7 +1003,7 @@ async def route(ctx: TurnContext, d: Decision, text: str) -> Reply:
 
     # Lượt trước hỏi "Bạn muốn đi đâu?": câu này chính là câu trả lời.
     pending = phone.take_pending(ctx.device)
-    if pending is not None and phone.is_no(text):
+    if pending is not None and phone.is_cancel(text):
         ctx.cancel_speculation()
         return Reply(speech=[CANCELLED_MESSAGE], intent=pending[0], lane="D", outcome="cancelled")
     if pending is not None and (d.intent == pending[0] or (slot_reply and d.source != "keyword-chat")):
@@ -982,10 +1035,11 @@ async def route(ctx: TurnContext, d: Decision, text: str) -> Reply:
 
     stop = _dropped_stop(ctx, d, text)
     if stop is not None:
+        # Tên chức năng đang chạy mà thiếu động từ ("Dẫn đường", "Nhạc"): dừng luôn, không hỏi lại (09/12). Dừng nhầm
+        # thì nói lại lệnh mở.
         ctx.cancel_speculation()
-        phone.set_pending_confirm(ctx.device, stop, {})
-        logger.info("thiếu động từ khi việc đang chạy: hỏi lại %s", stop)
-        return Reply(speech=[phone.ask_confirm(stop, {})], intent=stop, lane=Decision(stop).lane, reprompt=["confirm"])
+        logger.info("thiếu động từ khi việc đang chạy: dừng luôn %s", stop)
+        return await _lane_d(ctx, Decision(stop, source="confirmed", backend="gemma", confidence=1.0), text)
     if (d.intent == "chat" and not d.needs_web and conversation.is_followup(d.followup)
             and _CONTINUE_SCENE.fullmatch(text.strip()) and ctx.capture is not None
             and ctx.capture.book.latest_image() is not None

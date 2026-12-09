@@ -108,7 +108,7 @@ def test_same_name_requires_masked_number_tail(route_phone):
 
 @pytest.mark.parametrize("chosen", ["UNKNOWN", "Tên bịa"])
 @pytest.mark.parametrize("retry", ["em iu", "Lan"])
-def test_unknown_or_hallucinated_name_keeps_intent_for_one_retry(route_phone, monkeypatch, chosen, retry):
+def test_unknown_or_hallucinated_name_says_not_found(route_phone, monkeypatch, chosen, retry):
     route, sent = route_phone
 
     async def tool(messages, tool):
@@ -121,14 +121,12 @@ def test_unknown_or_hallucinated_name_keeps_intent_for_one_retry(route_phone, mo
     monkeypatch.setattr(phone.llm, "complete_tool", tool)
 
     async def check():
-        question = await route("gọi Lan", "contact_call")
-        assert list(question.speech) == ["Mình chưa rõ bạn muốn gọi ai, bạn nói lại tên giúp mình?"]
+        # Nghe rõ tên mà danh bạ không có: báo ngay, không hỏi "nói lại tên" (câu sau từng bị nuốt làm tên, 09/12).
+        answer = await route("gọi Lan", "contact_call")
+        assert list(answer.speech) == ["Không tìm thấy Lan trong danh bạ."]
         assert sent == []
-        answer = await route(retry)
-        if retry == "Lan":
-            assert list(answer.speech) == ["Không tìm thấy Lan trong danh bạ."]
-            assert sent == []
-        else:
+        if retry == "em iu":
+            await route(f"gọi {retry}", "contact_call")
             assert sent == [("contact_call", {"contact_name": "em iu", "phone_book": True})]
 
     asyncio.run(check())

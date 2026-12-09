@@ -75,14 +75,15 @@ def label(intent, **kwargs):
     return Decision(intent, source="model", backend="clef", confidence=0.99, **kwargs)
 
 
-def test_n21_missing_alert_verb_always_asks(ctx):
-    for alerting, prompt in ((False, "Bạn muốn bật hay tắt cảnh báo?"),
-                            (True, "Bạn muốn tắt cảnh báo phải không?")):
-        ctx.device_state["alerting"] = alerting
-        reply = asyncio.run(final_router.route(ctx, label("alert_on"), "Cảnh báo vật cản"))
-        assert list(reply.speech) == [prompt]
-        assert reply.lane == "C" and reply.live is None
-    ctx.prewarmer.session.assert_not_called()
+def test_n21_missing_alert_verb_does_the_only_possible_switch(ctx, monkeypatch):
+    # 09/12: thiếu động từ thì làm việc duy nhất làm được (đang tắt -> bật, đang bật -> tắt), không hỏi lại.
+    monkeypatch.setattr(final_router.sessions, "close_device", Mock())
+    ctx.device_state["alerting"] = False
+    reply = asyncio.run(final_router.route(ctx, label("alert_on"), "Cảnh báo vật cản"))
+    assert reply.live == "nav" and reply.cues == ["nav_alert_on"]
+    ctx.device_state["alerting"] = True
+    reply = asyncio.run(final_router.route(ctx, label("alert_on"), "Cảnh báo vật cản"))
+    assert reply.live is None and reply.cues == ["nav_alert_off"]
 
 
 @pytest.mark.parametrize("text", [
@@ -100,11 +101,9 @@ def test_n22_negation_and_conflict_never_enable(ctx, text):
 
 
 def test_n22_decision_off_idle_without_verb(ctx):
-    # Thiếu động từ: không khẳng định chiều nào (STT hay nghe "Bật" thành "Mất"), hỏi lại.
+    # Đang tắt, thiếu động từ: chỉ bật được -> bật luôn (vô hại, bíp báo đã bật).
     reply = asyncio.run(final_router.route(ctx, label("alert_off"), "Cảnh báo"))
-    assert list(reply.speech) == [final_router.ALERT_CHOICE]
-    assert reply.live is None
-    ctx.prewarmer.session.assert_not_called()
+    assert reply.live == "nav" and reply.cues == ["nav_alert_on"]
 
 
 def test_n22_contextual_stop_clears_active_alert(ctx, monkeypatch):
@@ -268,10 +267,9 @@ def test_e2e09_fuzzy_alert_does_not_override_qualifiers(ctx, lanes, text):
     assert reply.live is None
 
 
-def test_e2e09_chat_about_unspecified_alert_asks_direction(ctx, lanes):
+def test_e2e09_chat_about_unspecified_alert_turns_it_on(ctx, lanes):
     reply = asyncio.run(final_router.route(ctx, label("chat"), "Chế độ cảnh báo chướng ngại vật"))
-    assert reply.speech == [final_router.ALERT_CHOICE]
-    assert reply.live is None and reply.reprompt == ["clarify_alert"]
+    assert reply.live == "nav" and reply.cues == ["nav_alert_on"]
     lanes["a"].assert_not_awaited()
 
 

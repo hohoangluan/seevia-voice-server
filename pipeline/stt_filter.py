@@ -20,6 +20,8 @@ import config
 NOISE_WORDS = frozenset({
     "đây", "đấy", "đó", "này", "nè", "kia", "và", "ờ", "ơ", "à", "a", "ạ", "ê", "hả", "hử",
     "thì", "là", "mà", "trong", "của",
+    # "Em" bịa từ ồn quán (kính thật 09/12) -> "Bạn muốn nhắn tin?"; khớp gần "em iu" là nhắn nhầm người thật.
+    "em",
 })
 _MAX_NOISE_WORDS = 2
 # Với nhạc nền E2E, Silero giữ hơn 2 giây audio nhưng Zipformer chỉ ra “Ừ” (-3,05).

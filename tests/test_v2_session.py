@@ -533,12 +533,12 @@ def test_session_idle_budget_and_peer_close_reason(caplog):
 
 def test_e2e09_cancel_discards_alert_choice(world):  # noqa: F811
     rec, labels, _ = world
-    labels["cảnh báo"] = clef.ClefResult("chat", 0.99)
+    labels["bật hay tắt cảnh báo"] = clef.ClefResult("chat", 0.99)
     labels["bật"] = clef.ClefResult("chat", 0.99)
     with client.websocket_connect("/v2/session") as ws:
         _hello(ws, device="s1-cancel-alert")
         assert json.loads(ws.receive_text())["t"] == "hello_ok"
-        rec.text = "CẢNH BÁO"
+        rec.text = "BẬT HAY TẮT CẢNH BÁO"  # "Cảnh báo" trơ nay bật luôn (09/12); câu mâu thuẫn mới còn hỏi
         _send_turn(ws, "ask-alert")
         reply, _, _ = _recv_until_end(ws, "ask-alert")
         assert reply["live"] is None

@@ -30,10 +30,11 @@ def test_generic_song_prompts_for_title(ctx, text):
     assert reply.on_audio_start is None
 
 
+# 09/12: không hỏi lại tên bài nữa. Khớp được Spotify thì gửi URI, không khớp thì để Android tìm (vẫn xác nhận bài thật).
 @pytest.mark.parametrize(("score", "uri", "direct"), [
-    (0.25, "spotify:track:123", False),
-    (0.99, None, False),
-    (0.54, "spotify:track:123", True),  # weakest token in the recorded clear title after VAD
+    (0.25, "spotify:track:123", True),
+    (0.99, None, True),
+    (0.54, "spotify:track:123", True),
     (0.99, "spotify:track:123", True),
 ])
 def test_named_track_needs_clear_title_and_catalog(ctx, monkeypatch, score, uri, direct):
@@ -49,7 +50,7 @@ def test_named_track_needs_clear_title_and_catalog(ctx, monkeypatch, score, uri,
     ))
     if direct:
         assert reply.on_audio_start is not None
-        assert reply.params["spotify_uri"] == uri
+        assert reply.params["spotify_uri"] == (uri or "spotify:search:L%E1%BA%A1c%20Tr%C3%B4i")
     else:
         assert list(reply.speech) == ["Mở bài Lạc Trôi phải không?"]
         assert reply.on_audio_start is None

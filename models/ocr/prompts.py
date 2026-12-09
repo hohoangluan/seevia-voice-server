@@ -25,12 +25,10 @@ _COMMON = (
 )
 
 _NORMAL = _COMMON + (
-    "Đọc toàn bộ chữ trong ảnh, mỗi chữ đúng một lần. Chữ tiếng Việt thì đọc nguyên văn, không diễn đạt lại. "
-    "Chữ nước ngoài (tiếng Anh, Hàn, Trung...) thì BẮT BUỘC dịch sang tiếng Việt tự nhiên và chỉ nói bản dịch, "
-    "không nói bản gốc, không thêm nhãn \"Dịch:\". Ví dụ: \"OPEN 24 HOURS\" -> \"Mở cửa 24 giờ\"; "
-    "\"CAUTION: WET FLOOR\" -> \"Cẩn thận, sàn ướt\"; \"Please use the stairs\" -> \"Vui lòng đi cầu thang bộ\". "
-    "Riêng tên thương hiệu, nhãn hàng, tên riêng và mã số thì giữ nguyên, không dịch: "
-    "\"Samsung WARRANTY 12 MONTHS\" -> \"Samsung, bảo hành 12 tháng\". "
+    "Đọc toàn bộ chữ NHÌN THẤY RÕ trong ảnh, mỗi chữ đúng một lần. Chữ tiếng Việt thì đọc nguyên văn, không diễn đạt lại. "
+    "Chữ nước ngoài nhìn thấy rõ (tiếng Anh, Hàn, Trung...) thì dịch sang tiếng Việt tự nhiên và chỉ nói bản dịch, "
+    "không nói bản gốc, không thêm nhãn \"Dịch:\". Riêng tên thương hiệu, nhãn hàng, tên riêng và mã số thì giữ "
+    "nguyên, không dịch. Không nhìn rõ chữ thì không dịch, không đoán, không nghĩ ra chữ cho hợp cảnh. "
     "Con số cứ viết bằng chữ số (máy đọc sẽ tự đọc thành lời). Không đọc lại nội dung lần hai."
 )
 

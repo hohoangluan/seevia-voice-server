@@ -155,3 +155,14 @@ def test_hedge_off_sends_no_tail(monkeypatch):
 
 async def _drain(agen):
     return [p async for p in agen]
+
+
+def test_low_grade_hedges_even_when_model_dropped_the_digits(monkeypatch):
+    """Số mờ bị bỏ khỏi lời đọc: model vẫn chấm thấp -> phải báo, không im lặng (Sol-b E2E 09/12)."""
+    text, _ = _read_alt(monkeypatch, ["GIÁ BÁN\n[[chắc: 20]]"], "alt-dropped")
+    assert text.startswith("GIÁ BÁN") and ocr_live.DIGIT_HEDGE in text and "[[" not in text
+
+
+def test_high_grade_without_digits_does_not_hedge(monkeypatch):
+    text, _ = _read_alt(monkeypatch, ["Nhà thuốc Long Châu.\n[[chắc: 100]]"], "alt-nodigit-hi")
+    assert ocr_live.DIGIT_HEDGE not in text

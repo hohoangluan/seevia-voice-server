@@ -52,7 +52,8 @@ CONF_TAIL = (
     "\n\nSau khi đọc xong, nếu nội dung có con số (giá, số điện thoại, ngày giờ, mã, số nhà, số phòng), thêm MỘT dòng "
     "cuối đúng dạng [[chắc: N]]. N từ 0 đến 100 là bạn chắc bao nhiêu phần trăm rằng MỌI con số đã đọc đúng từng chữ "
     "số; chữ số mờ, nhỏ, bị che hoặc phân vân giữa hai chữ số (3/8, 1/7, 0/6) thì cho N thấp. "
-    "Không có con số thì không thêm dòng này."
+    "Nếu trong ảnh có con số mà bạn bỏ qua không đọc vì không rõ, vẫn thêm dòng này với N thấp (dưới 50). "
+    "Ảnh không có con số nào thì không thêm dòng này."
 )
 _CONF_RE = re.compile(r"\[\[[^\d\]]*(\d{1,3})")
 STATIC_SPEECH: tuple[str, ...] = (EXIT_READ, EXIT_MONEY, READ_FAILED)
@@ -164,7 +165,7 @@ async def read_image(jpeg: bytes, mode: str, device: str) -> AsyncIterator[str]:
     if hedge and digit_probs and min(digit_probs) < config.OCR_DIGIT_HEDGE_PROB:
         logger.info("đọc chữ: chữ số kém chắc (p min %.3f) -> cảnh báo", min(digit_probs))
         yield " " + DIGIT_HEDGE
-    elif hedge and not got_logprobs[0] and any(c.isdigit() for c in text):
+    elif hedge and not got_logprobs[0] and (any(c.isdigit() for c in text) or conf[0] is not None):
         # Nhánh không trả logprobs (Gemini qua 9router): model tự chấm độ chắc ở dòng cuối. Thiếu dòng đó (model
         # bỏ qua lời dặn) = không biết chữ số chắc đến đâu -> vẫn cảnh báo.
         if conf[0] is None or conf[0] < config.OCR_ALT_MIN_CONF:

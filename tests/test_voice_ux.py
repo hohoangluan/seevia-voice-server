@@ -214,3 +214,12 @@ def test_phone_never_answering_ends_with_the_timeout_line(monkeypatch):
 def test_stop_alert_keyword_rule_survives_stt_near_misses(text):
     from pipeline.intent_early import keyword_rule
     assert keyword_rule(text)[0] == "alert_off"
+
+
+@pytest.mark.parametrize("operation", ["contact_sms", "contact_call", "emergency_call"])
+def test_sim_actions_wait_longer_before_the_still_working_line(monkeypatch, operation):
+    """Điện thoại thật gửi SMS qua SIM mất ~2,7 s (09/12): mốc 2 s chung làm kính nói 'vẫn đang làm' rồi 0,7 s sau 'Đã gửi'."""
+    monkeypatch.setattr(config, "VISIONCARE_FAST_ACTION_SECONDS", 0.05)
+    monkeypatch.setattr(config, "VISIONCARE_SIM_ACTION_SECONDS", 4.0)
+    assert action_flow.fast_budget(operation) == 4.0
+    assert action_flow.fast_budget("music_stop") == 0.05

@@ -18,6 +18,7 @@ from tests.test_v2_session import _recv_result_reply, _recv_until_end, _send_tur
 def srig(rig, monkeypatch):  # noqa: F811
     """`rig` ở kênh SIM, handler thật, TTS ghi lại câu đọc, Gemma trích tham số theo `rig.extract`."""
     monkeypatch.setattr(config, "VISIONCARE_FAST_ACTION_SECONDS", 0.1)
+    monkeypatch.setattr(config, "VISIONCARE_SIM_ACTION_SECONDS", 0.1)
     phone._BODY.clear()
     spoken: list[str] = []
     extract: dict = {"contact_name": "em iu", "text": ""}

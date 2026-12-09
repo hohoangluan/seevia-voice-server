@@ -301,6 +301,8 @@ VISIONCARE_MUSIC_RESULT_TIMEOUT_SECONDS = float(
     get("VISIONCARE_MUSIC_RESULT_TIMEOUT_SECONDS", "13")
 )
 VISIONCARE_FAST_ACTION_SECONDS = float(get("VISIONCARE_FAST_ACTION_SECONDS", "2.0"))
+# Gọi/nhắn/khẩn cấp qua SIM: điện thoại thật gửi SMS ~2,7 s (09/12), nên chờ lâu hơn trước câu "vẫn đang làm".
+VISIONCARE_SIM_ACTION_SECONDS = float(get("VISIONCARE_SIM_ACTION_SECONDS", "4.0"))
 VISIONCARE_CALLBACK_TOKEN = get("VISIONCARE_CALLBACK_TOKEN", "")
 # Mạng được phép gọi `/internal/action-results`. Mặc định chỉ loopback (chạy cả
 # hai server trên cùng máy). Chạy Docker thì backend nằm ở container khác nên

@@ -41,6 +41,14 @@ NO_PHONE_CONNECTION = "Không kết nối được với điện thoại."
 
 # Sau mốc SLO mà điện thoại chưa báo: nói một lần rồi vẫn chờ kết quả thật (xem `run_action`).
 _STILL_WORKING = "Điện thoại vẫn đang làm, có kết quả mình sẽ báo."
+_SIM_ACTIONS = frozenset({"contact_sms", "contact_call", "emergency_call"})
+
+
+def fast_budget(operation: str) -> float:
+    """Mốc chờ kết quả trước khi nói câu trấn an; hành động SIM chậm hơn hẳn nhạc/âm lượng."""
+    if operation in _SIM_ACTIONS:
+        return max(config.VISIONCARE_FAST_ACTION_SECONDS, config.VISIONCARE_SIM_ACTION_SECONDS)
+    return config.VISIONCARE_FAST_ACTION_SECONDS
 
 # Câu cố định của module này, để `pipeline/phrases.py` dựng sẵn audio.
 STATIC_SPEECH: tuple[str, ...] = (*_DEFAULT_PROGRESS, NO_PHONE_CONNECTION, _STILL_WORKING)
@@ -345,7 +353,7 @@ def run_action(
     except VisionCareAPIError:
         pass
 
-    remaining = config.VISIONCARE_FAST_ACTION_SECONDS - (time.monotonic() - started)
+    remaining = fast_budget(operation) - (time.monotonic() - started)
     final = action_callbacks.wait(request_id, remaining)
     if final is not None:
         yield from result_lines(final)

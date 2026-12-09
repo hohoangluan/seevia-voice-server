@@ -71,6 +71,7 @@ def _stub_flow(monkeypatch, final_result=None, state="succeeded", error=None):
 
 
 def test_navigation_start_reports_maps_without_screen_instructions(monkeypatch):
+    monkeypatch.setattr(config, "NAV_PROVIDER", "google")
     calls = _stub_flow(monkeypatch, {"navigation_id": "nav-9", "destination": {"address": "Chợ Bến Thành"}})
 
     out = "".join(navigation.handle_start(b"", "", {"destination": "Chợ Bến Thành"}))
@@ -94,6 +95,7 @@ def test_navigation_start_refuses_without_a_destination(monkeypatch):
 
 
 def test_navigation_stop_reuses_the_id_from_the_last_start(monkeypatch):
+    monkeypatch.setattr(config, "NAV_PROVIDER", "google")
     calls = _stub_flow(monkeypatch, {"navigation_id": "nav-9", "destination": {"address": "Chợ Bến Thành"}})
     "".join(navigation.handle_start(b"", "", {"destination": "Chợ Bến Thành"}))
 

@@ -625,6 +625,8 @@ TTS_CODEC_FP16 = get("TTS_CODEC_FP16", "1") != "0"
 EARLY_CLASSIFY_SKIP_INFLIGHT = get("EARLY_CLASSIFY_SKIP_INFLIGHT", "1") != "0"
 MSG_ANNOUNCE = get("MSG_ANNOUNCE", "name").strip().lower()
 NAV_AUTO_ALERT = get("NAV_AUTO_ALERT", "1") == "1"
+NAV_PROVIDER = get("NAV_PROVIDER", "self")
+WALKING_OSRM_URL = get("WALKING_OSRM_URL", "http://127.0.0.1:5010")
 
 # Bộ phân loại intent (`pipeline/intent_classifier.py`): "auto" = Gemma rồi Clef
 # dự phòng, "gemma", "clef". Số đo so sánh nằm trong module đó.

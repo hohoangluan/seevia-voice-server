@@ -53,7 +53,8 @@ def test_debug_turn_emits_mode_trace_say(world):  # noqa: F811
         ok = json.loads(ws.receive_text())
         assert ok["t"] == "hello_ok" and ok["debug"] is True
         assert json.loads(ws.receive_text()) == {
-            "t": "mode", "obstacle": False, "ocr": False, "navigating": False, "music": False, "call": None}
+            "t": "mode", "obstacle": False, "ocr": False, "navigating": False,
+            "navigation": None, "music": False, "call": None}
         _send_turn(ws, "t1")
         frames = _frames_until_end(ws, "t1")
         ws.send_text('{"t":"ping"}')

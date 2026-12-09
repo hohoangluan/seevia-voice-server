@@ -16,7 +16,7 @@ Bảy điểm dưới đây là chỗ kính gửi/nhận khác với tài liệu
 2. **Token riêng từng kính là bắt buộc** để nhận báo tin và cuộc gọi đến (mục 2, 17.3). Lệnh SIM dùng phiên đã xác thực.
 3. **Ảnh `capture` (mục 6.1):** trả đúng một JPEG có bề rộng **≥ 90 % cỡ xin** bằng khung `0x04`, trong vòng ~12 s. Từ 09/12 server nhận ảnh
    này kể cả khi nó tới sát một khung live (trước đó bị bỏ và kính phải chờ 12 s). Vẫn nên ngừng gửi khung live lúc đang chụp.
-4. **Kính phải làm theo `cam` / `hazard` / `end` bất cứ lúc nào, kể cả khi không có lượt nói trước đó** (mục 17.2): sau "đã gửi chỉ đường" server tự bật
+4. **Kính phải làm theo `cam` / `hazard` / `end` bất cứ lúc nào, kể cả khi không có lượt nói trước đó** (mục 17.2): khi có tuyến đi bộ, server tự bật
    cảnh báo vật cản (`cam qvga 8 fps`) và tự tắt (`end`) khi dừng chỉ đường.
 5. **Gọi và nhắn qua SIM điện thoại** (mục 17.1). Kính dùng lượt thoại thường và nhận kết quả bằng `reply result-*`.
 6. **Khung `reply` có thể đến không do bấm nút** (`result-*`, `result-phone-*`): không được coi là trả lời cho lượt gần nhất, không được dừng
@@ -125,7 +125,7 @@ kính không yêu cầu** xuống đúng socket, cùng dạng với lượt thư
 ```
 
 Kết quả nhiều câu thì các câu sau mang `turn` = `result-<request_id>.1`, `.2`... Kính xử lý như mọi `reply` (phát, có thể báo
-`played`) và **không** coi đó là trả lời cho lượt bấm gần nhất. Kết quả `nav_start` ("Đã gửi chỉ đường tới ... về điện thoại. Mở thông báo để đi bằng Google Maps.") cũng đi qua
+`played`) và **không** coi đó là trả lời cho lượt bấm gần nhất. Thông báo trạng thái dẫn đường đi qua
 `result-*` như mọi lệnh khác (dẫn đường không còn là live). Kính chỉ dùng HTTP (`/v2/turn`, `/process`) không có phiên WS nên **không nhận được** khung này
 và không nghe kết quả lệnh.
 
@@ -286,7 +286,7 @@ hàng gửi của kính, không phải server xử lý. `mức` rất thấp (rm
 
 | Endpoint | Việc | Lỗi |
 |---|---|---|
-| `POST /process` | **đường cũ**: multipart `audio` (+ `image` tuỳ chọn), trả audio stream, luôn 200 (lỗi cũng thành câu nói). Chạy chung pipeline v2 (`single_shot`: OCR đọc thẳng ảnh, chỉ đường chỉ gửi lộ trình về điện thoại, không có live). Hợp đồng chi tiết: `docs/HUONG_DAN_SERVER.md` | 401, 413 (trước khi parse), 429, 503 |
+| `POST /process` | **đường cũ**: multipart `audio` (+ `image` tuỳ chọn), trả audio stream, luôn 200 (lỗi cũng thành câu nói). Chạy chung pipeline v2 (`single_shot`: OCR đọc thẳng ảnh, dẫn đường cần phiên WS có token riêng). Hợp đồng chi tiết: `docs/HUONG_DAN_SERVER.md` | 401, 413 (trước khi parse), 429, 503 |
 | `POST /v2/image` | ảnh lượt (header `X-Turn-Id`, `X-Device-Id`), 204 | 401, 413, 429, 503 |
 | `POST /v2/turn` | audio ADPCM chunked, trả audio; header `X-Cue`, `X-Live`, `X-Live-Token`; kính khai `X-Cue-Version` | 401, 429, 503 |
 | `WS /v2/live` | live theo token một lần (`X-Live-Token`) cho kính dùng HTTP | sai/thiếu token kính hoặc token phiên: **bắt tay thành công rồi đóng WS 4401** |
@@ -409,7 +409,7 @@ Hàng đợi mỗi người xem có chặn (400 gói): người xem chậm thì 
 
 Khai `"debug": true` trong `hello` (đúng kiểu boolean `true`)
 thì `hello_ok` có thêm `"debug": true` và server gửi thêm các khung JSON text dưới đây. Không khai thì không có khung nào trong mục này,
-mọi hành vi khác giữ nguyên. Khung debug **không chờ khoá audio** (xen được giữa hai khối `0x02`), không chặn đường hazard và lỗi gửi bị bỏ qua. Hàng đợi khung debug có chặn: `det`/`ocr` chỉ giữ khung mới nhất khi đường truyền chậm (khung cũ bị bỏ), `say`/`mode` tối đa 64 khung chờ; khung JPEG hỏng không sinh `det`.
+mọi hành vi khác giữ nguyên. Khung debug **không chờ khoá audio** (xen được giữa hai khối `0x02`), không chặn đường hazard và lỗi gửi bị bỏ qua. Hàng đợi khung debug có chặn: `det`/`ocr`/`mode` chỉ giữ khung mới nhất khi đường truyền chậm (khung cũ bị bỏ), `say` tối đa 64 khung chờ; khung JPEG hỏng không sinh `det`.
 
 | Khung | Khi nào | Trường |
 |---|---|---|
@@ -419,7 +419,20 @@ mọi hành vi khác giữ nguyên. Khung debug **không chờ khoá audio** (xe
 | `{"t":"ocr","phase":"align"\|"hold","w","h","boxes","target","guidance","cue","capture":false}` | mỗi khung live OCR đã giải mã | `boxes` và `target` đều theo pixel ảnh xám `w,h`, dạng `[x0,y0,x1,y1]`. `target` là vùng trong lề 2% dùng để xét chạm mép. `guidance` là cue hiện tại hoặc `null`. `cue` chỉ có mã ở khung phát tiếng. `hold` báo khung đã đạt và chuẩn bị chụp. |
 | `{"t":"ocr","phase":"read","turn","w","h","boxes","cue":null,"capture":false}` | đọc thẳng ảnh lượt | `boxes` theo pixel ảnh xám bộ dò, ghép với JPEG ảnh lượt. Có thể rỗng nếu bộ dò bỏ sót và model vẫn đọc được. |
 | `{"t":"ocr","phase":"captured","w","h","boxes":[],"cue":null,"capture":true,"capture_size":str,"capture_ms":int}` | đã nhận JPEG đủ cỡ cho OCR, cả đường căn khung và chụp một ảnh | `capture_size` là cỡ trong lệnh `capture`. `w,h` là kích thước JPEG nhận được. `capture_ms` tính từ lúc server bắt đầu gửi lệnh đến lúc nhận ảnh. |
-| `{"t":"mode","obstacle":bool,"ocr":bool,"navigating":bool,"music":bool,"call":null}` | ngay sau `hello_ok`; mỗi khi live bắt đầu/kết thúc; sau mỗi lượt và mỗi `result-*` | `obstacle` = live nav đang chạy, `ocr` = live OCR đang chạy, `navigating`/`music` = điện thoại đang dẫn đường/phát nhạc; `call` cố định `null` cho client debug cũ |
+| `{"t":"mode","obstacle":bool,"ocr":bool,"navigating":bool,"navigation":null\|object,"music":bool,"call":null}` | sau `hello_ok`, khi đổi chế độ, sau lượt nói và khi VH xử lý GPS | `obstacle` = camera cảnh báo đang chạy, `ocr` = đọc chữ live, `navigating` = phiên dẫn đường còn nhận GPS. `call` cố định `null` cho client cũ |
+
+Ví dụ trạng thái dẫn đường trong khung `mode`:
+
+```json
+{"t":"mode","obstacle":true,"ocr":false,"navigating":true,"music":false,"call":null,"navigation":{"status":"guiding","destination":"Chợ Bến Thành","next_instruction":"rẽ trái vào Lê Lợi","distance_m":27}}
+```
+
+`navigation` là `null` khi kính chưa mở phiên tự host. `status` có các giá trị
+`locating`, `clarifying`, `joining`, `guiding`, `rerouting`, `arrived`, `unavailable`, `stopped`.
+`next_instruction` và `distance_m` là `null` khi chưa có bước dẫn đường.
+Khoảng cách tính dọc theo tuyến tới thao tác kế tiếp hoặc tới điểm đến.
+Khi VH đọc một chỉ dẫn qua hàng đợi live, khung `say` dùng `turn:"navigation"`.
+Các trường này chỉ có trên kênh debug/observe. Firmware tiếp tục nhận âm thanh `0x02`.
 
 ## 16. Giao thức cuộc gọi internet cũ
 
@@ -435,12 +448,16 @@ thường ("gọi cho mẹ", "nhắn cho mẹ là con về muộn", "đọc tin 
 (thiếu quyền thì kính nghe câu báo lỗi theo mã, ví dụ `SMS_PERMISSION_DENIED`).
 Cần **token riêng** của kính: báo tin/cuộc gọi đến chỉ tới được phiên có token riêng (`per_device`).
 
-### 17.2 Chỉ đường tự bật cảnh báo vật cản (`NAV_AUTO_ALERT=1`)
+### 17.2 Dẫn đường đi bộ và cảnh báo vật cản
 
-"Chỉ đường đến …" thành công (điện thoại báo `navigation_state=navigating`) thì server tự bật live nav: kính nhận `{"t":"cam","size":"qvga","fps":8,"quality":15,"mode":"nav"}` rồi
-gửi khung `0x04` như cảnh báo vật cản thường (mục 6); câu "Đã bật cảnh báo vật cản." được đọc sau lời báo kết quả chỉ đường. "Dừng chỉ đường" (hoặc bấm nút không nói khi đang chỉ
-đường) thì server gửi `{"t":"end"}`. Hai khung này đến **không kèm lượt nói nào của kính**; firmware làm theo `cam`/`end` bất kể trạng thái. Google Maps không báo "đã tới nơi" về server nên cảnh báo chạy tới khi người dùng
-dừng chỉ đường.
+Kính dùng `/v2/session` với token riêng. Khi nghe "Chỉ đường đến …", VH yêu cầu
+điện thoại gửi GPS trong nền và tìm điểm đến trong dữ liệu OSM cục bộ.
+Sau khi có tuyến đi bộ, kính nhận `{"t":"cam","size":"qvga","fps":8,"quality":15,"mode":"nav"}`
+và nghe "Đã bật chế độ di chuyển an toàn." nếu VH vừa bật chế độ.
+Các câu chỉ hướng đi qua audio `0x02` và nhường hàng đợi cho cảnh báo vật cản.
+"Dừng dẫn đường", bấm nút không nói, tới nơi hoặc mất GPS đều kết thúc dẫn đường.
+VH gửi `{"t":"end"}` khi tắt camera do phiên dẫn đường tự bật. Nếu người dùng đã
+bật cảnh báo riêng, camera vẫn chạy. Kính xử lý `cam` và `end` ngay cả lúc rảnh.
 
 ### 17.3 Đọc tin nhắn và báo tin/cuộc gọi đến
 

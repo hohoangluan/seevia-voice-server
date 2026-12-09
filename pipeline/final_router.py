@@ -958,6 +958,16 @@ async def route(ctx: TurnContext, d: Decision, text: str) -> Reply:
     dropped_confirm = None
     if confirm is not None:
         intent, params = confirm
+        if choices := params.get("walking_options"):
+            chosen = phone.walking_selection(text, choices)
+            if chosen is not None:
+                ctx.cancel_speculation()
+                return await _lane_d(ctx, Decision(intent, source="confirmed"), text, {
+                    "destination": chosen.name, "walking_choice": chosen,
+                })
+            if phone.is_bare_reply(text) or d.intent == intent and not _EXPLICIT_COMMAND[intent].search(text):
+                ctx.cancel_speculation()
+                return Reply(speech=["Chưa chọn được điểm đến."], intent=intent, lane="D", outcome="cancelled")
         answer = " ".join(re.sub(r"[^\w\s]", " ", text.lower()).split())
         yes = (
             phone.is_yes(text)
@@ -967,7 +977,7 @@ async def route(ctx: TurnContext, d: Decision, text: str) -> Reply:
         )
         if yes and not phone.is_yes(text):
             logger.info("nhận '%s' là đồng ý cho %s", text, intent)
-        if yes:
+        if yes and not choices:
             ctx.cancel_speculation()
             d = Decision(intent, source="confirmed", backend="gemma", confidence=1.0)
             if intent in _ALERTS:

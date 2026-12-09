@@ -6,6 +6,25 @@ Dành cho người viết firmware ESP32-S3. Mọi khung, mã và con số đọ
 (`docs/E2E_FULL_FLOW.md`). Đường chính là **một WebSocket mỗi kính: `WS /v2/session`**.
 Đường POST cũ (`/process`) vẫn chạy cho firmware cũ (mục 8).
 
+## 0. Việc firmware nên xem lại (cập nhật 09/12/2026)
+
+Bảy điểm dưới đây là chỗ kính gửi/nhận khác với tài liệu cũ hoặc có hậu quả mới. Chi tiết ở mục được chỉ.
+
+1. **`played` bắt buộc cho MỌI `reply` có audio, kể cả `result-*` và `result-phone-*`** (mục 7, 17.3). Từ 09/12 server dùng nó làm biên nhận khi
+   đọc tin nhắn nhiều dòng và báo tin/cuộc gọi đến: chỉ phát tiếp dòng sau khi kính báo `played` của dòng trước. Không gửi thì server chờ
+   (độ dài câu + 10 s) rồi bỏ phần còn lại; gửi `"aborted":true` khi phát bị cắt giữa chừng thì server dừng đọc.
+2. **Token riêng từng kính là bắt buộc** cho đọc tin, báo tin/cuộc gọi đến, gọi, nhắn, khẩn cấp (mục 2, 17.1). Token dùng chung chỉ chạy lượt lệnh/live.
+3. **Ảnh `capture` (mục 6.1):** trả đúng một JPEG có bề rộng **≥ 90 % cỡ xin** bằng khung `0x04`, trong vòng ~12 s. Từ 09/12 server nhận ảnh
+   này kể cả khi nó tới sát một khung live (trước đó bị bỏ và kính phải chờ 12 s). Vẫn nên ngừng gửi khung live lúc đang chụp.
+4. **Kính phải làm theo `cam` / `hazard` / `end` bất cứ lúc nào, kể cả khi không có lượt nói trước đó** (mục 17.2): sau "đã gửi chỉ đường" server tự bật
+   cảnh báo vật cản (`cam qvga 8 fps`) và tự tắt (`end`) khi dừng chỉ đường.
+5. **Gọi/nhắn chỉ còn qua SIM điện thoại; kênh internet đã NGỪNG DÙNG** (quyết định 09/12, mục 16 và 17.1). Firmware **không cần** làm `call_state`, `0x05`
+   (mic cuộc gọi), `call_answer`, `call_hangup`; nếu đã viết thì để đó, server sẽ không gửi/nhận các khung này.
+6. **Khung `reply` có thể đến không do bấm nút** (`result-*`, `result-phone-*`): không được coi là trả lời cho lượt gần nhất, không được dừng
+   audio đang phát của câu khác (server đã xếp hàng, mục 4.2).
+7. **Đường lên vẫn là chỗ nghẽn** (mục 12.1): đo thật 08/12 cho thấy `turn_end` tới server trễ 5–8 s vì ảnh `0x01` lớn gửi trước giữ cả audio.
+   Giảm cỡ/chất lượng JPEG của lượt hoặc gửi ảnh sau audio rồi đo lại; server đã chịu được ảnh tới sau audio tối đa 1,5 s.
+
 ## 1. Checklist việc kính phải làm (theo thứ tự)
 
 **Bật máy**
@@ -145,10 +164,24 @@ Live chạy **trên chính socket này**, bật sau `reply_end` của lượt c�
 | Khung | Ý nghĩa |
 |---|---|
 | `{"t":"cam","size":"vga","fps":5,"quality":12}` | đặt camera (OCR: vga 5 fps; nav: `qvga` 8 fps, quality 15) rồi gửi `0x04` liên tục |
-| `{"t":"capture","size":"uxga"}` | chụp **một** ảnh UXGA, gửi lại bằng `0x04` |
+| `{"t":"capture","size":"uxga"}` | chụp **một** ảnh theo `size`, gửi lại bằng `0x04` (quy tắc ở mục 6.1) |
 | `{"t":"cue","id":"look_left"}` | phát clip cue từ flash (OCR: hướng dẫn căn chữ) |
 | `{"t":"hazard","level":2,"dir":"left","kind":"car"}` | cảnh báo vật cản. `level` 1–3; `dir` `left`/`center`/`right`; `kind` là tên lớp vật: `person`, `bicycle`, `car`, `motorbike`, `bus`, `truck`, `dog`, `traffic_light`, `hydrant`, `stop_sign`, `parking_meter`, `bench`, `chair`, `plant`. Theo spec: phát `hazard_<level>`; mức >= 2 thêm `dir_*`, mức 3 thêm `stop_now` (clip có sẵn, mục 7). Server đã chống làm phiền; kính phát mọi khung nhận được. |
 | `{"t":"end"}` | kết thúc live: dừng gửi `0x04`, tắt camera live |
+
+### 6.1 Ảnh `capture`
+
+- `size` là một trong `qvga` 320×240, `vga` 640×480, `svga` 800×600, `xga` 1024×768, `sxga` 1280×1024, `uxga` 1600×1200. Server chọn cỡ nhỏ
+  nhất đủ nét cho chữ vừa thấy; kính gửi **đúng cỡ xin**.
+- Server chỉ nhận khung `0x04` có **bề rộng ≥ 0,9 × bề rộng của `size`** làm ảnh nét; khung nhỏ hơn bị coi là khung live thường. Không gửi ảnh
+  nào trong `OCR_CAPTURE_WAIT_S` = 12 s thì server đọc ảnh của lượt hỏi (hoặc báo không đọc được).
+- Ảnh phải ≤ 300 KB (`LIVE_MAX_FRAME_BYTES`; đo: UXGA q12 ~127 KB, ảnh nhiều chi tiết ~190 KB). Quá thì bị bỏ như khung live.
+- **Từ 09/12** trong lúc chờ ảnh nét server không áp trần 15 fps và không để khung live nhỏ tới sau đè lên ảnh nét. Kính **không cần** giữ khoảng
+  cách với khung live, nhưng nên: ngừng gửi khung live khi bắt đầu chụp; sau khi gửi ảnh nét nhường ~300 ms rồi mới gửi lại khung live
+  (trang giả lập `demo-web/client.js` làm đúng vậy: `CAPTURE_GAP_MS` 120, `CAPTURE_HOLD_MS` 300).
+- Chụp hỏng thì đừng gửi lại ảnh cũ; để server hết 12 s hoặc nhận `end`.
+- Sau ảnh nét server đọc rồi gửi khối `0x02` và `end`. Lời đọc có số được kèm câu "Có con số tôi đọc chưa chắc…" **chỉ khi** model tự chấm
+  độ chắc dưới 90/100 (trước 09/12 mọi câu có số đều bị kèm).
 
 **Nav sống qua lượt mới.** `turn_start`/`cancel` KHÔNG dừng nav live: người dùng hỏi gì giữa đường vẫn được cảnh báo vật cản. Nav
 chỉ kết thúc khi `end` (người dùng nói/bấm dừng chỉ đường, `alert_off`), socket đóng, hoặc phiên thay thế.
@@ -246,7 +279,7 @@ hàng gửi của kính, không phải server xử lý. `mức` rất thấp (rm
 | `POST /process` | **đường cũ**: multipart `audio` (+ `image` tuỳ chọn), trả audio stream, luôn 200 (lỗi cũng thành câu nói). Chạy chung pipeline v2 (`single_shot`: OCR đọc thẳng ảnh, chỉ đường chỉ gửi lộ trình về điện thoại, không có live). Hợp đồng chi tiết: `docs/HUONG_DAN_SERVER.md` | 401, 413 (trước khi parse), 429, 503 |
 | `POST /v2/image` | ảnh lượt (header `X-Turn-Id`, `X-Device-Id`), 204 | 401, 413, 429, 503 |
 | `POST /v2/turn` | audio ADPCM chunked, trả audio; header `X-Cue`, `X-Live`, `X-Live-Token`; kính khai `X-Cue-Version` | 401, 429, 503 |
-| `WS /v2/live` | live theo token một lần (`X-Live-Token`) cho kính dùng HTTP | đóng 4401 |
+| `WS /v2/live` | live theo token một lần (`X-Live-Token`) cho kính dùng HTTP | sai/thiếu token: **bắt tay bị từ chối, HTTP 403** (server đóng trước `accept`, không có mã 4401; đo E2E 09/12) |
 | `GET /health` | kiểm sống, **không cần token** | |
 
 Các đường HTTP là dự phòng; không có kênh đẩy `result-*`, không có `played`.
@@ -379,7 +412,10 @@ mọi hành vi khác giữ nguyên. Khung debug **không chờ khoá audio** (xe
 
 ## 16. Cuộc gọi và tin nhắn (qua internet, như Messenger)
 
-Gọi điện/nhắn tin đi qua server (kính ↔ VH ↔ app server ↔ app người thân), **không dùng SIM, SMS hay số điện thoại, không video**. Chỉ chạy khi phiên
+> **NGỪNG DÙNG (09/12/2026): mục 16 mô tả kênh INTERNET, người dùng đã quyết định bỏ.** Server chạy kênh **SIM** (mục 17.1, `CONTACT_CHANNEL=sim`) nên không có
+> `call_state`, `0x05`, `call_answer`, `call_hangup`. Code kênh internet còn trong VH cho tới khi được gỡ; **firmware không làm theo mục này**. Giữ lại chỉ để tham khảo.
+
+Gọi điện/nhắn tin kênh internet đi qua server (kính ↔ VH ↔ app server ↔ app người thân), **không dùng SIM, SMS hay số điện thoại, không video**. Chỉ chạy khi phiên
 xác thực bằng **token RIÊNG của kính** (mục 2; token dùng chung vẫn vào được nhưng bị từ chối gọi/nhắn bằng câu "Kính chưa sẵn sàng để gọi điện, cần được cài đặt lại." — nhắn tin: "…để nhắn tin, …" (`live/call_bridge.py` NEED_OWN_TOKEN; tránh chữ "token" với người dùng)) và
 đang có phiên `WS /v2/session` (kính chỉ dùng POST thì nghe "Kính cần cập nhật để gọi điện."). Kính KHÔNG cần biết ai là người thân: nói "gọi cho mẹ" như mọi
 lệnh khác, server khớp tên.
@@ -425,3 +461,36 @@ kết nối dù chưa bấm nút. Đọc xong server báo app server là đã đ
 
 `tools/e2e_calls.py` (kính giả gửi `0x05` ADPCM, nhận `0x02`, bấm `call_answer`/`call_hangup`): bảng số đo ở `docs/E2E_FULL_FLOW.md` mục "Cuộc gọi, tin nhắn, khẩn cấp".
 **Chưa đo trên kính thật/Cloudflare, và firmware chưa gửi `0x05`/khử vọng (AEC) chưa kiểm.**
+
+## 17. Kênh SIM, báo tin đến, chỉ đường kèm cảnh báo vật cản (09/12/2026)
+
+### 17.1 Kênh SIM (mặc định hiện tại)
+
+Gọi, nhắn, khẩn cấp đi qua **SIM của điện thoại** (app Android thực hiện) và là kênh duy nhất; tiếng cuộc gọi ở điện thoại, chỉ thoại. Với kính, mọi thứ vẫn là lượt lệnh bình
+thường ("gọi cho mẹ", "nhắn cho mẹ là con về muộn", "đọc tin nhắn", "cấp cứu"): kính nghe câu đọc lại, có cửa sổ huỷ (mục 5), rồi nghe kết quả qua `reply result-*`
+(mục 4.1). **Không có** `call_state`, `0x05`, `call_answer`, `call_hangup`. Kết quả đến từ điện thoại nên cần điện thoại online và đã cấp quyền
+(thiếu quyền thì kính nghe câu báo lỗi theo mã, ví dụ `SMS_PERMISSION_DENIED`).
+Cần **token riêng** của kính: báo tin/cuộc gọi đến chỉ tới được phiên có token riêng (`per_device`).
+
+### 17.2 Chỉ đường tự bật cảnh báo vật cản (`NAV_AUTO_ALERT=1`)
+
+"Chỉ đường đến …" thành công (điện thoại báo `navigation_state=navigating`) thì server tự bật live nav: kính nhận `{"t":"cam","size":"qvga","fps":8,"quality":15}` rồi
+gửi khung `0x04` như cảnh báo vật cản thường (mục 6); câu "Đã bật cảnh báo vật cản." được đọc sau lời báo kết quả chỉ đường. "Dừng chỉ đường" (hoặc bấm nút không nói khi đang chỉ
+đường) thì server gửi `{"t":"end"}`. Hai khung này đến **không kèm lượt nói nào của kính**; firmware làm theo `cam`/`end` bất kể trạng thái. Đang gọi
+(kênh internet) thì không bật được và người dùng nghe "không bật được cảnh báo". Google Maps không báo "đã tới nơi" về server nên cảnh báo chạy tới khi người dùng
+dừng chỉ đường.
+
+### 17.3 Đọc tin nhắn và báo tin/cuộc gọi đến
+
+- **"Đọc tin nhắn"** (kênh SIM): server hỏi điện thoại, đọc tối đa 3 tin chưa đọc trong 48 giờ (SMS + thông báo Zalo/Messenger/Telegram/WhatsApp/Viber/Grab). Mỗi tin là
+  **một `reply result-*` riêng**; server chỉ đọc tin kế khi kính đã báo `played` cho tin trước và tin đó đánh dấu "đã đọc" khi `played` không có `aborted`. Không có tin thì kính nghe "Không có tin nhắn mới."
+- **Báo đến** (điện thoại báo lên server qua `/internal/device-events`): `reply` có `turn` = `result-phone-<hex>`, `intent:"result"`, một câu ngắn, ví dụ "Mẹ đang gọi tới điện thoại.",
+  "Mẹ vừa nhắn tin cho bạn. Nói đọc tin nhắn để nghe.". `MSG_ANNOUNCE=name` (mặc định) chỉ đọc **tên người gửi**, `full` đọc cả nội dung, `off` im. Chỉ phát khi kính rảnh
+  (không trong lượt, không đang đọc câu khác, không hazard vừa báo, không cuộc gọi SIM); đang bận thì xếp hàng và đọc sau; cuộc gọi đến có ưu tiên hơn tin; tin trùng trong 30 s chỉ báo một lần.
+- Những `reply` này **không** chứa nội dung riêng tư trong trường gỡ lỗi (`stt`, `reply_end.text` để trống) và không được tee sang trang giám sát.
+
+### 17.4 Cách thử nhanh phía firmware
+
+1. Nạp token riêng (mục 2), mở `/v2/session`, gửi `hello`. 2. Nói "đọc tin nhắn" khi điện thoại có SMS chưa đọc: kính phải phát câu "Đang lấy tin nhắn từ điện thoại.",
+   rồi từng tin, và Serial thấy mỗi `reply` có `played` gửi lại. 3. Nói "chỉ đường đến …": sau câu kết quả, kính nhận `cam qvga 8` và bắt đầu đẩy `0x04`. 4. Nói "dừng chỉ đường": kính nhận `end`.
+5. Gửi ảnh `capture` ngay sau một khung live (<30 ms): server vẫn đọc bằng ảnh nét (xem `tests/test_capture_frame_kept.py`).

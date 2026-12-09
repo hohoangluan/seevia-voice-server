@@ -398,6 +398,8 @@ MONEY_MULTI_MIN_PROB = float(get("MONEY_MULTI_MIN_PROB", "0.98"))
 MONEY_ALT_MIN_CONF = int(get("MONEY_ALT_MIN_CONF", "99"))
 # Làn B đọc chữ: chữ số nào có xác suất token dưới ngưỡng thì nói thêm câu cảnh báo "chưa chắc" (0 = tắt).
 OCR_DIGIT_HEDGE_PROB = float(get("OCR_DIGIT_HEDGE_PROB", "0.9"))
+# Nhánh Gemini không có logprobs: model tự chấm độ chắc của chữ số (0-100); dưới ngưỡng này mới cảnh báo.
+OCR_ALT_MIN_CONF = int(get("OCR_ALT_MIN_CONF", "90"))
 
 # Clef (Cloudflare Workers AI) — phân loại intent cuối và trên partial.
 CLOUDFLARE_API_TOKEN = get("CLOUDFLARE_API_TOKEN", "")

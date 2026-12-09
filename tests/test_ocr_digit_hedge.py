@@ -90,3 +90,68 @@ def test_no_digits_without_logprobs_not_hedged(monkeypatch):
         return "".join([p async for p in ocr_live.read_image(_jpeg(), "normal", "test-hedge-nolp2")])
 
     assert ocr_live.DIGIT_HEDGE not in asyncio.run(run())
+
+
+# --- Gemini (nhánh không logprobs) tự chấm độ chắc: dòng cuối "[[chắc: N]]" (09/12) ---
+
+def _read_alt(monkeypatch, pieces, device, min_conf=90):
+    seen = {}
+
+    async def fake(messages, max_tokens=None, on_logprobs=None, **extra):
+        seen["alt_tail"] = extra.get("alt_tail")
+        for text in pieces:
+            yield text
+
+    monkeypatch.setattr(llm, "stream_chat", fake)
+    monkeypatch.setattr(config, "OCR_DIGIT_HEDGE_PROB", 0.9)
+    monkeypatch.setattr(config, "OCR_ALT_MIN_CONF", min_conf)
+
+    async def run():
+        return "".join([p async for p in ocr_live.read_image(_jpeg(), "normal", device)])
+
+    return asyncio.run(run()), seen
+
+
+def test_confident_self_grade_does_not_hedge_and_marker_is_not_spoken(monkeypatch):
+    text, seen = _read_alt(monkeypatch, ["Cửa số 24.\n", "[[chắc: ", "97]]"], "alt-ok")
+    assert text.strip() == "Cửa số 24."
+    assert "[[" not in text and ocr_live.DIGIT_HEDGE not in text
+    assert "[[chắc" in seen["alt_tail"]  # chỉ dặn model khi hedge bật
+    assert ocr_live.last_text("alt-ok") == "Cửa số 24."
+
+
+def test_low_self_grade_hedges(monkeypatch):
+    text, _ = _read_alt(monkeypatch, ["Giá 45.000 đồng.\n[[chắc: 60]]"], "alt-low")
+    assert text.startswith("Giá 45.000 đồng.") and ocr_live.DIGIT_HEDGE in text and "[[" not in text
+
+
+def test_marker_split_across_chunks_and_lone_bracket(monkeypatch):
+    text, _ = _read_alt(monkeypatch, ["Tầng [3] có ", "phòng 12.", "\n[", "[chắc: 95]", "]"], "alt-split")
+    assert text.strip() == "Tầng [3] có phòng 12." and ocr_live.DIGIT_HEDGE not in text
+
+
+def test_missing_marker_with_digits_still_hedges(monkeypatch):
+    text, _ = _read_alt(monkeypatch, ["Số điện thoại 0912 345 678 ở cuối."], "alt-missing")
+    assert ocr_live.DIGIT_HEDGE in text
+
+
+def test_no_digits_no_marker_no_hedge(monkeypatch):
+    text, _ = _read_alt(monkeypatch, ["Cửa hàng Phúc Long, mở cửa buổi sáng."], "alt-nodigit")
+    assert ocr_live.DIGIT_HEDGE not in text
+
+
+def test_hedge_off_sends_no_tail(monkeypatch):
+    seen = {}
+
+    async def fake(messages, max_tokens=None, on_logprobs=None, **extra):
+        seen.update(extra)
+        yield "Số 7."
+
+    monkeypatch.setattr(llm, "stream_chat", fake)
+    monkeypatch.setattr(config, "OCR_DIGIT_HEDGE_PROB", 0.0)
+    asyncio.run(_drain(ocr_live.read_image(_jpeg(), "normal", "alt-off")))
+    assert "alt_tail" not in seen
+
+
+async def _drain(agen):
+    return [p async for p in agen]

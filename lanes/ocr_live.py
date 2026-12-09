@@ -10,6 +10,7 @@ import contextlib
 import io
 import logging
 import math
+import re
 import time
 from collections.abc import AsyncIterator
 
@@ -45,6 +46,15 @@ DIGIT_HEDGE = "Có con số tôi đọc chưa chắc, bạn đưa lại gần đ
 EXIT_READ = "Thoát đọc chữ."
 EXIT_MONEY = "Thoát đọc tiền."
 READ_FAILED = "Chưa đọc được, bạn thử lại nhé."
+# Nhánh Gemini (9router) không có logprobs: dặn model tự chấm độ chắc của các con số ở dòng cuối, như đọc tiền
+# (`read_money.ALT_TAIL`). Dòng này bị cắt khỏi lời đọc; < OCR_ALT_MIN_CONF mới thêm DIGIT_HEDGE.
+CONF_TAIL = (
+    "\n\nSau khi đọc xong, nếu nội dung có con số (giá, số điện thoại, ngày giờ, mã, số nhà, số phòng), thêm MỘT dòng "
+    "cuối đúng dạng [[chắc: N]]. N từ 0 đến 100 là bạn chắc bao nhiêu phần trăm rằng MỌI con số đã đọc đúng từng chữ "
+    "số; chữ số mờ, nhỏ, bị che hoặc phân vân giữa hai chữ số (3/8, 1/7, 0/6) thì cho N thấp. "
+    "Không có con số thì không thêm dòng này."
+)
+_CONF_RE = re.compile(r"\[\[[^\d\]]*(\d{1,3})")
 STATIC_SPEECH: tuple[str, ...] = (EXIT_READ, EXIT_MONEY, READ_FAILED)
 _FRAME_RECOVERY_S = 2.0
 
@@ -74,6 +84,27 @@ def pick_image(hi_res: bytes | None, fallback_jpeg: bytes | None, best_vga: byte
     return hi_res or fallback_jpeg or best_vga
 
 
+async def _strip_confidence(pieces: AsyncIterator[str], conf: list[int | None]) -> AsyncIterator[str]:
+    """Cắt dòng "[[chắc: N]]" ở cuối lời đọc (đọc ra TTS thì thành tiếng) và ghi N vào `conf[0]`. Giữ lại từ "[[" trở
+    đi tới hết luồng nên không lộ nửa dấu; "[" lẻ không phải dấu thì nhả ra khi hết luồng."""
+    held = ""
+    async for piece in pieces:
+        text, held = held + piece, ""
+        i = text.find("[[")
+        if i >= 0:
+            text, held = text[:i], text[i:]
+        elif text.endswith("["):
+            text, held = text[:-1], "["
+        if text:
+            yield text
+    if held.startswith("[["):
+        m = _CONF_RE.match(held)
+        if m:
+            conf[0] = int(m.group(1))
+    elif held:
+        yield held
+
+
 async def read_image(jpeg: bytes, mode: str, device: str) -> AsyncIterator[str]:
     """Ảnh high-res -> từng mảnh text đọc lên. Lưu `last_text` khi xong."""
     if mode == "money":
@@ -98,11 +129,14 @@ async def read_image(jpeg: bytes, mode: str, device: str) -> AsyncIterator[str]:
                            if it.get("logprob") is not None and any(c.isdigit() for c in it.get("token", "")))
 
     hedge = config.OCR_DIGIT_HEDGE_PROB > 0
+    conf: list[int | None] = [None]
     with llm_usage.purpose("ocr"):
-        stream = llm.stream_chat([message], max_tokens=1024, temperature=0.0, on_logprobs=seen if hedge else None)
+        extra = {"alt_tail": CONF_TAIL} if hedge else {}
+        stream = llm.stream_chat([message], max_tokens=1024, temperature=0.0, on_logprobs=seen if hedge else None,
+                                 **extra)
     head, released, reply, so_far = "", False, [], ""
     peek = len(prompts.NO_TEXT_SENTINEL) + 4
-    async with contextlib.aclosing(speech.clean_model_stream(stream)) as clean:
+    async with contextlib.aclosing(_strip_confidence(speech.clean_model_stream(stream), conf)) as clean:
         async for piece in clean:
             so_far += piece
             if repeat_guard.cut_point(so_far) is not None:
@@ -131,9 +165,13 @@ async def read_image(jpeg: bytes, mode: str, device: str) -> AsyncIterator[str]:
         logger.info("đọc chữ: chữ số kém chắc (p min %.3f) -> cảnh báo", min(digit_probs))
         yield " " + DIGIT_HEDGE
     elif hedge and not got_logprobs[0] and any(c.isdigit() for c in text):
-        # Nhánh không trả logprobs (Gemini dự phòng qua 9router): không biết chữ số chắc đến đâu -> vẫn cảnh báo.
-        logger.info("đọc chữ: không có logprobs, có chữ số -> cảnh báo")
-        yield " " + DIGIT_HEDGE
+        # Nhánh không trả logprobs (Gemini qua 9router): model tự chấm độ chắc ở dòng cuối. Thiếu dòng đó (model
+        # bỏ qua lời dặn) = không biết chữ số chắc đến đâu -> vẫn cảnh báo.
+        if conf[0] is None or conf[0] < config.OCR_ALT_MIN_CONF:
+            logger.info("đọc chữ: tự chấm độ chắc %s < %d -> cảnh báo", conf[0], config.OCR_ALT_MIN_CONF)
+            yield " " + DIGIT_HEDGE
+        else:
+            logger.info("đọc chữ: tự chấm độ chắc %d -> không cảnh báo", conf[0])
     if text and mode != "money":
         capture = conversation.current_capture.get()
         if capture is not None:
@@ -194,13 +232,23 @@ class _Mailbox:
     def __init__(self) -> None:
         self.frame: bytes | None = None
         self.received_at = 0.0  # lúc `put` khung đang giữ
+        self.frame_w = 0        # bề rộng khung đang giữ (chỉ biết khi đang chờ ảnh `capture`)
+        self.want_width = 0     # > 0: đang chờ ảnh nét rộng >= số này (xem `expect`)
         self.taken_at = 0.0     # lúc NHẬN của khung `take` vừa trả (khác lúc xử lý khi vòng lặp bận)
         self.event = asyncio.Event()
         self.closed = False        # luồng nhận đã dừng (kính ngắt HOẶC phiên đóng)
         self.disconnected = False  # chỉ khi kính ngắt: khi đó không gửi gì nữa
 
-    def put(self, frame: bytes) -> None:
+    def expect(self, min_width: int) -> None:
+        """Đặt TRƯỚC khi gửi `capture` (0 = hết chờ): ảnh nét tới sát khung live không bị bỏ theo trần fps,
+        và khung nhỏ hơn không đè lên ảnh nét đã về mà vòng đọc chưa kịp lấy."""
+        self.want_width = max(0, min_width)
+
+    def put(self, frame: bytes, width: int = 0) -> None:
+        if self.want_width and self.frame is not None and self.frame_w >= self.want_width > width:
+            return  # ảnh nét đang chờ lấy: khung live nhỏ không được đè
         self.frame = frame
+        self.frame_w = width
         self.received_at = time.monotonic()
         self.event.set()
 
@@ -210,7 +258,7 @@ class _Mailbox:
         except asyncio.TimeoutError:
             return None
         self.event.clear()
-        frame, self.frame = self.frame, None
+        frame, self.frame, self.frame_w = self.frame, None, 0
         self.taken_at = self.received_at
         return frame
 
@@ -226,14 +274,15 @@ async def receive_frames(ws: WebSocket, box: _Mailbox, session: LiveSession) -> 
                 break
             data = msg.get("bytes")
             if data:
-                # Khung quá trần/quá fps: bỏ khung, KHÔNG đóng phiên (Task 9).
+                # Khung quá trần/quá fps: bỏ khung, KHÔNG đóng phiên (Task 9). Đang chờ ảnh `capture` thì không
+                # áp trần fps: server gửi `capture` ngay sau một khung live nên ảnh nét hay tới sát khung đó.
                 now = time.monotonic()
-                if len(data) > config.LIVE_MAX_FRAME_BYTES or now - last < min_gap:
+                if len(data) > config.LIVE_MAX_FRAME_BYTES or (now - last < min_gap and not box.want_width):
                     continue
                 last = now
                 frame = protocol.parse_frame(data)
                 if frame is not None:
-                    box.put(frame)
+                    box.put(frame, _jpeg_size(frame)[0] if box.want_width else 0)
     except (WebSocketDisconnect, RuntimeError):
         box.disconnected = True
     finally:
@@ -321,16 +370,20 @@ async def _wait_frame(box: _Mailbox, session: LiveSession, min_width: int,
                       timeout: float) -> tuple[bytes, int, int] | None:
     """Khung ĐẦU TIÊN rộng >= `min_width` trong `timeout` giây; None nếu hết giờ / phiên đóng."""
     deadline = time.monotonic() + timeout
-    while not box.closed and not session.closed.is_set():
-        left = deadline - time.monotonic()
-        if left <= 0:
-            return None
-        frame = await box.take(min(0.5, left))
-        if frame is not None:
-            w, h = _jpeg_size(frame)
-            if w >= min_width:
-                return frame, w, h
-    return None
+    box.expect(min_width)
+    try:
+        while not box.closed and not session.closed.is_set():
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return None
+            frame = await box.take(min(0.5, left))
+            if frame is not None:
+                w, h = _jpeg_size(frame)
+                if w >= min_width:
+                    return frame, w, h
+        return None
+    finally:
+        box.expect(0)
 
 
 def _debug_capture(debug, frame: bytes, size: str, w: int, h: int, elapsed: float) -> None:
@@ -347,6 +400,7 @@ async def _capture_once(ws: WebSocket, box: _Mailbox, session: LiveSession, size
         await ws.send_text(protocol.cue("hold_still"))
         await asyncio.sleep(settle_s)
     capture_started = time.monotonic()
+    box.expect(int(_SIZE_W.get(size, 1600) * 0.9))
     await ws.send_text(protocol.capture(size))
     if settle_s <= 0:
         await ws.send_text(protocol.cue("hold_still"))
@@ -468,6 +522,7 @@ async def run(ws: WebSocket, session: LiveSession) -> None:
                 capture_sent, capture_deadline = True, now + 3.0 + config.OCR_CAPTURE_WAIT_S
                 min_width = int(_SIZE_W[last_size] * 0.9)
                 capture_started = time.monotonic()
+                box.expect(min_width)
                 await ws.send_text(protocol.capture(last_size))
             if capture_sent and now >= capture_deadline:
                 break
@@ -513,8 +568,10 @@ async def run(ws: WebSocket, session: LiveSession) -> None:
                 capture_started = time.monotonic()
                 capture_sent, capture_deadline = True, capture_started + 3.0 + config.OCR_CAPTURE_WAIT_S
                 min_width = int(_SIZE_W[last_size] * 0.9)
+                box.expect(min_width)
                 await ws.send_text(protocol.capture(last_size))
 
+        box.expect(0)
         image = pick_image(hi_res, fallback, best_vga)
         if box.closed or session.closed.is_set():
             return

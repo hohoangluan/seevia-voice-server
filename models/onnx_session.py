@@ -5,6 +5,7 @@ tên module, gói nào cài sau thắng). Thiếu CUDA thì tự rơi về CPU v
 """
 
 import logging
+import threading
 
 import config
 
@@ -59,3 +60,20 @@ def session(path: str, threads: int = 4, prefer_gpu: bool = True):
     if prefer_gpu and config.ONNX_DEVICE == "cuda" and sess.get_providers()[0] != "CUDAExecutionProvider":
         raise RuntimeError(f"ONNX_DEVICE=cuda nhưng {path} chạy trên {sess.get_providers()[0]}")
     return sess
+
+
+def runner(sess):
+    """Một lượt Run tại một thời điểm trên mỗi CUDA session.
+
+    CUDA error 700 dưới tải sáu kính làm hỏng cả context GPU. Khoá riêng
+    từng detector để các lệnh Run cùng session không chồng nhau.
+    """
+    if sess.get_providers()[0] != "CUDAExecutionProvider":
+        return sess.run
+    lock = threading.Lock()
+
+    def run(*args, **kwargs):
+        with lock:
+            return sess.run(*args, **kwargs)
+
+    return run

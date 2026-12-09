@@ -43,7 +43,7 @@ _CLASSES = {
 }
 
 
-def _load_classes(path: str) -> dict[int, tuple[str, str]]:
+def _load_classes(path: str | Path) -> dict[int, tuple[str, str]]:
     """Bảng lớp của model fine-tune: file JSON {id: [kind, nhóm]} (evaluations/train/classes_vh.json)."""
     with open(path, encoding="utf-8") as f:
         return {int(i): (kind, group) for i, (kind, group) in json.load(f).items()}
@@ -127,6 +127,8 @@ class OnnxYolo:
 def detector() -> OnnxYolo | None:
     path = config.HAZARD_MODEL_PATH
     if not path or not os.path.exists(path):
+        if config.HAZARD_MODEL_PROFILE == "obstacle":
+            raise FileNotFoundError(f"Thiếu ONNX cho profile obstacle: {path}")
         logger.warning("Không có hazard model (%s): làn C chạy không có detector", path)
         return None
     obstacle = config.HAZARD_MODEL_PROFILE == "obstacle" and not config.HAZARD_CLASSES_JSON

@@ -127,7 +127,6 @@ async def run(ws: WebSocket, session: LiveSession) -> None:
     receiver = asyncio.create_task(receive_frames(ws, box, session))
     clock = _HazardClock()
     talker = asyncio.create_task(_speak_outbox(ws, session, clock))
-    det = hazard.detector()
     debug = getattr(ws, "debug", None)  # chỉ có trên LiveSocket của phiên bật debug (demo)
     tracker, anti = hazard.make_tracker(), hazard.make_anti()
     meter = ego_motion.EgoMeter() if config.HAZARD_LOGIC == "predict" else None
@@ -137,9 +136,10 @@ async def run(ws: WebSocket, session: LiveSession) -> None:
         slots = _slots[loop] = asyncio.Semaphore(_FRAME_WORKERS)
     frames, total_ms = 0, 0.0
     try:
-        size = config.HAZARD_CAM_SIZE
-        quality = 15 if size == "qvga" else 12
-        await ws.send_text(protocol.cam(size, config.HAZARD_CAM_FPS, quality, mode="nav"))
+        det = hazard.detector()
+        camera_size = config.HAZARD_CAM_SIZE
+        quality = 15 if camera_size == "qvga" else 12
+        await ws.send_text(protocol.cam(camera_size, config.HAZARD_CAM_FPS, quality, mode="nav"))
         while not box.closed and not session.closed.is_set():
             if not await box.ready(0.5):
                 continue

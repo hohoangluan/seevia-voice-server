@@ -33,7 +33,7 @@ def main() -> None:
     import app
     from lanes import nav_live
     from live import device_session, session
-    from pipeline import device_ctx, metrics, stt_stream, tts
+    from pipeline import device_ctx, metrics, stt_stream, tts, vad
     from pipeline.reply import Reply
 
     output = Path(os.environ["LOAD_PROFILE"]).resolve()
@@ -65,6 +65,14 @@ def main() -> None:
         start, cpu = time.monotonic_ns(), time.thread_time_ns()
         original_feed(self, chunk)
         record("stt_feed", ms=(time.monotonic_ns() - start) / 1e6, cpu_ms=(time.thread_time_ns() - cpu) / 1e6)
+
+    original_segmenter = vad.Segmenter
+
+    def segmenter(*args, **kwargs):
+        start = time.monotonic_ns()
+        instance = original_segmenter(*args, **kwargs)
+        record("vad_init", ms=(time.monotonic_ns() - start) / 1e6)
+        return instance
 
     original_binary = device_session.DeviceSession._on_binary
 
@@ -180,6 +188,7 @@ def main() -> None:
     device_session.DeviceSession._loop = receive_loop
     device_session.DeviceSession._on_binary = binary
     stt_stream.StreamingTranscriber.feed = feed
+    vad.Segmenter = segmenter
     device_session.DeviceSession.send_text = send
     nav_live.process_frame = frame
     ThreadPoolExecutor.submit = submit

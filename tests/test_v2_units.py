@@ -903,6 +903,24 @@ def test_early_final_reused_on_release(monkeypatch, fake_asr):
     assert routed == [("model", "Đọc giúp tôi")]
 
 
+def test_vad_constructor_does_not_block_the_ws_event_loop(monkeypatch):
+    from pipeline import turn, vad
+
+    def slow_vad():
+        # Trong VH thật bước này nạp model Silero và mở ORT session mỗi lượt.
+        with pytest.raises(RuntimeError, match="no running event loop"):
+            asyncio.get_running_loop()
+        return _vad_segmenter()
+
+    async def body():
+        yield b""
+
+    monkeypatch.setattr(vad, "available", lambda: True)
+    monkeypatch.setattr(vad, "Segmenter", slow_vad)
+    result = asyncio.run(turn.run("d", "vad-loader", None, body(), {}))
+    assert result.reply.cues == ["no_speech"]
+
+
 def test_no_speech_skips_classifier(monkeypatch, fake_asr):
     result, calls, routed = _run_turn(monkeypatch, fake_asr, [(1.0, 0)], hold_s=0.1)
     assert fake_asr.decodes == 0 and calls == []  # không giải, không gọi Gemma/Clef

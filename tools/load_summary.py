@@ -85,6 +85,7 @@ def summarize(wire_path: Path, profile_path: Path) -> dict:
             "frame_to_hazard_client": quantiles(r["received_ms"] for r in alert_rows),
         },
         "loop_lag": quantiles(r["ms"] for r in by_stage["loop"]),
+        "vad_init": quantiles(r["ms"] for r in by_stage["vad_init"]),
         "stt_feed": stages(by_stage["stt_feed"], "ms", "cpu_ms"),
         "flows": flows,
         "jobs": {name: stages(items, "wait_ms", "ms") for name, items in sorted(jobs.items())},

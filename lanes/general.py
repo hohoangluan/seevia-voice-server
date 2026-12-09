@@ -73,7 +73,7 @@ def messages(intent: str, text: str, image: bytes | None = None,
         task = _vision_task(intent, text)
         if history:
             if image is not None:
-                system += " Các mô tả trong lịch sử là về ảnh trước, chỉ dùng để hiểu câu hỏi."
+                system += " Chỉ dùng mô tả ảnh trước trong lịch sử để hiểu câu hỏi. Kiểm tra chi tiết trên ảnh được gửi kèm."
             else:
                 system += (
                     " Dùng mô tả của ảnh gần nhất để trả lời câu hỏi tiếp. Chỉ nói điều có trong mô tả đó, "
@@ -141,9 +141,13 @@ async def _stop_on_loop(chunks: AsyncIterator[str]) -> AsyncIterator[str]:
     seen = ""
     async with contextlib.aclosing(chunks):
         async for chunk in chunks:
+            start = len(seen)
             seen += chunk
-            if repeat_guard.cut_point(seen) is not None:
+            cut = repeat_guard.cut_point(seen)
+            if cut is not None:
                 logger.warning("làn A: Gemma lặp vòng (%d ký tự) -> dừng", len(seen))
+                if cut > start:
+                    yield seen[start:cut]
                 return
             yield chunk
 
@@ -159,7 +163,7 @@ async def answer(intent: str, text: str, image: bytes | None = None,
             yield local + "\n"
             return
     size = 0
-    stream = llm.stream_chat(messages(intent, text, image, search, search_failed, history=history))
+    stream = llm.stream_chat(messages(intent, text, image, search, search_failed, history=history), complete_gemini=True)
     async for piece in short_first_sentence(_stop_on_loop(stream)):
         size += len(piece)
         yield piece

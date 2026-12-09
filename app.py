@@ -1046,18 +1046,17 @@ async def live_lane(ws: WebSocket, token: str = "") -> None:
     from lanes import nav_live, ocr_live
     from live.session import sessions
 
+    await ws.accept()  # Nếu đóng trước bắt tay, Uvicorn trả HTTP 403 thay cho WS 4401.
     # Token kính trước, rồi mới tới token phiên một lần: sai/thiếu đều đóng 4401
     # và không đụng tới `sessions` (không đốt token phiên của người khác).
     auth = guard.authenticate(ws.headers, ws.headers.get("x-device-id") or None)
     if auth is None:
         await ws.close(code=4401)
         return
-    session = sessions.claim(token)
-    # Token riêng chỉ mở được phiên live của chính kính đó.
-    if session is None or (auth.per_device and session.device != auth.device_id):
+    session = sessions.claim(token, device=auth.device_id if auth.per_device else None)
+    if session is None:
         await ws.close(code=4401)
         return
-    await ws.accept()
     runner = ocr_live.run if session.mode == "ocr" else nav_live.run
     await runner(ws, session)
     try:

@@ -631,7 +631,7 @@ def _web_turn(monkeypatch, *, available, found):
     async def fake_search(query, num=5):
         return found
 
-    async def fake_stream(messages):
+    async def fake_stream(messages, **kwargs):
         seen["messages"] = messages
         yield "Xin chào bạn."
 

@@ -59,7 +59,10 @@ def _ctx(single_shot=True):
         jpeg = _jpeg(sharp=True)
         return SimpleNamespace(jpeg=jpeg, llm_jpeg=lambda: jpeg)
 
-    return SimpleNamespace(device=DEV, single_shot=single_shot, prewarmer=_Warmer(), image=image, spec_answer=None, context_turns=())
+    ctx = final_router.TurnContext(DEV, "usage-feature", _Warmer(), None)
+    ctx.single_shot = single_shot
+    ctx.image = image
+    return ctx
 
 
 def _turn(route, consume=True):

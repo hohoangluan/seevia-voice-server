@@ -340,6 +340,7 @@ class DeviceSession:
                 await self.shutdown("socket đóng")
             finally:  # bị huỷ giữa lúc shutdown vẫn phải rời registry (không thì kính nối lại gặp phiên ma)
                 if _registry.get(self.device) is self:
+                    conversation.forget_image(self.device)
                     del _registry[self.device]
 
     async def _hello(self) -> bool:

@@ -287,7 +287,8 @@ def _normalize_label(text: str, choices: list[str]) -> str | None:
 
 
 def stream_chat(
-    messages: list[dict], max_tokens: int | None = None, on_logprobs=None, **extra,
+    messages: list[dict], max_tokens: int | None = None, on_logprobs=None, *,
+    complete_gemini: bool = False, **extra,
 ) -> AsyncIterator[str]:
     """Sinh text theo mảnh (SSE). Chuyển đường chỉ khi CHƯA nhận được mảnh nào.
 
@@ -296,11 +297,12 @@ def stream_chat(
     # Hàm thường bọc generator: mục đích + sổ token lấy LÚC GỌI (speculation tạo stream trong lượt, chỗ
     # gọi bọc `with llm_usage.purpose(...)` quanh dòng tạo), không phải lúc mảnh đầu được đọc.
     return _stream_chat(messages, max_tokens, on_logprobs, llm_usage.current_purpose("answer"),
-                        llm_usage.current_ledger(), extra)
+                        llm_usage.current_ledger(), extra, complete_gemini=complete_gemini)
 
 
 async def _stream_chat(
     messages: list[dict], max_tokens: int | None, on_logprobs, purpose: str, ledger, extra: dict,
+    *, complete_gemini: bool = False,
 ) -> AsyncIterator[str]:
     """Stream theo `_plan(mục đích)`: nhánh hỏng TRƯỚC chữ đầu thì thử nhánh kia; đã ra chữ rồi mà đứt thì lỗi."""
     if on_logprobs is not None:
@@ -311,6 +313,15 @@ async def _stream_chat(
         produced = [False]
         # aclosing: lượt bị cắt (aclose ở ngoài) đóng nhánh con NGAY — httpx đóng, llm_call `cancelled` ghi liền.
         try:
+            # 9router AG/Gemini có thể rơi mảnh SSE dù báo finish_reason=stop.
+            # Làn A cần câu đầy đủ để đọc, nên dùng phản hồi nguyên khối trên đường này.
+            if complete_gemini and branch.is_alt and branch.model.startswith("ag/gemini-"):
+                choice = await _complete_once(branch, messages, max_tokens, purpose, ledger, extra)
+                content = choice["message"].get("content")
+                if not isinstance(content, str) or not content.strip():
+                    raise LLMError(f"{branch.model} trả lời rỗng")
+                yield content.rstrip() + "\n"
+                return
             async with contextlib.aclosing(_stream_once(branch, messages, max_tokens, on_logprobs, purpose, ledger,
                                                         extra, produced)) as stream:
                 async for delta in stream:

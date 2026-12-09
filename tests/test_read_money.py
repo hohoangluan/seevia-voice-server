@@ -132,6 +132,12 @@ def _alt_reply(monkeypatch, content):
     ("50 nghìn đồng | 99", "50 nghìn đồng"),
     ("50 nghìn đồng | 98", read_money.UNSURE),    # dưới MONEY_ALT_MIN_CONF: không nói mệnh giá
     ("50 nghìn đồng", read_money.UNSURE),         # thiếu độ chắc = không chắc
+    ("hai trăm nghìn đồng | 0,995/1", "200 nghìn đồng"),
+    ("200 nghìn đồng | 0.995%", read_money.UNSURE),
+    ("200 nghìn đồng | 99.5/100", "200 nghìn đồng"),
+    ("200 nghìn đồng | 99/1000", read_money.UNSURE),
+    ("200 nghìn đồng | 999", read_money.UNSURE),
+    ("200 nghìn đồng | 99 hoặc 60", read_money.UNSURE),
     ("không có tiền | 100", read_money.NO_MONEY),
 ])
 def test_alt_branch_speaks_only_when_self_sure(monkeypatch, content, said):

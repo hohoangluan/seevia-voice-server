@@ -233,6 +233,38 @@ def test_stream_route_answer_alt(monkeypatch, alt, calls):
     assert seen == ["localhost"]
 
 
+def test_lane_a_reads_complete_answer_when_gemini_sse_drops_words(monkeypatch, alt):
+    from lanes import general
+    from pipeline import tts
+
+    monkeypatch.setattr(client.config, "LLM_ROUTE", "answer=alt")
+    # 9router, lượt a135625-everest-follow (09/12). Chỉ giữ các trường SSE cần để phát lại.
+    recorded = _sse(
+        {"choices": [{"index": 0, "delta": {"role": "assistant"}, "finish_reason": None}]},
+        _chunk("Độ"),
+        _chunk(" mét."),
+        {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+         "usage": {"prompt_tokens": 2744, "completion_tokens": 22, "total_tokens": 2766}},
+    )
+
+    def handler(req):
+        if json.loads(req.content)["stream"]:
+            return httpx.Response(200, content=recorded, headers={"content-type": "text/event-stream"})
+        return httpx.Response(200, json={"choices": [{
+            "message": {"content": "Đỉnh Everest cao tám nghìn tám trăm bốn mươi tám mét."},
+            "finish_reason": "stop",
+        }]})
+
+    _mock(monkeypatch, handler)
+
+    async def collect():
+        history = [{"role": "assistant", "content": "Everest là đỉnh núi cao nhất thế giới."}]
+        return [piece async for piece in general.answer("chat", "Cao bao nhiêu mét?", history=history)]
+
+    sentences = tts._sentences(asyncio.run(collect()))
+    assert " ".join(sentences) == "Đỉnh Everest cao tám nghìn tám trăm bốn mươi tám mét."
+
+
 def test_stream_both_fail(monkeypatch, alt, calls):
     _mock(monkeypatch, lambda req: httpx.Response(503))
     with pytest.raises(client.LLMError) as info:

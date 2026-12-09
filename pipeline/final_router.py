@@ -386,6 +386,11 @@ def _apply_verdict(attempt_id: str, intent: str, head: str) -> None:
         usage_turn.verdict(attempt_id, found[0], found[1], keeps_open=True)
 
 
+_NEEDS_PLACE = re.compile(r"\b(?:thời tiết|trời (?:có )?(?:mưa|nắng)|nhiệt độ|mưa không|nóng không|lạnh không|"
+                         r"gần đây|quanh đây|gần nhất|ở đây)\b", re.I)
+_PLACE_WAIT_S = 4.0
+
+
 async def _web_answer(d: Decision, text: str, history: list[dict] | None = None) -> AsyncIterator[str]:
     """Câu cần tra web: câu đệm phát NGAY, tra (trần `SEARCH_TIMEOUT_S`) chạy dưới câu đệm.
 
@@ -394,10 +399,22 @@ async def _web_answer(d: Decision, text: str, history: list[dict] | None = None)
     if not search.available():
         results = None
     else:
-        task = asyncio.ensure_future(search.search(text))
+        if config.SEARCH_FILLER:
+            yield FILLER_SEARCHING + "\n"
+        query = text
+        if _NEEDS_PLACE.search(text):
+            # Thời tiết/quanh đây mà chưa có vị trí: hỏi điện thoại (chạy dưới câu đệm), rồi ghép địa chỉ vào câu tra.
+            # Kính thật 09/12: tra "Thời tiết hôm nay thế nào" không địa điểm -> trả lời từ chối dài 10 s.
+            if not chat.place_hint():
+                with contextlib.suppress(Exception):
+                    # to_thread chép contextvars: refresh ghi cache đúng kính đang phục vụ.
+                    await asyncio.wait_for(asyncio.to_thread(chat.refresh_location_once, _PLACE_WAIT_S),
+                                           _PLACE_WAIT_S + 0.5)
+            place = chat.place_hint()
+            if place:
+                query = f"{text} {place}"
+        task = asyncio.ensure_future(search.search(query))
         try:
-            if config.SEARCH_FILLER:
-                yield FILLER_SEARCHING + "\n"
             results = await task
         finally:
             task.cancel()

@@ -140,3 +140,30 @@ def test_press_without_speech_turns_alert_off(monkeypatch):
 
 def test_noise_em_is_dropped():
     assert stt_filter.is_noise("Em")
+
+
+def test_weather_search_gets_phone_location_first(monkeypatch):
+    from handlers import chat
+    from models import search
+
+    queries = []
+
+    async def fake_search(q):
+        queries.append(q)
+        return []
+
+    async def fake_answer(intent, text, image, results=None, **kw):
+        yield "ok"
+
+    monkeypatch.setattr(search, "available", lambda: True)
+    monkeypatch.setattr(search, "search", fake_search)
+    monkeypatch.setattr(final_router.general, "answer", fake_answer)
+    monkeypatch.setattr(chat.visioncare_client, "get_device_location", lambda timeout_seconds=12.0: {
+        "lat": 10.77, "lng": 106.70, "address": "Phường Bến Thành, Quận 1", "captured_at": None})
+    chat.reset_location_cache()
+
+    async def go():
+        return [p async for p in final_router._web_answer(Decision("chat", needs_web=True), "Thời tiết hôm nay thế nào")]
+
+    asyncio.run(go())
+    assert queries == ["Thời tiết hôm nay thế nào Phường Bến Thành, Quận 1"]

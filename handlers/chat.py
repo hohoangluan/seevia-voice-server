@@ -143,14 +143,15 @@ def _fix_age_seconds(captured_at: str | None) -> float | None:
     return (datetime.now(UTC) - stamp).total_seconds()
 
 
-def refresh_location_once() -> bool:
+def refresh_location_once(timeout_seconds: float | None = None) -> bool:
     """Đi lấy vị trí một lần và ghi vào cache. Trả về lấy được hay không.
 
     Tách khỏi vòng lặp để test gọi được thẳng, và để `app.py` lấy lượt đầu ngay
     lúc khởi động thay vì đợi hết một nhịp.
     """
     try:
-        result = visioncare_client.get_device_location()
+        result = (visioncare_client.get_device_location() if timeout_seconds is None
+                  else visioncare_client.get_device_location(timeout_seconds))
     except Exception:  # noqa: BLE001 - thread nền chết lặng còn tệ hơn
         logger.exception("Lỗi khi lấy vị trí ở thread nền")
         return False
@@ -307,6 +308,15 @@ def _location_text() -> str:
     """
     fix = _recent_fix()
     return fix[0] if fix else ""
+
+
+def place_hint() -> str:
+    """Địa chỉ ngắn của vị trí trong cache (không chờ), để ghép vào câu tra web phụ thuộc nơi chốn."""
+    fix = _recent_fix()
+    if fix is None:
+        return ""
+    _, _, lat, lng, address = fix
+    return address or f"{lat},{lng}"
 
 
 def _recent_fix():

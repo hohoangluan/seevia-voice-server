@@ -541,7 +541,7 @@ OCR_CAPTURE_WAIT_S = float(get("OCR_CAPTURE_WAIT_S", "12"))
 TEXT_DETECTOR = get("TEXT_DETECTOR", "auto")
 
 # Hazard (§11). Mỗi profile chọn trọng số và bộ nhãn tương ứng.
-HAZARD_MODEL_PROFILE = get("HAZARD_MODEL_PROFILE", "coco")
+HAZARD_MODEL_PROFILE = get("HAZARD_MODEL_PROFILE", "obstacle")  # coco = YOLO11n COCO cũ
 _HAZARD_MODEL_FILES = {"coco": "yolo11n.onnx", "obstacle": "ft_11s_last_320.onnx"}
 if HAZARD_MODEL_PROFILE not in _HAZARD_MODEL_FILES:
     raise ValueError("HAZARD_MODEL_PROFILE phải là coco hoặc obstacle")
@@ -558,8 +558,8 @@ HAZARD_MIN_LEVEL = int(get("HAZARD_MIN_LEVEL", "2"))
 # Logic hazard: "area" = luật diện tích hộp (hành vi cũ, mặc định); "predict" = ước lượng khoảng cách +
 # dự đoán quỹ đạo, xếp mức theo thời gian tới hành lang (TTE). Chỉ bật bằng env.
 HAZARD_LOGIC = get("HAZARD_LOGIC", "area")
-# Luật area theo từng vật. Đặt 0 để quay về luật area cũ.
-HAZARD_AREA_V2 = get("HAZARD_AREA_V2", "0") == "1"
+# Luật area theo từng vật (mặc định từ 09/12: vật đứng yên không nhắc mãi). Đặt 0 để quay về luật area cũ.
+HAZARD_AREA_V2 = get("HAZARD_AREA_V2", "1") == "1"
 HAZARD_VEHICLE_MIN_SCORE = float(get("HAZARD_VEHICLE_MIN_SCORE", "0.55"))
 # Luật area: khoảng nhìn lại diện tích và thời gian xác nhận cùng mức (ms).
 HAZARD_APPROACH_MS = float(get("HAZARD_APPROACH_MS", "125"))

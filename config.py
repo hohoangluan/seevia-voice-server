@@ -552,6 +552,9 @@ HAZARD_MIN_LEVEL = int(get("HAZARD_MIN_LEVEL", "2"))
 # Logic hazard: "area" = luật diện tích hộp (hành vi cũ, mặc định); "predict" = ước lượng khoảng cách +
 # dự đoán quỹ đạo, xếp mức theo thời gian tới hành lang (TTE). Chỉ bật bằng env.
 HAZARD_LOGIC = get("HAZARD_LOGIC", "area")
+# Luật area theo từng vật. Đặt 0 để quay về luật area cũ.
+HAZARD_AREA_V2 = get("HAZARD_AREA_V2", "0") == "1"
+HAZARD_VEHICLE_MIN_SCORE = float(get("HAZARD_VEHICLE_MIN_SCORE", "0.55"))
 # Luật area: khoảng nhìn lại diện tích và thời gian xác nhận cùng mức (ms).
 HAZARD_APPROACH_MS = float(get("HAZARD_APPROACH_MS", "125"))
 HAZARD_CONFIRM_MS = float(get("HAZARD_CONFIRM_MS", "130"))

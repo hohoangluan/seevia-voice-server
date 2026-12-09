@@ -157,14 +157,15 @@ async def run(ws: WebSocket, session: LiveSession) -> None:
                 break
             if result.level >= _HIGH_LEVEL:
                 clock.mark()  # TRƯỚC khi gửi: audio outbox phải dừng ngay, hazard đi trước
-            # Mức dưới HAZARD_MIN_LEVEL coi như an toàn: không tới AntiAnnoy, không gửi kính.
-            sent = anti.step(result.level if result.level >= config.HAZARD_MIN_LEVEL else 0, result.urgent)
-            if sent:
-                await ws.send_text(protocol.hazard(result.level, result.dir, result.kind))
-                logger.info("hazard level=%d dir=%s kind=%s", result.level, result.dir, result.kind)
-                usage_sessions.alert_for(session.device, result.level)  # chỉ cảnh báo đã phát (sau chống làm phiền)
+            alert = anti.decide(result)
+            if alert is not None:
+                await ws.send_text(protocol.hazard(alert.level, alert.dir, alert.kind))
+                logger.info("hazard level=%d dir=%s kind=%s", alert.level, alert.dir, alert.kind)
+                usage_sessions.alert_for(session.device, alert.level)  # chỉ cảnh báo đã phát (sau chống làm phiền)
             if debug is not None and size[0]:  # SAU hazard, không chờ gửi; JPEG hỏng (0x0) thì bỏ khung
-                debug({**_det_frame(result, detections, size, bool(sent)), protocol.DEBUG_JPEG: frame})
+                if alert is not None:
+                    alert.levels = result.levels
+                debug({**_det_frame(alert or result, detections, size, alert is not None), protocol.DEBUG_JPEG: frame})
             frames += 1
             total_ms += (time.perf_counter() - started) * 1000
         # "Tắt cảnh báo": báo kính tắt camera live. Không xét `box.closed`: kính vẫn stream nên luồng nhận

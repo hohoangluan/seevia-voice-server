@@ -276,6 +276,10 @@ class AntiAnnoy:
             self.current = level
         return False
 
+    def decide(self, result: Hazard) -> Hazard | None:
+        level = result.level if result.level >= config.HAZARD_MIN_LEVEL else 0
+        return result if self.step(level, result.urgent) else None
+
     def _release(self, level: int, now: float) -> bool | None:
         """Đuôi nhả (release_s > 0): hết dấu hiệu nguy hiểm (mức < 2 giữ `down_hold` khung) thì kêu thêm release_s giây
         như mức cũ vẫn còn (một lần nhắc đến hạn vẫn gửi), rồi dừng hẳn, không nhắc 2 s nữa, tới khi có mức >= 2.
@@ -324,13 +328,19 @@ def make_tracker():
     if _logic() == "predict":
         from live import hazard_predict
         return hazard_predict.PredictTracker(hazard_predict.PredictParams.from_config())
+    if config.HAZARD_AREA_V2:
+        from live.hazard_area import AreaTracker
+        return AreaTracker()
     return HazardTracker()
 
 
-def make_anti(clock=time.monotonic) -> AntiAnnoy:
+def make_anti(clock=time.monotonic):
     """Area xác nhận mức theo thời gian; predict dùng phiếu mức 3 và giữ khi hạ theo khung."""
     if _logic() == "predict":
         return AntiAnnoy(clock, l3_vote=config.HAZARD_L3_VOTE, down_hold=config.HAZARD_DOWN_HOLD,
                          bypass_vote=config.HAZARD_NEW_BYPASS_VOTE == "1", release_s=config.HAZARD_RELEASE_S)
+    if config.HAZARD_AREA_V2:
+        from live.hazard_area import AreaAlerts
+        return AreaAlerts()
     # Dung sai 20% cho jitter quanh nhịp camera danh nghĩa.
     return AntiAnnoy(clock, confirm_s=0.8 * config.HAZARD_CONFIRM_MS / 1000)

@@ -93,7 +93,7 @@ class TrackSet:
         for tr in tracks:
             if ego_shift_rad:
                 tr.x[0] += tr.x[1] * ego_shift_rad
-        pairs = self._match(tracks, dets, box_shift_x)
+        pairs = match_iou(tracks, dets, box_shift_x)
         matched_det: set[int] = set()
         for ti, di in pairs:
             tr, det, est = tracks[ti], dets[di], ests[di]
@@ -167,28 +167,32 @@ class TrackSet:
         self._set_anchor(tr, est.z_m, det.box)
         return tr
 
-    @staticmethod
-    def _match(tracks: list[Track], dets: list[hazard.Detection], box_shift_x: float) -> list[tuple[int, int]]:
-        """Gán tham lam theo IoU giảm dần, cùng nhóm, IoU >= IOU_MIN. -> [(chỉ số track, chỉ số detection)]."""
-        if not tracks or not dets:
-            return []
-        tb = np.array([tr.box for tr in tracks], dtype=np.float64)
-        db = np.array([d.box for d in dets], dtype=np.float64)
-        if box_shift_x:
-            tb[:, [0, 2]] += box_shift_x
-        iw = np.minimum(tb[:, None, 2], db[None, :, 2]) - np.maximum(tb[:, None, 0], db[None, :, 0])
-        ih = np.minimum(tb[:, None, 3], db[None, :, 3]) - np.maximum(tb[:, None, 1], db[None, :, 1])
-        inter = np.clip(iw, 0, None) * np.clip(ih, 0, None)
-        area_t = (tb[:, 2] - tb[:, 0]) * (tb[:, 3] - tb[:, 1])
-        area_d = (db[:, 2] - db[:, 0]) * (db[:, 3] - db[:, 1])
-        union = area_t[:, None] + area_d[None, :] - inter
-        iou = np.where(union > 1e-12, inter / np.maximum(union, 1e-12), 0.0)
-        rows, cols = np.nonzero(iou >= IOU_MIN)
-        order = sorted(zip(iou[rows, cols].tolist(), rows.tolist(), cols.tolist()), reverse=True)
-        pairs, used_t, used_d = [], set(), set()
-        for _, i, j in order:
-            if i in used_t or j in used_d or tracks[i].group != dets[j].group:
-                continue
-            used_t.add(i); used_d.add(j)
-            pairs.append((i, j))
-        return pairs
+
+def match_iou(
+    tracks: list,
+    dets: list[hazard.Detection],
+    box_shift_x: float = 0.0,
+) -> list[tuple[int, int]]:
+    """Gán tham lam theo IoU giảm dần, cùng nhóm, IoU >= IOU_MIN. -> [(chỉ số track, chỉ số detection)]."""
+    if not tracks or not dets:
+        return []
+    tb = np.array([tr.box for tr in tracks], dtype=np.float64)
+    db = np.array([d.box for d in dets], dtype=np.float64)
+    if box_shift_x:
+        tb[:, [0, 2]] += box_shift_x
+    iw = np.minimum(tb[:, None, 2], db[None, :, 2]) - np.maximum(tb[:, None, 0], db[None, :, 0])
+    ih = np.minimum(tb[:, None, 3], db[None, :, 3]) - np.maximum(tb[:, None, 1], db[None, :, 1])
+    inter = np.clip(iw, 0, None) * np.clip(ih, 0, None)
+    area_t = (tb[:, 2] - tb[:, 0]) * (tb[:, 3] - tb[:, 1])
+    area_d = (db[:, 2] - db[:, 0]) * (db[:, 3] - db[:, 1])
+    union = area_t[:, None] + area_d[None, :] - inter
+    iou = np.where(union > 1e-12, inter / np.maximum(union, 1e-12), 0.0)
+    rows, cols = np.nonzero(iou >= IOU_MIN)
+    order = sorted(zip(iou[rows, cols].tolist(), rows.tolist(), cols.tolist()), reverse=True)
+    pairs, used_t, used_d = [], set(), set()
+    for _, i, j in order:
+        if i in used_t or j in used_d or tracks[i].group != dets[j].group:
+            continue
+        used_t.add(i); used_d.add(j)
+        pairs.append((i, j))
+    return pairs

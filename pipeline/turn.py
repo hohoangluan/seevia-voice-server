@@ -261,6 +261,7 @@ async def run(
         )
         llm_usage.bind_attempt(attempt_id)
         ctx.capture = conversation.Capture(book, text)
+        ctx.song_confidence = getattr(transcriber, "song_confidence", None)
         if reply is None:
             token = conversation.current_capture.set(ctx.capture)
             try:

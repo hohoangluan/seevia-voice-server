@@ -203,10 +203,12 @@ def test_transcribe_uses_registered_user_hotwords(monkeypatch):
 
 
 def test_streaming_transcriber_decodes_with_its_own_hotwords(monkeypatch):
+    from pipeline import stt_dual
     from pipeline.stt_stream import StreamingTranscriber
 
     seen = []
-    monkeypatch.setattr(stt, "decode_samples", lambda samples, hotwords=None: seen.append(hotwords) or "MẸ")
+    monkeypatch.setattr(stt_dual, "decode_branch1",
+                        lambda samples, hotwords=None: seen.append(hotwords) or stt_dual.Hyp("MẸ"))
     stt.set_user_hotwords(["bố"])
     try:
         t = StreamingTranscriber("audio/wav")

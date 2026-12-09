@@ -161,9 +161,11 @@ def _read_sms_result(
             or (number_tail is not None and item.get("number_tail") != number_tail)
         ):
             continue
-        key = f"sms:{device}:{item['id']}"
-        if not messages.was_spoken(key):
-            unread.setdefault(key, item)
+        key = messages.sms_key(device, item["id"])
+        unread.setdefault(key, item)
+
+    for key in messages.spoken_sms(unread):
+        del unread[key]
 
     if not unread:
         if sender is None:

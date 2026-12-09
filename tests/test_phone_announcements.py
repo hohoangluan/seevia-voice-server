@@ -117,7 +117,7 @@ def test_full_announcement_uses_sms_read_and_acknowledges_message(monkeypatch):
 
         def read(_image, _command, *, app, sender, number_tail):
             reads.append((app, sender, number_tail))
-            yield messages.SmsUtterance("Mẹ nhắn trên Zalo: Tin mẫu", "sms:k1:app:1")
+            yield messages.SmsUtterance("Mẹ nhắn trên Zalo: Tin mẫu", messages.sms_key("k1", "app:1"))
 
         async def audio(reply, *_):
             assert reply.private_speech
@@ -146,7 +146,7 @@ def test_full_announcement_uses_sms_read_and_acknowledges_message(monkeypatch):
         await session._result_task
         assert reads == [("Zalo", "Mẹ", None)]
         assert lines == ["Mẹ vừa nhắn tin cho bạn trên Zalo.", "Mẹ nhắn trên Zalo: Tin mẫu"]
-        assert messages.was_spoken("sms:k1:app:1")
+        assert messages.was_spoken(messages.sms_key("k1", "app:1"))
         messages.reset()
 
     asyncio.run(run())

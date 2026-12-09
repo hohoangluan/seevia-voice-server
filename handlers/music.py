@@ -2,27 +2,21 @@ import re
 from collections.abc import Iterator
 
 import config
-from handlers.action_flow import recall, remember, run_action
+from handlers.action_flow import run_action
 
-# Đo trên Spotify (2026-10-22): tìm theo tên bài trơn ("Lạc trôi", "Nơi này có anh", "Hãy trao cho anh") ra đúng
-# bản gốc ở vị trí 1, nên KHÔNG hỏi "ca sĩ nào?". Câu hỏi đó còn chạy ở nền làn D nên câu trả lời của người dùng
-# không quay về đây được: lệnh không bao giờ được gửi. Sai bài thì câu kết quả đọc tên + ca sĩ thật, người dùng nói
-# lại kèm ca sĩ là xong.
+from pipeline.hearfix import fold
 
-
-
-# "mở nhạc đi" / "bật nhạc lên" / "đổi bài khác" là ý muốn nghe nhạc, chưa phải một bài cụ thể. Bộ phân loại trả
-# 'song': 'nhạc' hoặc không trả gì (đo thật). Không đem nguyên câu đi tìm (ra bài tên "Nhạc"), cũng không hỏi lại:
-# phát luôn một bài phổ biến, xoay vòng theo kính để "bài khác" ra bài khác; câu kết quả đọc tên bài thật.
-_GENERIC_SONG_WORDS = frozenset({
+ASK_SONG = "Bạn muốn nghe bài gì?"
+_GENERIC_SONG_WORDS = frozenset(map(fold, (
     "nhạc", "bài hát", "bài nhạc", "bài", "một bài", "một bài hát",
     "nhạc đi", "bật nhạc", "mở nhạc", "nghe nhạc", "phát nhạc",
     "bài khác", "bài hát khác", "bài tiếp", "bài tiếp theo", "đổi bài", "đổi bài khác", "chuyển bài",
-    "nhạc hay", "bài gì cũng được", "gì cũng được", "bất kỳ",
-})
-# Truy vấn Spotify cho yêu cầu chung chung (đo 2026-10-22: mỗi cụm ra một bài tiếng Việt phổ biến ở vị trí 1).
-_GENERIC_QUERIES = ("nhạc Việt", "nhạc trẻ", "nhạc trữ tình", "nhạc Trịnh", "bolero")
-_GENERIC_TURN = "generic_song_turn"
+    "nhạc hay", "bài gì cũng được", "gì cũng được", "bất kỳ", "bất kỳ bài nào",
+    "nào đó", "gì đó", "bài nào", "bài nào đó", "bài gì đó", "bài bất kỳ",
+    "một bài nào đó", "một bài gì đó", "một bài bất kỳ", "bài hát nào đó", "bài hát gì đó",
+    "mưa bay nào đó",  # STT nhầm câu “mở bài nào đó” trong E2E.
+)))
+_PLAY_PREFIX = re.compile(r"^(?:hãy\s+)?(?:mở|bật|phát|nghe)\s+", re.IGNORECASE)
 
 # Không mặc định "tăng": người khiếm thị không nhìn được thanh âm lượng, một
 # tiếng to đột ngột không ai yêu cầu là thứ họ không kịp trở tay.
@@ -43,7 +37,7 @@ _VOLUME_PROGRESS = ("Vẫn đang chỉnh âm lượng, bạn chờ một chút."
 # của `music_play` có tên bài nên không dựng sẵn được cả câu — chỉ nửa sau là cố
 # định, và `_sentences()` cắt ở dấu chấm nên đúng nửa đó vẫn trúng cache.
 STATIC_SPEECH: tuple[str, ...] = (
-
+    ASK_SONG,
     _ASK_VOLUME,
     *_PLAY_PROGRESS,
     _STOP_ACK,
@@ -56,25 +50,31 @@ STATIC_SPEECH: tuple[str, ...] = (
 
 
 def names_a_song(song: str | None) -> bool:
-    """`song` có phải một cái tên thật, hay chỉ là cách nói "tôi muốn nghe nhạc"."""
-    cleaned = " ".join((song or "").strip().strip(".,!?").lower().split())
-    cleaned = re.sub(r"\s+(?:đi|lên|nhé|nha|với|đi nào|cho tôi|giúp tôi)$", "", cleaned)
-    return bool(cleaned) and cleaned not in _GENERIC_SONG_WORDS
+    """A generic music request has no title suitable for playback."""
+    cleaned = (song or "").strip().strip(".,!?")
+    cleaned = re.sub(r"\s+(?:đi|lên|nhé|nha|với|đi nào|cho tôi|giúp tôi)$", "", cleaned, flags=re.IGNORECASE)
+    if not cleaned:
+        return False
+    return fold(cleaned) not in _GENERIC_SONG_WORDS and fold(_PLAY_PREFIX.sub("", cleaned)) not in _GENERIC_SONG_WORDS
 
 
-def generic_query() -> str:
-    """Bài cho yêu cầu chung chung; lần sau ra truy vấn kế tiếp (theo kính)."""
-    turn = int(recall(_GENERIC_TURN) or 0)
-    remember(_GENERIC_TURN, str(turn + 1))
-    return _GENERIC_QUERIES[turn % len(_GENERIC_QUERIES)]
+def is_generic_request(text: str) -> bool:
+    cleaned = text.strip().strip(".,!?")
+    return bool(_PLAY_PREFIX.match(cleaned) and not names_a_song(cleaned)
+                or fold(cleaned) == "mua bay nao do")
 
 
 def handle_play(image: bytes, command_text: str, params: dict | None = None) -> Iterator[str]:
     params = params or {}
     volume = params.get("volume")
-    song = params["song"].strip() if names_a_song(params.get("song")) else generic_query()
+    song = (params.get("song") or "").strip()
+    if not names_a_song(song):
+        yield ASK_SONG
+        return
 
     payload = {"song": song}
+    if params.get("spotify_uri"):
+        payload["spotify_uri"] = params["spotify_uri"]
     if volume is not None and isinstance(volume, int) and 0 <= volume <= 100:
         payload["volume"] = volume
 

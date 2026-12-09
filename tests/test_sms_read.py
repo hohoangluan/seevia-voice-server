@@ -51,7 +51,7 @@ def test_callback_formatting_does_not_consume_messages(phone_result):
         conversation.current_capture.reset(token)
     assert lines[1:] == ["Viettel nhắn: Tin mẫu 2", "Viettel nhắn: Tin mẫu 3",
                          "Viettel nhắn: Tin mẫu 4", "Còn 1 tin nữa."]
-    assert not any(messages.was_spoken(f"sms:kinh-a:{i}") for i in range(1, 5))
+    assert not any(messages.was_spoken(messages.sms_key("kinh-a", str(i))) for i in range(1, 5))
     assert "Tin mẫu" not in result_speech.speak_result("sms_read", phone_result)
 
 
@@ -127,8 +127,8 @@ async def _ws_sms_read(monkeypatch, tmp_path, caplog):
             first = await next_reply()  # Tin 2 phát xong.
             second = await asyncio.wait_for(sent.get(), 1)  # Tin 3 đã gửi nhưng chưa phát xong.
             assert first["turn"] != second["turn"]
-            assert messages.was_spoken("sms:kinh-a:2")
-            assert not messages.was_spoken("sms:kinh-a:3")
+            assert messages.was_spoken(messages.sms_key("kinh-a", "2"))
+            assert not messages.was_spoken(messages.sms_key("kinh-a", "3"))
         finally:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)

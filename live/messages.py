@@ -9,8 +9,16 @@ Phiên chết thì hàng đợi mất, nhưng tin vẫn chưa đọc ở AB nên
 """
 
 import collections
+import json
 import logging
+import sqlite3
 import threading
+import time
+from contextlib import closing
+from hashlib import sha256
+from pathlib import Path
+
+import config
 
 
 logger = logging.getLogger("blind_assist")
@@ -29,6 +37,48 @@ class SmsUtterance(str):
         return line
 
 
+SMS_LEDGER_PATH = Path(config.STORAGE_DIR) / "sms-read.sqlite3"
+# The phone only returns 48 hours of messages. Leave room for clock skew and delayed updates.
+_SMS_RETENTION_S = 7 * 24 * 60 * 60
+
+
+def sms_key(device: str, message_id: str) -> str:
+    return "sms:" + json.dumps((device, message_id), separators=(",", ":"))
+
+
+def _sms_db():
+    SMS_LEDGER_PATH.parent.mkdir(parents=True, exist_ok=True)
+    db = sqlite3.connect(SMS_LEDGER_PATH)
+    try:
+        db.execute("CREATE TABLE IF NOT EXISTS spoken_sms (key TEXT PRIMARY KEY, played_at REAL NOT NULL)")
+    except BaseException:
+        db.close()
+        raise
+    return db
+
+
+def spoken_sms(keys) -> set[str]:
+    """Fetch receipts for a batch of inbox ids without storing message contents."""
+    by_digest = {sha256(key.encode()).hexdigest(): key for key in keys}
+    if not by_digest:
+        return set()
+    placeholders = ", ".join("?" for _ in by_digest)
+    with closing(_sms_db()) as db:
+        hits = db.execute(
+            f"SELECT key FROM spoken_sms WHERE key IN ({placeholders})",
+            tuple(by_digest),
+        ).fetchall()
+    return {by_digest[digest] for (digest,) in hits}
+
+
+def _commit_sms(key: str) -> bool:
+    digest = sha256(key.encode()).hexdigest()
+    now = time.time()
+    with closing(_sms_db()) as db, db:
+        db.execute("DELETE FROM spoken_sms WHERE played_at < ?", (now - _SMS_RETENTION_S,))
+        return db.execute("INSERT OR IGNORE INTO spoken_sms VALUES (?, ?)", (digest, now)).rowcount == 1
+
+
 _SPOKEN_MAX = 512
 _spoken: "collections.OrderedDict[str, None]" = collections.OrderedDict()
 _lock = threading.Lock()
@@ -40,6 +90,8 @@ _SEEN_MAX = 512
 
 def mark_spoken(message_id: str) -> bool:
     """True = lần đầu (được đọc); False = đã đọc rồi. Gọi NGAY trước khi đọc."""
+    if message_id.startswith("sms:"):
+        return _commit_sms(message_id)
     with _lock:
         if message_id in _spoken:
             return False
@@ -56,6 +108,8 @@ def unmark_spoken(message_id: str) -> None:
 
 
 def was_spoken(message_id: str) -> bool:
+    if message_id.startswith("sms:"):
+        return bool(spoken_sms((message_id,)))
     with _lock:
         return message_id in _spoken
 

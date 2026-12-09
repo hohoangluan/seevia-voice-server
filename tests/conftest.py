@@ -22,7 +22,10 @@ def isolated_phrase_cache_dir(tmp_path, monkeypatch):
     thật thì lần chạy server sau nạp đúng mấy byte đó và im lặng ở những câu
     đáng lẽ phát ngay — hỏng trong im lặng, không lỗi, không log. Đã dính rồi.
     """
+    from live import messages
+
     monkeypatch.setattr(config, "PHRASE_CACHE_DIR", str(tmp_path / "tts_phrases"))
+    monkeypatch.setattr(messages, "SMS_LEDGER_PATH", tmp_path / "sms-read.sqlite3")
 
 
 @pytest.fixture(autouse=True)

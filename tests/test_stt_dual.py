@@ -321,9 +321,7 @@ def test_transcriber_dual_llm_timeout_keeps_turn_alive(fake_branches, monkeypatc
 
 
 def test_transcriber_single_branch_unchanged(monkeypatch):
-    from pipeline import stt
-
-    monkeypatch.setattr(stt, "decode_samples", lambda samples, hotwords=None: "ĐỌC GIÚP TÔI")
+    monkeypatch.setattr(sd, "decode_branch1", lambda *_: sd.Hyp("ĐỌC GIÚP TÔI"))
     monkeypatch.setattr(sd, "submit_branch2", lambda *a: pytest.fail("không được chạy nhánh 2"))
     tr = StreamingTranscriber(dual=False)
     _feed(tr)
@@ -408,3 +406,15 @@ def test_protect_keeps_the_side_that_has_the_stop_verb(monkeypatch):
     pick = Pick(favor="TẮT NHẠC", prob=0.9)
     d = run(sd.decide(hyp("TẮT NHẠC"), hyp("DỪNG NHẠC"), None, "llm", probs=pick))
     assert d.source == "llm" and pick.calls
+
+
+def test_song_confidence_uses_only_the_spoken_title():
+    tr = StreamingTranscriber(dual=False)
+    tr._h1 = sd.Hyp(
+        "MỞ BÀI LẠC TRÔI",
+        [sd.Word("MỞ", -2), sd.Word("BÀI", -1), sd.Word("LẠC", -0.1), sd.Word("TRÔI", -0.2)],
+        scored=True,
+    )
+
+    assert tr.song_confidence("Lạc Trôi") == pytest.approx(0.8187, abs=0.0001)
+    assert tr.song_confidence("Lạc Lối") is None

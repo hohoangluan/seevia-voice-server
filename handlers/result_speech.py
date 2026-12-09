@@ -85,7 +85,8 @@ _NAV_SENT = "Đã gửi chỉ đường đi bộ sang Google Maps trên điện 
 # Nói đúng như vậy thay vì "đã dừng" (báo bừa thành công).
 _NAV_STOPPED = "Đã dừng chỉ đường. Google Maps trên điện thoại có thể vẫn đang chạy."
 _MUSIC_STOPPED = "Đã dừng phát nhạc."
-_VOLUME_CHANGED = "Đã thay đổi âm lượng."
+_VOLUME_MAX = "Âm lượng đã ở mức cao nhất."
+_VOLUME_MIN = "Âm lượng đã ở mức thấp nhất."
 _RIDE_CANCELLED = "Đã bỏ đặt xe. Đặt trong Grab thì huỷ ở đó."
 _DONE = "Đã thực hiện xong."
 _SMS_SENT = "Đã gửi."
@@ -109,7 +110,8 @@ STATIC_SPEECH: tuple[str, ...] = (
     _NAV_SENT,
     _NAV_STOPPED,
     _MUSIC_STOPPED,
-    _VOLUME_CHANGED,
+    _VOLUME_MAX,
+    _VOLUME_MIN,
     _RIDE_CANCELLED,
     _RIDE_APP_OPENED,
     _RIDE_REQUESTED,
@@ -151,9 +153,17 @@ def _success_speech(operation: str, result: dict) -> str:
 
     if operation == "music_volume":
         level = result.get("level")
+        before, after = result.get("before_step"), result.get("after_step")
+        if before is not None and before == after:
+            if after == result.get("max_step"):
+                return _VOLUME_MAX
+            if after == 0:
+                return _VOLUME_MIN
+            if isinstance(level, int):
+                return f"Âm lượng vẫn ở mức {level} phần trăm."
         if isinstance(level, int):
             return f"Âm lượng hiện ở mức {level} phần trăm."
-        return _VOLUME_CHANGED
+        return _GENERIC_FAILURE["music_volume"]
 
     if operation == "navigation_stop":
         return _NAV_STOPPED

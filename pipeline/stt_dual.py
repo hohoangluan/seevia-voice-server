@@ -56,6 +56,7 @@ class Hyp:
     text: str = ""
     words: list[Word] = field(default_factory=list)
     ms: float = 0.0
+    scored: bool = False
 
 
 def rich_result(result, ms: float = 0.0) -> Hyp:
@@ -78,7 +79,7 @@ def rich_result(result, ms: float = 0.0) -> Hyp:
         cur_lp = min(cur_lp, lp)
     if cur:
         out.append(Word("".join(cur).strip(), cur_lp))
-    return Hyp(text, out, ms)
+    return Hyp(text, out, ms, scored=True)
 
 
 # ── căn chỉnh hai chuỗi từ ──────────────────────────────────────────────────

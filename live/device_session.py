@@ -29,6 +29,7 @@ import contextvars
 import json
 import logging
 import secrets
+import sqlite3
 import threading
 import time
 from collections.abc import Awaitable, Callable
@@ -617,8 +618,13 @@ class DeviceSession:
             if playback is not None and playback[0] == turn_id and not playback[2].done():
                 completed = frame.get("aborted") is not True
                 if completed and playback[1] is not None:
-                    messages.mark_spoken(playback[1])
-                playback[2].set_result(completed)
+                    try:
+                        await asyncio.to_thread(messages.mark_spoken, playback[1])
+                    except (OSError, sqlite3.Error):
+                        logger.warning("Không lưu được xác nhận đã phát SMS")
+                        completed = False
+                if not playback[2].done():
+                    playback[2].set_result(completed)
             self._playback_finished(turn_id)
             waiting = self._usage_playing.pop(turn_id, None)
             if waiting is not None:  # `played` lặp / của lượt không đo: bỏ qua
@@ -804,6 +810,8 @@ class DeviceSession:
                     part = turn if first else _Turn(f"result-sms-{secrets.token_hex(8)}")
                     first = False
                     private = isinstance(line, messages.SmsUtterance)
+                    if private and await asyncio.to_thread(messages.was_spoken, line.key):
+                        continue
                     piece = Reply(speech=[line], intent=reply.intent, lane=reply.lane, private_speech=private)
                     if not private:
                         await self._send_reply_locked(part, piece, released)

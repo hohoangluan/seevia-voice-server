@@ -855,9 +855,14 @@ async def route(ctx: TurnContext, d: Decision, text: str) -> Reply:
         ctx.cancel_speculation(keep_params=True)
         return await _lane_d(ctx, d, text, params)
 
-    if (d.intent == "ocr" and d.ocr_mode == "reread"
-            and _BARE_REFERENCE.fullmatch(text.lower().strip(" .!?"))):
-        return await _lane_a(ctx, replace(d, intent="chat", needs_web=False), text)
+    if d.intent in ("ocr", "ask") and _BARE_REFERENCE.fullmatch(text.lower().strip(" .!?")):
+        reread_without_command = d.intent == "ocr" and d.ocr_mode == "reread"
+        ask_without_context = (
+            d.intent == "ask" and image_buffer.get(ctx.device, ctx.turn_id) is None
+            and not any(turn.intent in general.VISION_INTENTS for turn in ctx.context_turns)
+        )
+        if reread_without_command or ask_without_context:
+            return await _lane_a(ctx, replace(d, intent="chat", needs_web=False), text)
 
     stop = _dropped_stop(ctx, d, text)
     if stop is not None:

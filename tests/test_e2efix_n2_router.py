@@ -344,3 +344,11 @@ def test_e2e09_explicit_no_more_music_is_stop(ctx, lanes):
 def test_e2e09_short_reference_needs_a_verb_to_reread(ctx, lanes, text, intent):
     reply = asyncio.run(final_router.route(ctx, label("ocr", ocr_mode="reread"), text))
     assert (reply.intent, reply.lane) == (intent, "A")
+
+
+@pytest.mark.parametrize("prior_image", [False, True])
+def test_e2e09_short_reference_requires_visual_context_for_ask(ctx, lanes, prior_image):
+    if prior_image:
+        ctx.context_turns = (conversation.Turn(0, "ask", "A", "Quả này là gì?", "Một quả táo."),)
+    reply = asyncio.run(final_router.route(ctx, label("ask"), "Táo ấy"))
+    assert (reply.intent, reply.lane) == ("ask" if prior_image else "chat", "A")

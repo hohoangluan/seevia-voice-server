@@ -2,6 +2,10 @@
 
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from live.text_align import ReadPlan
 
 
 @dataclass
@@ -38,3 +42,4 @@ class Reply:
     # False: không phải một lần dùng (vd. "có"/"không" đứng một mình khi không có câu hỏi nào đang chờ).
     counted: bool = True
     private_speech: bool = False  # SMS content is excluded from diagnostics
+    ocr_plan: "ReadPlan | None" = None  # kết quả dò đã có cho ảnh lượt, dùng ở trang giám sát

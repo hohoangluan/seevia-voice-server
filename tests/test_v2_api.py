@@ -2,6 +2,7 @@
 
 import io
 import json
+import time
 
 import numpy as np
 import pytest
@@ -331,14 +332,19 @@ def test_nav_live_sends_hazard_for_close_vehicle(world, monkeypatch, size, fps, 
 
 def test_ocr_live_aligns_captures_and_reads(world, monkeypatch):
     monkeypatch.setattr(config, "OCR_GOOD_FRAMES", 2)
+    monkeypatch.setattr(config, "LIVE_MAX_FPS", 0)
     session = sessions.create("aa:bb", "ocr", {"mode": "read"})
     good = bytes([1]) + _jpeg(640, 480, text_lines=True)
     with client.websocket_connect(f"/v2/live?token={session.token}") as ws:
         assert json.loads(ws.receive_text()) == {"t": "cam", "size": "vga", "fps": 5, "quality": 12, "mode": "ocr"}
-        ws.send_bytes(good)
-        ws.send_bytes(good)
+        # Mailbox chỉ giữ ảnh mới nhất nếu khung tới dồn.
+        for _ in range(4):
+            ws.send_bytes(good)
+            time.sleep(0.1)
+        assert json.loads(ws.receive_text()) == {"t": "cue", "id": "hold_still"}
         # Dòng chữ ở khung VGA đã lớn: xin cỡ nhỏ nhất đủ (SVGA ~30 KB), không phải UXGA ~127 KB.
         assert json.loads(ws.receive_text()) == {"t": "capture", "size": "svga"}
+        assert json.loads(ws.receive_text()) == {"t": "cue", "id": "shutter"}
         ws.send_bytes(bytes([1]) + _jpeg(800, 600, text_lines=True))
         audio = ws.receive_bytes()
         assert audio[0] == 0x02 and len(audio) > 1

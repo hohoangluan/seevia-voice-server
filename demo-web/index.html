@@ -107,22 +107,27 @@
         <span id="capture-status" hidden><span id="capture-text" role="status"></span><span id="capture-time" class="mono" aria-hidden="true"></span></span>
       </div>
 
-      <p class="legend" aria-label="Chú giải box vật cản">
+      <p class="legend" aria-label="Chú giải khung hình">
         <span class="lg lg-0"><i></i>Mức 0–1 (mờ)</span>
         <span class="lg lg-2"><i></i>Mức 2 (nét đứt)</span>
         <span class="lg lg-3"><i></i>Mức 3 (nét đậm)</span>
         <span class="lg lg-ocr"><i></i>Chữ (OCR)</span>
+        <span class="lg lg-target" id="ocr-target-key" hidden><i></i>Vùng căn chữ</span>
       </p>
 
       <div class="modes-bar">
         <p class="modes-title" id="modes-title">Chế độ kính</p>
         <ul class="modes" id="modes" aria-labelledby="modes-title">
-          <li class="mode" data-mode="obstacle"><svg class="i" aria-hidden="true"><use href="#i-shield"/></svg><span class="mode-name">Tránh vật cản</span><span class="mode-state">Tắt</span></li>
-          <li class="mode" data-mode="ocr"><svg class="i" aria-hidden="true"><use href="#i-text"/></svg><span class="mode-name">Đọc chữ trực tiếp</span><span class="mode-state">Tắt</span></li>
-          <li class="mode" data-mode="nav"><svg class="i" aria-hidden="true"><use href="#i-route"/></svg><span class="mode-name">Chỉ đường</span><span class="mode-state">Tắt</span></li>
+          <li class="mode" data-mode="obstacle"><svg class="i" aria-hidden="true"><use href="#i-shield"/></svg><span class="mode-name">Di chuyển an toàn</span><span class="mode-state">Tắt</span></li>
+          <li class="mode" data-mode="ocr"><svg class="i" aria-hidden="true"><use href="#i-text"/></svg><span class="mode-name">Căn chữ</span><span class="mode-state">Tắt</span></li>
+          <li class="mode" data-mode="nav"><svg class="i" aria-hidden="true"><use href="#i-route"/></svg><span class="mode-name">Dẫn đường</span><span class="mode-state">Tắt</span></li>
           <li class="mode" data-mode="music"><svg class="i" aria-hidden="true"><use href="#i-music"/></svg><span class="mode-name">Nhạc</span><span class="mode-state">Tắt</span></li>
           <li class="mode" data-mode="call"><svg class="i" aria-hidden="true"><use href="#i-phone"/></svg><span class="mode-name">Cuộc gọi<small id="call-who"></small></span><span class="mode-state">Tắt</span></li>
         </ul>
+        <div class="nav-status" id="nav-status" role="status" hidden>
+          <p id="nav-destination"></p>
+          <p id="nav-instruction"></p>
+        </div>
       </div>
       <p class="sr" id="modes-live" role="status"></p>
     </section>

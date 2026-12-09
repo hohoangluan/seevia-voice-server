@@ -60,6 +60,7 @@ CONF_TAIL = (
 _CONF_RE = re.compile(r"\[\[[^\d\]]*(\d{1,3})")
 STATIC_SPEECH: tuple[str, ...] = (EXIT_READ, EXIT_MONEY, READ_FAILED, NO_TEXT)
 _FRAME_RECOVERY_S = 2.0
+_HOLD_FLASH_S = 0.65  # clip v2: 9802 mẫu ở 16 kHz, thêm một ít thời gian khởi phát
 
 def last_text(device: str) -> str | None:
     return conversation.last_ocr(conversation.ledger(device).turns())
@@ -404,22 +405,29 @@ async def _wait_frame(box: _Mailbox, session: LiveSession, min_width: int,
 
 def _debug_capture(debug, frame: bytes, size: str, w: int, h: int, elapsed: float) -> None:
     if debug is not None:
-        debug({"t": "ocr", "w": w, "h": h, "boxes": [], "cue": None, "capture": True,
+        debug({"t": "ocr", "phase": "captured", "w": w, "h": h, "boxes": [], "cue": None, "capture": True,
                "capture_size": size, "capture_ms": max(0, round(elapsed * 1000)), protocol.DEBUG_JPEG: frame})
+
+
+async def _request_capture(ws, box: _Mailbox, session: LiveSession, size: str, settle_s: float) -> float | None:
+    remaining = await ws.send_text(protocol.cue("hold_still"))
+    await asyncio.sleep(max(_HOLD_FLASH_S if remaining is None else remaining, settle_s))
+    if box.closed or session.closed.is_set():
+        return None
+    box.expect(int(_SIZE_W[size] * 0.9))
+    started = time.monotonic()
+    await ws.send_text(protocol.capture(size))
+    await ws.send_text(protocol.cue("shutter"))
+    return started
 
 
 async def _capture_once(ws: WebSocket, box: _Mailbox, session: LiveSession, size: str, settle_s: float = 0.0) -> bytes | None:
     """Đường nhanh khi đã biết chữ nhỏ (final_router._lane_b): xin ĐÚNG MỘT ảnh cỡ `size`, nhắn "Giữ yên." trong lúc
     chờ (clip trong flash). Ảnh tới mà bộ dò không còn thấy chữ (người dùng đã dời tay) thì bỏ, trả None để đọc ảnh lượt.
     Kính 4G đẩy UXGA ~14 s: `OCR_CAPTURE_WAIT_S` chặn trên."""
-    if settle_s > 0:  # ảnh lượt mờ: nhắn giữ yên TRƯỚC, chờ tay yên rồi mới chụp
-        await ws.send_text(protocol.cue("hold_still"))
-        await asyncio.sleep(settle_s)
-    capture_started = time.monotonic()
-    box.expect(int(_SIZE_W.get(size, 1600) * 0.9))
-    await ws.send_text(protocol.capture(size))
-    if settle_s <= 0:
-        await ws.send_text(protocol.cue("hold_still"))
+    capture_started = await _request_capture(ws, box, session, size, settle_s)
+    if capture_started is None:
+        return None
     captured = await _wait_frame(box, session, int(_SIZE_W.get(size, 1600) * 0.9), config.OCR_CAPTURE_WAIT_S)
     if captured is None:
         logger.info("OCR capture %s: không có ảnh trong %.0fs, dùng ảnh lượt", size, config.OCR_CAPTURE_WAIT_S)
@@ -515,7 +523,7 @@ async def run(ws: WebSocket, session: LiveSession) -> None:
             await _finish_read(ws, box, session, image, reason, mode, attempt_id, outcome)
             return
         good_fallback, fallback_reason = await _usable_image(fallback)
-        aligner = text_align.Aligner()
+        aligner = text_align.Aligner(opening_cue=True)  # câu mở đầu đã gửi cùng reply
         det = text_align.detector()
         started = time.monotonic()
         deadline = started + config.OCR_ALIGN_TIMEOUT_S
@@ -540,11 +548,12 @@ async def run(ws: WebSocket, session: LiveSession) -> None:
                             ", chụp luôn" if seen_text else ", chưa thấy chữ -> đọc ảnh lượt")
                 if not seen_text:
                     break
-                capture_sent, capture_deadline = True, now + 3.0 + config.OCR_CAPTURE_WAIT_S
                 min_width = int(_SIZE_W[last_size] * 0.9)
-                capture_started = time.monotonic()
-                box.expect(min_width)
-                await ws.send_text(protocol.capture(last_size))
+                await asyncio.sleep(aligner.cue_wait())
+                capture_started = await _request_capture(ws, box, session, last_size, 0.0)
+                if capture_started is None:
+                    break
+                capture_sent, capture_deadline = True, capture_started + 3.0 + config.OCR_CAPTURE_WAIT_S
             if capture_sent and now >= capture_deadline:
                 break
             frame = await box.take(min(0.5, recovery_deadline - now) if recovering else 0.5)
@@ -587,24 +596,30 @@ async def run(ws: WebSocket, session: LiveSession) -> None:
                     # giữ camera VGA tới hết trần căn khung. Muốn đọc tiếp thì nói lại "đọc chữ".
                     break
             action = aligner.step_gray(gray, boxes)
+            holding = action is not None and action.kind == "capture"
             if debug is not None:
-                debug({"t": "ocr", "w": gray.shape[1], "h": gray.shape[0],
+                h, w = gray.shape
+                debug({"t": "ocr", "phase": "hold" if holding else "align", "w": w, "h": h,
                        "boxes": [[int(v) for v in b] for b in boxes],
+                       "target": text_align.target_region(w, h), "guidance": aligner.problem,
                        "cue": action.cue if action is not None and action.kind == "cue" else None,
                        "capture": False,
                        protocol.DEBUG_JPEG: frame})
             if action is None:
                 continue
             if action.kind == "cue":
-                await ws.send_text(protocol.cue(action.cue))
+                remaining = await ws.send_text(protocol.cue(action.cue))
+                if remaining is not None:
+                    aligner.audio_sent(remaining)
             else:
                 logger.info("OCR live: khung đạt sau %.1fs, chụp %s", time.monotonic() - started, last_size)
                 outcome["align_ms"] = int((time.monotonic() - started) * 1000)
-                capture_started = time.monotonic()
-                capture_sent, capture_deadline = True, capture_started + 3.0 + config.OCR_CAPTURE_WAIT_S
                 min_width = int(_SIZE_W[last_size] * 0.9)
-                box.expect(min_width)
-                await ws.send_text(protocol.capture(last_size))
+                await asyncio.sleep(aligner.cue_wait())
+                capture_started = await _request_capture(ws, box, session, last_size, 0.0)
+                if capture_started is None:
+                    break
+                capture_sent, capture_deadline = True, capture_started + 3.0 + config.OCR_CAPTURE_WAIT_S
 
         box.expect(0)
         if no_text_announced and not seen_text and hi_res is None:

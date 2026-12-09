@@ -449,6 +449,29 @@ def test_aligner_speaks_only_after_two_frames_and_spaces_cues():
     assert aligner._decide("look_left").cue == "look_left"
 
 
+@pytest.mark.parametrize("scene", ["left", "blank", "alternating"])
+def test_aligner_repeats_guidance_at_camera_cadence(monkeypatch, scene):
+    monkeypatch.setattr(config, "OCR_CUE_MIN_GAP_S", 1.5)
+    clock = _Clock()
+    clock.t = 0.0
+    aligner = text_align.Aligner(clock, opening_cue=True)
+    gray = np.zeros((480, 640), np.uint8)
+    left, right = (0, 100, 200, 130), (440, 100, 640, 130)
+    heard = [(0.0, "ocr_start")]
+    for i in range(1, 51):  # 10 s ở VGA 5 fps
+        clock.t = i / 5
+        boxes = [] if scene == "blank" else [right if scene == "alternating" and i % 2 else left]
+        action = aligner.step_gray(gray, boxes)
+        if action is not None:
+            assert action.kind == "cue"
+            heard.append((clock.t, action.cue))
+    assert len(heard) >= 6
+    for (before, _), (after, cue) in zip(heard, heard[1:]):
+        assert 1.2 <= round(after - before, 3) <= 2.0
+        assert cue in {"left": {"look_left"}, "blank": {"look_around"},
+                       "alternating": {"look_left", "look_right"}}[scene]
+
+
 def test_aligner_captures_after_three_good_frames():
     aligner = text_align.Aligner(_Clock())
     assert aligner._decide(None) is None
@@ -1090,7 +1113,7 @@ def test_live_old_cue_version_speaks_cue(monkeypatch):
         yield b"aa"
 
     monkeypatch.setattr(speech, "adpcm_stream", fake_adpcm)
-    cue_id = next(c for c in cues.CUES if cues.fallback_text(c))
+    cue_id = "look_left"
 
     async def run(speak_cues):
         sent = []

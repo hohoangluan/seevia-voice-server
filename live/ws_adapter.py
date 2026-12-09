@@ -17,11 +17,21 @@ import asyncio
 import contextlib
 import json
 from collections.abc import Awaitable, Callable
+from functools import cache
+from pathlib import Path
 
+import config
 from live import protocol
-from pipeline import cues, speech
+from pipeline import adpcm, cues, speech
 
 _QUEUE_MAX = 8  # runner chỉ giữ khung mới nhất (_Mailbox); đầy thì bỏ khung cũ nhất
+
+
+@cache
+def _shutter() -> bytes:
+    wav = Path(__file__).resolve().parents[1] / "assets/cues/shutter.wav"
+    pcm, _, _ = adpcm.decode_wav(wav.read_bytes())
+    return adpcm.encode_blocks(pcm.astype("<i2", copy=False).tobytes())
 
 
 class LiveSocket:
@@ -70,21 +80,32 @@ class LiveSocket:
     async def receive(self) -> dict:
         return await self._inbox.get()
 
-    async def send_text(self, data: str) -> None:
+    async def send_text(self, data: str) -> float | None:
+        """Với cue chuyển sang audio, trả số giây phát còn lại ước tính."""
         if self._speak_cues and '"cue"' in data:
             try:
                 frame = json.loads(data)
             except ValueError:
                 frame = None
             if isinstance(frame, dict) and frame.get("t") == "cue":
-                text = cues.fallback_text(str(frame.get("id", "")))
-                if text:
-                    async with self.audio_lock or contextlib.nullcontext():
+                cue_id = str(frame.get("id", ""))
+                text = cues.fallback_text(cue_id)
+                loop = asyncio.get_running_loop()
+                audio_until = 0.0
+                async with self.audio_lock or contextlib.nullcontext():
+                    if cue_id == "shutter":
+                        await self._send_bytes(protocol.audio(_shutter()))
+                    elif text:
                         async with contextlib.aclosing(speech.adpcm_stream([text])) as chunks:
                             async for chunk in chunks:
                                 await self._send_bytes(protocol.audio(chunk))
-                return
+                                now = loop.time()
+                                if audio_until <= now:
+                                    audio_until = now + config.V2_AUDIO_PREROLL_SECONDS
+                                audio_until += len(chunk) / adpcm.BYTE_RATE
+                return max(0.0, audio_until - loop.time())
         await self._send_text(data)
+        return None
 
     async def send_bytes(self, data: bytes) -> None:
         await self._send_bytes(data)

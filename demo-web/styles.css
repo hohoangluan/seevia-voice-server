@@ -176,6 +176,12 @@ kbd { border: 1px solid var(--line); border-radius: 6px; padding: 1px 6px; backg
 .mode-name { min-width: 0; overflow-wrap: anywhere; }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .mode[data-on="1"] { background: var(--panel-2); color: var(--accent); border-color: var(--line); font-weight: 700; }
+.nav-status {
+  padding: 9px 12px; border-inline-start: 3px solid var(--navy); border-radius: 6px;
+  background: var(--panel-2); color: var(--navy); overflow-wrap: anywhere;
+}
+#nav-destination { font-weight: 700; }
+#nav-instruction { font-size: 15px; }
 
 /* ---------------- POV ---------------- */
 .pov-head { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap; margin-bottom: 14px; }
@@ -249,11 +255,11 @@ kbd { border: 1px solid var(--line); border-radius: 6px; padding: 1px 6px; backg
 .hz .i-lg { stroke-width: 3; }
 
 .ocr-chip {
-  position: absolute; z-index: 5; top: 44px; left: 50%; transform: translateX(-50%);
+  position: absolute; z-index: 5; top: 16px; left: 50%; transform: translateX(-50%);
   display: inline-flex; align-items: center; gap: 10px;
   padding: 10px 18px; border-radius: 999px;
-  background: var(--night); color: var(--accent);
-  border: 2px solid var(--accent);
+  background: var(--navy); color: var(--ice);
+  border: 2px solid var(--ice);
   font-weight: 700; font-size: 17px; max-width: calc(100% - 24px); overflow-wrap: anywhere;
   box-shadow: 0 6px 20px rgba(0, 0, 0, .5);
 }
@@ -276,6 +282,8 @@ kbd { border: 1px solid var(--line); border-radius: 6px; padding: 1px 6px; backg
 .lg-2 i { border-color: var(--lv-2-ink); border-style: dashed; }
 .lg-3 i { border-color: var(--lv-3-ink); border-width: 4px; }
 .lg-ocr i { border-color: var(--cyan); background: var(--stage-bg); }
+.lg-target i { border-color: var(--navy); border-style: dashed; }
+.lg[hidden] { display: none; }
 
 /* ---------------- thẻ và các bước xử lý ---------------- */
 .card { background: var(--panel); border-radius: var(--r); border: 1px solid var(--line-soft); padding: var(--card-padding); min-width: 0; }

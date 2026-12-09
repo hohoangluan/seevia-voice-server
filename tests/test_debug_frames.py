@@ -136,6 +136,7 @@ def test_ocr_live_debug_frame_has_pixel_boxes(monkeypatch):
     frame = seen[0]
     assert frame["t"] == "ocr" and (frame["w"], frame["h"]) == (640, 480)
     assert frame["boxes"] and all(0 <= b[0] < b[2] <= 640 and 0 <= b[1] < b[3] <= 480 for b in frame["boxes"])
+    assert frame["phase"] == "align" and frame["target"] == text_align.target_region(640, 480)
     assert frame["capture"] is False and (frame["cue"] is None or isinstance(frame["cue"], str))
 
 

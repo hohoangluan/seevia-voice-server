@@ -17,14 +17,15 @@ Bảng giám sát cho thấy:
   - Box vật cản theo mức: 0–1 xám mờ, 2 cam nét đứt, 3 đỏ nét đậm, nhãn `kind score`. Khung `det` có `sent`
     (kính thật sự bị cảnh báo): nháy viền khung, mũi tên hướng ("Mức 3 · car bên trái"), bíp (số tiếng = mức,
     nghiêng trái/phải theo hướng) và ghi vào log.
-  - Box OCR viền cyan, chip hướng dẫn (`look_left` → "Quay trái", `move_closer` → "Lại gần", `hold_still` →
-    "Giữ yên"...), chớp trắng + "Đã chụp ảnh nét" khi `capture`.
+  - Box OCR viền cyan, vùng căn chữ nét đứt theo lề của bộ căn khung và mũi tên kèm câu hướng dẫn. Khung đạt hiện
+    "Giữ yên → chụp". Ảnh lượt đủ rõ hiện "Đọc từ ảnh lúc bấm nút" kèm các hộp chữ đã dò.
   - Góc: lệnh `cam` server đang yêu cầu kính + tốc độ server xử lý (fps), kích thước ảnh, "Người dùng đang nói X s"
     trong lúc kính giữ nút.
   - Trạng thái **Kính đã kết nối / chưa kết nối** ngay trên POV; chưa có hình thì khung ghi rõ đang thiếu mắt xích
     nào (chưa nối server, kính chưa nối, hay chờ kính bấm nút).
-- **Thanh chế độ** trên POV: Tránh vật cản / Đọc chữ trực tiếp / Chỉ đường (đã gửi điện thoại) /
-  Nhạc / Cuộc gọi, sáng theo khung `mode`.
+- **Thanh chế độ** trên POV: Di chuyển an toàn / Căn chữ / Dẫn đường / Nhạc / Cuộc gọi, sáng theo khung `mode`.
+  Dẫn đường hiện điểm đến, câu chỉ hướng kế tiếp và khoảng cách khi server gửi `mode.navigation`. Với mode cũ,
+  bảng lấy điểm đến từ lượt lệnh và câu chỉ hướng gần nhất đã phát.
 - **Server xử lý lượt hiện tại** (phải): Nghe, Nhận dạng giọng nói (transcript), Hiểu ý định
   (`intent` · lane · source · độ tin cậy), Hành động (params, cue, live), Trả lời (các câu `say`),
   kèm mili-giây từ `timings` và "tiếng đầu sau X ms" đo ngay trên trình duyệt.

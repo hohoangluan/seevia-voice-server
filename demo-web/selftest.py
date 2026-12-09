@@ -32,6 +32,13 @@ def jpeg(w, h):
     return buf.getvalue()
 
 
+def capture_jpeg():
+    """Ảnh UXGA nhỏ hơn trần live 300 KB, giống ảnh kính gửi sau khi chụp."""
+    buf = io.BytesIO()
+    Image.new("RGB", (1600, 1200), (150, 180, 190)).save(buf, "JPEG", quality=75)
+    return buf.getvalue()
+
+
 async def drain(ws, seconds, got, send_live=None):
     """Đọc khung trong `seconds`; `send_live` = (jpeg, fps) để gửi 0x04 như kính khi live bật."""
     end = time.monotonic() + seconds
@@ -50,7 +57,7 @@ async def drain(ws, seconds, got, send_live=None):
             f = json.loads(msg)
             got.setdefault(f["t"], []).append(f)
             if f["t"] == "capture":  # kính gửi ảnh nét
-                await ws.send(b"\x04" + jpeg(1600, 1200))
+                await ws.send(b"\x04" + capture_jpeg())
 
 
 async def turn(ws, tid, secs=1.5, live=None):
@@ -132,10 +139,17 @@ async def main():
             # lượt 2: đọc chữ -> live ocr: cam vga, ocr frame có cue, capture, kết thúc bằng end
             g = await turn(ws, "t2", secs=3)
             assert g["reply"][0]["live"] == "ocr" and g["cam"][0]["size"] == "vga"
-            g = await turn_free(ws, secs=7, live=(jpeg(640, 480), 5))
+            g = await turn_free(ws, secs=11, live=(jpeg(640, 480), 5))
             ocr = g["ocr"]
             assert any(f["cue"] == "look_left" for f in ocr), "thiếu cue look_left"
-            assert any(f["capture"] and f["w"] >= 1000 for f in ocr), "thiếu khung capture >= 1000 px"
+            align = next(f for f in ocr if f["phase"] == "align" and f["guidance"] == "look_left")
+            assert align["target"] == [12.8, 9.6, 627.2, 470.4]
+            hold = next(i for i, f in enumerate(ocr) if f["phase"] == "hold")
+            captured = next((i for i, f in enumerate(ocr) if f["phase"] == "captured"), -1)
+            assert captured >= 0, f"thiếu ảnh chụp; giao thức nhận được: {list(g)}"
+            assert hold < captured and ocr[captured]["w"] >= 1000
+            assert ocr[captured]["capture"] and ocr[captured]["capture_size"] == "uxga"
+            assert ocr[captured]["capture_ms"] >= 0
             assert g["capture"] and g["end"], "thiếu capture/end"
             assert all(isinstance(b, list) and len(b) == 4 for f in ocr for b in f["boxes"])
 

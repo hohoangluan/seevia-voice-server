@@ -31,6 +31,7 @@ from websockets.exceptions import ConnectionClosed
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 from pipeline import adpcm  # noqa: E402  (cùng bộ mã hoá ADPCM với server thật)
+from live.text_align import target_region  # noqa: E402
 
 RATE = 16000
 
@@ -38,10 +39,10 @@ RATE = 16000
 SCRIPT = [
     dict(transcript="phía trước có gì", intent="describe_scene", lane="B", source="gemma", confidence=0.97,
          say=["Phía trước là một căn phòng rộng, có bàn gỗ ở giữa và cửa ra vào bên trái."]),
-    dict(transcript="đọc chữ giúp tôi", intent="ocr_start", lane="C", source="rule", confidence=1.0,
+    dict(transcript="đọc chữ giúp tôi", intent="ocr", lane="B", source="rule", confidence=1.0,
          live="ocr", cues=["ocr_start"], say=["Đang bật đọc chữ. Hãy đưa chữ vào giữa khung."]),
     dict(transcript="bật cảnh báo vật cản", intent="alert_on", lane="C", source="rule", confidence=1.0,
-         live="nav", cues=["nav_alert_on"], say=["Đã bật cảnh báo vật cản."]),
+         live="nav", cues=["nav_alert_on"], say=["Đã bật chế độ di chuyển an toàn."]),
     dict(transcript="gọi cho mẹ", intent="call", lane="D", source="gemma", confidence=0.93,
          params={"contact": "mẹ"}, pending="Gọi cho mẹ phải không?", say=["Gọi cho mẹ phải không?"]),
     dict(transcript="đúng", intent="confirm", lane="D", source="rule", confidence=1.0,
@@ -51,7 +52,7 @@ SCRIPT = [
     dict(transcript="nhạc không lời thư giãn", intent="music_play", lane="D", source="gemma", confidence=0.88,
          params={"query": "nhạc không lời thư giãn"}, say=["Đang mở nhạc không lời thư giãn."], after="music"),
     dict(transcript="tắt cảnh báo vật cản", intent="alert_off", lane="C", source="rule", confidence=1.0,
-         cues=["nav_alert_off"], say=["Đã tắt cảnh báo vật cản."], after="stop_nav"),
+         cues=["nav_alert_off"], say=["Đã tắt chế độ di chuyển an toàn."], after="stop_nav"),
 ]
 
 
@@ -130,6 +131,7 @@ class Session:
         self.frames = 0
         self.last_sent = -99
         self.ocr_state = "scan"
+        self.capture_at = 0.0
         self.tasks: set[asyncio.Task] = set()
 
     # --- gửi ---
@@ -261,25 +263,32 @@ class Session:
         ]})
 
     async def ocr_frame(self, n, w, h):
-        if w >= 1000:  # ảnh nét theo lệnh `capture`
+        if self.ocr_state == "capture" and w >= 1000:  # ảnh nét theo lệnh `capture`
             boxes = [[int(w * a), int(h * b), int(w * c), int(h * d)] for a, b, c, d in
                      [(.18, .30, .82, .38), (.18, .44, .74, .52), (.18, .58, .80, .66)]]
-            await self.dbg({"t": "ocr", "w": w, "h": h, "boxes": boxes, "cue": None, "capture": True})
+            await self.dbg({"t": "ocr", "phase": "captured", "w": w, "h": h, "boxes": boxes,
+                            "cue": None, "capture": True, "capture_size": "uxga",
+                            "capture_ms": round((time.monotonic() - self.capture_at) * 1000)})
             self.ocr_state = "done"
             self.spawn(self.read_out("Trên tấm biển ghi: Cà phê, mở cửa từ sáu giờ sáng đến mười giờ tối."))
             return
         if self.ocr_state != "scan":
             return
-        cue = {6: "look_left", 12: "move_closer", 18: "hold_still"}.get(n)
-        shift = 0.22 if n < 6 else 0.1 if n < 12 else 0.0
+        cue = {8: "look_left", 16: "move_closer", 24: "hold_still"}.get(n)
+        guidance = "look_left" if n < 16 else "move_closer" if n < 24 else None
+        shift = -0.12 if n < 16 else 0
         boxes = [[int(w * (.12 + shift)), int(h * .32), int(w * (.62 + shift)), int(h * .4)],
                  [int(w * (.12 + shift)), int(h * .46), int(w * (.5 + shift)), int(h * .54)]]
-        await self.dbg({"t": "ocr", "w": w, "h": h, "boxes": boxes, "cue": cue, "capture": False})
-        if cue:  # server thật đọc cue thành lời cho client không có clip (cue_version 0)
-            self.spawn(self.speak("live", {"look_left": "Quay trái một chút.", "move_closer": "Lại gần hơn.",
-                                           "hold_still": "Giữ yên."}[cue]))
+        await self.dbg({"t": "ocr", "phase": "hold" if cue == "hold_still" else "align", "w": w, "h": h,
+                        "boxes": boxes, "target": target_region(w, h), "guidance": guidance, "cue": cue,
+                        "capture": False})
         if cue == "hold_still":
-            await self.text({"t": "capture", "size": "uxga"})  # các khung nhỏ đến trong lúc chờ vẫn được trả box
+            self.ocr_state = "capture"
+            await self.speak("live", "Giữ yên.")
+            self.capture_at = time.monotonic()
+            await self.text({"t": "capture", "size": "uxga"})
+        elif cue:  # V0 ở demo offline nghe âm giả lập, server thật dùng TTS
+            self.spawn(self.speak("live", {"look_left": "Quay sang trái.", "move_closer": "Lại gần hơn."}[cue]))
 
     async def read_out(self, text):
         await self.speak("live", text)

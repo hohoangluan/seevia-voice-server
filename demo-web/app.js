@@ -257,7 +257,7 @@ function spokenState(text) {
   if (/^(Điện thoại vẫn đang làm|Vẫn đang chờ điện thoại trả lời|Sắp xong rồi, bạn chờ thêm chút nữa|Điện thoại chưa trả lời, mình vẫn đang chờ)/i.test(text)) return "doing";
   if (/^Điện thoại chưa trả lời[.!]/i.test(text)) return "late";
   if (/^(Không kết nối được với điện thoại|Không tìm thấy|Chưa (?:gọi|gửi|dừng|chỉnh|chỉ đường|mở|làm) được|Đã mở ứng dụng nhạc nhưng chưa phát được)/i.test(text)) return "error";
-  if (/^(Đã dừng phát nhạc\.|Đã dừng chỉ đường\.|Đã gửi chỉ đường đi bộ sang Google Maps trên điện thoại\.|Đã thay đổi âm lượng\.|Âm lượng hiện ở mức \d+ phần trăm\.|Đã tìm được bài .+, đang phát\.|Đã mở Grab, điểm đón là vị trí hiện tại\.|Đã mở lại Grab cho chuyến này\.)/i.test(text)) return "done";
+  if (/^(Đã dừng phát nhạc\.|Đã dừng chỉ đường\.|(?:Đã )?Bắt đầu dẫn đường\b|Đã thay đổi âm lượng\.|Âm lượng hiện ở mức \d+ phần trăm\.|Đã tìm được bài .+, đang phát\.|Đã mở Grab, điểm đón là vị trí hiện tại\.|Đã mở lại Grab cho chuyến này\.)/i.test(text)) return "done";
   return null;
 }
 const LATE_MS = 25000;
@@ -395,14 +395,31 @@ function paintDet(boxes) {
     }
   };
 }
-function paintOcr(o) {
-  return (x, R) => {
-    for (const [a, b, c, d] of o.boxes) {
-      const x0 = R.x + (a / o.w) * R.w, x1 = R.x + (c / o.w) * R.w, y0 = R.y + (b / o.h) * R.h, y1 = R.y + (d / o.h) * R.h;
-      x.strokeStyle = "rgba(2,10,59,.7)"; x.lineWidth = 4; x.strokeRect(x0, y0, x1 - x0, y1 - y0);
-      x.strokeStyle = OCR_INK; x.lineWidth = 2; x.strokeRect(x0, y0, x1 - x0, y1 - y0);
-    }
+function paintOcr(ctx, R, o, scale = 1) {
+  const rect = ([x0, y0, x1, y1]) => [
+    R.x + x0 / o.w * R.w, R.y + y0 / o.h * R.h,
+    (x1 - x0) / o.w * R.w, (y1 - y0) / o.h * R.h,
+  ];
+  const outline = (box, ink) => {
+    ctx.strokeStyle = STAGE_BG;
+    ctx.lineWidth = 5 * scale;
+    ctx.strokeRect(...box);
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = 2.5 * scale;
+    ctx.strokeRect(...box);
   };
+  if (o.target) {
+    ctx.save();
+    ctx.setLineDash([8 * scale, 5 * scale]);
+    outline(rect(o.target), "#fff");
+    ctx.restore();
+  }
+  for (const box of o.boxes) {
+    const area = rect(box);
+    ctx.fillStyle = "rgba(9,187,200,.18)";
+    ctx.fillRect(...area);
+    outline(area, OCR_INK);
+  }
 }
 // Bằng chứng gần nhất: thumbnail khung vừa cảnh báo / vừa chụp để đọc chữ.
 const evidence = { hazard: null, ocr: null };
@@ -705,6 +722,42 @@ renderPhone();
 let lastModes = null;
 let modeFrame = {};
 let currentCall = null;
+let navDestination = "";
+let navInstruction = "";
+const NAV_STATUS = {
+  locating: "Đang lấy vị trí", rerouting: "Đang tìm lại đường", arrived: "Đã tới nơi",
+  clarifying: "Đang xác nhận điểm đến", unavailable: "Chưa dẫn đường được", stopped: "Đã dừng dẫn đường",
+};
+
+function renderNavigation() {
+  const nav = modeFrame.navigation;
+  const destination = nav?.destination || navDestination;
+  const distance = Number.isFinite(nav?.distance_m) ? ` · ${fmtNum(nav.distance_m)} m` : "";
+  const next = nav?.next_instruction ? nav.next_instruction + distance : "";
+  const status = nav ? NAV_STATUS[nav.status] || next || navInstruction : navInstruction;
+  $("nav-status").hidden = !(nav || modeFrame.navigating && (destination || status));
+  for (const [id, text] of [["nav-destination", destination && `Đến ${destination}`], ["nav-instruction", status]]) {
+    const el = $(id);
+    if (el.textContent !== text) el.textContent = text;
+    el.hidden = !text;
+  }
+}
+
+function navigationSpeech(text) {
+  if (!modeFrame.navigating && !navDestination) return;
+  const instruction = /^(?:(?:khoảng|còn|sau)\s+|[\d,.]+\s+(?:mét|m)(?=\s)|(?:rẽ|đi thẳng|đi tiếp|tiếp tục đi|quay đầu|đi lệch|bạn đang đi lệch|(?:bạn )?đã (?:tới|đến) nơi)(?=\s|[,.!?]|$))/iu;
+  if (!instruction.test(text) ||
+      !/(?:^|\s)(?:rẽ|đi thẳng|đi tiếp|tiếp tục đi|quay đầu|đi lệch|(?:tới|đến) nơi)(?=\s|[,.!?]|$)/iu.test(text)) return;
+  navInstruction = text;
+  renderNavigation();
+}
+
+function displaySpeech(text) {
+  return text
+    .replace(/^Đã gửi chỉ đường đi bộ sang .+ trên điện thoại\.$/i, "Đã bắt đầu dẫn đường.")
+    .replace(/^Đã dừng chỉ đường\..+ trên điện thoại có thể vẫn đang chạy\.$/i, "Đã dừng chỉ đường.")
+    .replace(/\bGoogle\s+Maps\b/gi, "ứng dụng bản đồ");
+}
 
 function showCall(f) {
   const next = updateCall(currentCall, f);
@@ -716,7 +769,10 @@ function showCall(f) {
 }
 
 function showMode(f) {
+  if (modeFrame.navigating && !f.navigating) navDestination = navInstruction = "";
+  if (modeFrame.ocr && !f.ocr) ocrChip(null);
   modeFrame = f;
+  renderNavigation();
   const on = { obstacle: !!f.obstacle, ocr: !!f.ocr, nav: !!f.navigating, music: !!f.music, call: Object.hasOwn(CALL_PHASE, f.call) };
   for (const li of document.querySelectorAll("#modes .mode")) {
     const k = li.dataset.mode;
@@ -735,6 +791,7 @@ function showMode(f) {
 }
 function resetMode() {
   currentCall = null;
+  navDestination = navInstruction = "";
   $("ph-call").hidden = true;
   $("ph-call-text").textContent = "";
   showMode({});
@@ -860,20 +917,7 @@ function drawOverlay() {
     ctx.globalAlpha = 1;
   }
 
-  if (pov.ocr) {
-    for (const [x0p, y0p, x1p, y1p] of pov.ocr.boxes) {
-      const x0 = R.x + (x0p / pov.ocr.w) * R.w, x1 = R.x + (x1p / pov.ocr.w) * R.w;
-      const y0 = R.y + (y0p / pov.ocr.h) * R.h, y1 = R.y + (y1p / pov.ocr.h) * R.h;
-      ctx.fillStyle = "rgba(9,187,200,.18)";
-      ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
-      ctx.strokeStyle = "rgba(2,10,59,.7)";
-      ctx.lineWidth = 5 * d;
-      ctx.strokeRect(x0, y0, x1 - x0, y1 - y0);
-      ctx.strokeStyle = OCR_INK; // Cyan chỉ dùng trên nền video tối
-      ctx.lineWidth = 2.5 * d;
-      ctx.strokeRect(x0, y0, x1 - x0, y1 - y0);
-    }
-  }
+  if (pov.ocr) paintOcr(ctx, R, pov.ocr, d);
 }
 
 /** Đặt khung mới (kèm box của nó nếu có). `src`: "turn" = ảnh lúc bấm nút, "live" = khung server vừa xử lý. */
@@ -889,6 +933,7 @@ function setPov(bmp, src, extra = {}) {
     $("stat-size").textContent = `${bmp.width}×${bmp.height}`;
   }
   Object.assign(pov, extra);
+  $("ocr-target-key").hidden = !pov.ocr?.target;
   drawOverlay();
   renderSource();
 }
@@ -910,23 +955,27 @@ function clearPov() {
   Object.assign(pov, { bmp: null, src: "", at: 0, det: null, ocr: null, missing: false });
   $("stage").dataset.frame = "0";
   $("stat-size").textContent = "--";
+  $("ocr-target-key").hidden = true;
   drawOverlay();
   renderSource();
 }
 
 const CUE_VI = {
-  look_left: ["Quay trái", "i-arrow-left"],
-  look_right: ["Quay phải", "i-arrow-right"],
-  look_up: ["Hướng lên", "i-arrow-up"],
-  look_down: ["Hướng xuống", "i-arrow-down"],
-  look_around: ["Nhìn quanh", "i-eye"],
-  move_closer: ["Lại gần", "i-zoom-in"],
-  move_away: ["Ra xa", "i-zoom-out"],
+  look_left: ["Quay sang trái", "i-arrow-left"],
+  look_right: ["Quay sang phải", "i-arrow-right"],
+  look_up: ["Ngẩng lên", "i-arrow-up"],
+  look_down: ["Cúi xuống", "i-arrow-down"],
+  look_around: ["Chưa thấy chữ · Quay đầu chậm", "i-eye"],
+  move_closer: ["Lại gần hơn", "i-zoom-in"],
+  move_away: ["Lùi ra xa", "i-zoom-out"],
   hold_still: ["Giữ yên", "i-hand"],
   ocr_start: ["Đưa chữ vào giữa khung", "i-text"],
+  ocr_hold: ["Giữ yên → chụp", "i-hand"],
+  ocr_captured: ["Đã chụp ảnh để đọc", "i-camera"],
+  ocr_read: ["Đọc từ ảnh lúc bấm nút", "i-text"],
   received: ["Tín hiệu đã nhận lệnh", "i-check"],
-  nav_alert_on: ["Bật cảnh báo vật cản", "i-shield"],
-  nav_alert_off: ["Tắt cảnh báo vật cản", "i-shield"],
+  nav_alert_on: ["Bật chế độ di chuyển an toàn", "i-shield"],
+  nav_alert_off: ["Tắt chế độ di chuyển an toàn", "i-shield"],
   ocr_no_text: ["Không thấy chữ", "i-eye"],
   ocr_nothing_to_reread: ["Chưa có gì để đọc lại", "i-eye"],
 };
@@ -980,13 +1029,14 @@ function retrigger(el, cls, ms) {
 }
 
 function ocrChip(cue) {
-  const [text, icon] = CUE_VI[cue] || [cue, "i-eye"];
   const chip = $("ocr-chip");
-  if (!chip.hidden && $("ocr-text").textContent === text) return;
-  showFor("ocr", chip, 2200, () => {
+  if (!cue) { chip.hidden = true; return; }
+  const [text, icon] = CUE_VI[cue];
+  if ($("ocr-text").textContent !== text) {
     $("ocr-text").textContent = text;
     $("ocr-icon").setAttribute("href", `#${icon}`);
-  });
+  }
+  chip.hidden = false;
 }
 
 let pendingHazard = null;
@@ -1043,11 +1093,14 @@ function isCapturedFrame(f) {
 }
 
 function onOcr(f, bmp) {
-  const ocr = bmp ? { w: f.w || 1, h: f.h || 1, boxes: Array.isArray(f.boxes) ? f.boxes : [] } : null;
+  const ocr = bmp && f.w > 0 && f.h > 0 ? {
+    w: f.w, h: f.h, boxes: Array.isArray(f.boxes) ? f.boxes : [],
+    target: Array.isArray(f.target) ? f.target : null,
+  } : null;
   const received = isCapturedFrame(f);
-  paintFrame(bmp, { ocr }, received ? "capture" : "live");
+  paintFrame(bmp, { ocr }, received ? "capture" : f.phase === "read" ? "turn" : "live");
   if (f.capture) {
-    const url = makeThumb(bmp, ocr ? paintOcr(ocr) : undefined);
+    const url = makeThumb(bmp, ocr ? (ctx, R) => paintOcr(ctx, R, ocr) : undefined);
     if (url) evidence.ocr = { url, at: performance.now(), label: received ? "Ảnh OCR server đã nhận" : "Khung dùng để căn chữ" };
   }
 }
@@ -1221,7 +1274,7 @@ async function drainFrames(queue) {
 }
 
 function enqueueFrame(f, bytes) {
-  const frame = { f, bytes, turn: cur.id, seq: ++pictureSeq, alert: f.t === "det" ? detHazard(f) : null };
+  const frame = { f, bytes, turn: f.turn ?? cur.id, seq: ++pictureSeq, alert: f.t === "det" ? detHazard(f) : null };
   liveFrames.latest = frame;
   // Giữ thêm một khung có sự kiện nếu hình thường mới hơn tới lúc decoder bận.
   if (f.capture || f.sent) liveFrames.evidence = frame;
@@ -1359,6 +1412,8 @@ const session = {
         break;
       case "turn_start": { // kính vừa bấm nút
         speaker.stop();
+        ocrChip(null);
+        if (pov.ocr) setPov(null, pov.src, { ocr: null });
         replyAudioTurn = null;
         capture.clear();
         Object.assign(cur, { id: f.turn, pressAt: performance.now(), releaseAt: 0, firstAudio: false, said: 0 });
@@ -1377,11 +1432,18 @@ const session = {
         break;
       case "trace":
         observeMidTurn(f.turn);
+        if (f.intent === "nav_start" && typeof f.params?.destination === "string") {
+          navDestination = f.params.destination;
+          navInstruction = "";
+          renderNavigation();
+        }
         history.trace(f);
         tasks.trace(f);
         if (f.turn === cur.id) showTrace(f);
         break;
       case "say":
+        f.text = displaySpeech(f.text || "");
+        navigationSpeech(f.text);
         history.say(f.turn, f.text);
         tasks.say(f.turn, f.text);
         // Chỉ câu của chính lượt này (trước reply_end); câu live sau đó chỉ vào lịch sử.
@@ -1411,17 +1473,28 @@ const session = {
       case "det":
       case "ocr": {
         if (f.t === "ocr") {
-          if (f.cue) ocrChip(f.cue);
-          if (isCapturedFrame(f)) capture.received(f);
-          else if (f.capture && capture.since === null) capture.start();
+          if (f.turn && f.turn !== cur.id) break;
+          if (isCapturedFrame(f)) {
+            capture.received(f);
+            ocrChip("ocr_captured");
+          } else if (f.phase === "hold" || f.capture || capture.since !== null) {
+            ocrChip("ocr_hold");
+          } else if (f.phase === "read") {
+            ocrChip("ocr_read");
+          } else {
+            const guidance = f.guidance || f.cue;
+            if (Object.hasOwn(CUE_VI, guidance)) ocrChip(guidance);
+            else if (f.phase === "align") ocrChip("ocr_start");
+          }
         }
-        if (frame && !isCapturedFrame(f)) stats.onResult();
+        if (frame && f.phase !== "read" && !isCapturedFrame(f)) stats.onResult();
         enqueueFrame(f, frame);
         break;
       }
       case "mode": showMode(f); break;
       case "cam": stats.start(f); break;
       case "end":
+        ocrChip(null);
         resetLiveFrames();
         if (pov.src === "live") paintFrame(null, {});
         capture.end();
@@ -1433,10 +1506,19 @@ const session = {
         if (f.state === "active") replyAudioTurn = null;
         showCall(f);
         break;
-      case "capture": capture.start(typeof f.size === "string" ? f.size : ""); break;
-      case "cue": if (f.id) ocrChip(f.id); break;
+      case "capture":
+        ocrChip("ocr_hold");
+        capture.start(typeof f.size === "string" ? f.size : "");
+        break;
+      case "cue":
+        if (f.id === "hold_still" && $("ocr-text").textContent === CUE_VI.ocr_hold[0]) break;
+        if (/^(?:look_|move_|hold_still$|ocr_start$)/.test(f.id) && Object.hasOwn(CUE_VI, f.id)) ocrChip(f.id);
+        break;
       case "reply": {
         observeMidTurn(f.turn);
+        if (f.live === "ocr" && f.intent === "ocr") {
+          ocrChip(f.audio || f.cues?.includes("ocr_start") ? "ocr_start" : "ocr_hold");
+        }
         tasks.link(f);
         if (f.turn === cur.id && timeline.el("reply").dataset.state === "wait") {
           timeline.set("reply", "active", "Kính đang nhận lời đáp…");

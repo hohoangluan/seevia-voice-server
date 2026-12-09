@@ -225,3 +225,17 @@ def wait_for_result(request_id: str, timeout_seconds: float | None = None) -> di
 
     logger.warning("Request %s vẫn processing sau %.0fs", request_id, budget)
     return None
+
+
+def phone_contacts(device: str, known_hash: str | None, timeout: float = 1.0) -> dict:
+    """Read address-book metadata using only the authenticated glasses ID."""
+    url = f"{config.VISIONCARE_HOST_URL.rstrip('/')}/api/v1/service/phone-contacts"
+    params = {"glasses_device_id": device}
+    if known_hash:
+        params["known_hash"] = known_hash
+    try:
+        response = _client().get(url, params=params, headers=_auth_header(), timeout=timeout)
+        response.raise_for_status()
+    except httpx.HTTPError as exc:
+        raise VisionCareAPIError("Không lấy được danh bạ điện thoại") from exc
+    return response.json()["data"]

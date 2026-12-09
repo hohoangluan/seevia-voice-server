@@ -35,6 +35,8 @@ FEATURES: dict[str, str] = {
     "hazard": "hazard",
     "chat": "chat",
     "contact_call": "call",
+    "call_answer": "call",
+    "call_reject": "call",
     "message_send": "message_send",
     "message_read": "message_read",
     "emergency_call": "emergency_call",

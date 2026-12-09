@@ -40,7 +40,8 @@ def announcement(event):
         name = caller.get("name")
         if not name and caller.get("number_tail"):
             name = f"Số lạ đuôi {caller['number_tail']}"
-        return f"{name} đang gọi tới điện thoại." if name else "Có cuộc gọi tới điện thoại."
+        line = f"{name} đang gọi tới điện thoại." if name else "Có cuộc gọi tới điện thoại."
+        return line + " Nói nghe máy để nghe."
     sender, app = event["sender"], event.get("app")
     if kind == "app_call_incoming":
         return f"{sender} đang gọi qua {app}."

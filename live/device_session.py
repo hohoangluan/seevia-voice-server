@@ -46,7 +46,7 @@ from pipeline import turn_audit, turn_trace
 from pipeline import turn as turn_v2
 from pipeline.image_buffer import image_buffer
 from pipeline.reply import Reply
-from services import contacts
+from services import contacts, phone_contacts
 
 logger = logging.getLogger("blind_assist")
 
@@ -318,7 +318,8 @@ class DeviceSession:
             await self.send_json(ok, tee=False)
             observers.text(self.device, self._glasses_frame(True))
             self.emit_mode()
-            contacts.prefetch(self.device)  # danh bạ AB: hotword tên người thân + tách tên/lời nhắn, không chờ
+            contacts.prefetch(self.device)
+            phone_contacts.prefetch(self.device, hello=True)
             await self._loop()
         except WebSocketDisconnect as exc:
             logger.info("v2 session %s: đóng reason=peer_disconnect code=%s", self.session_id, exc.code)
@@ -667,7 +668,7 @@ class DeviceSession:
                 result = await turn_v2.run(
                     self.device, turn.id, AUDIO_CONTENT_TYPE, turn.body(), state, gen=gen,
                     on_cancel=lambda: setattr(turn, "cancelled_in_run", True),
-                    transport="ws", glasses=turn.glasses,
+                    transport="ws", glasses=turn.glasses, sim_ringing=lambda: self._sim_call,
                 )
                 reply, released = result.reply, result.released_at
                 turn.attempt_id = result.attempt_id

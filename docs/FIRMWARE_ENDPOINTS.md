@@ -111,7 +111,10 @@ Kính có `cue_version` thấp hơn server: `reply.cues` là `[]` và cue đư�
 
 ### 4.1 Khung `result-*` do server chủ động đẩy
 
-Lệnh làn D chạy nền (gọi điện, đặt xe, phát nhạc, khẩn cấp) được đọc lại ngay; lệnh tới điện thoại sau cửa sổ huỷ (mục 5). Khi
+Lệnh làn D có cửa sổ huỷ (nhắn SMS, đặt xe, phát nhạc, khẩn cấp) được đọc lại trước khi gửi (mục 5).
+Khi đã khớp rõ tên trong danh bạ SIM đồng bộ, lệnh gọi gửi ngay và đọc kết quả trong lượt hiện tại.
+Trong lúc SIM đổ chuông, kính nghe hướng dẫn “Nói nghe máy để nghe.” Lệnh nghe hoặc từ chối gửi ngay
+và đọc theo kết quả điện thoại. Khi
 điện thoại báo kết quả (thành công, `MULTIPLE_CONTACTS_FOUND`, `CONTACT_NOT_FOUND`, lỗi quyền...) server đẩy **một lượt trả lời
 kính không yêu cầu** xuống đúng socket, cùng dạng với lượt thường:
 

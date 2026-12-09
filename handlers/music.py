@@ -60,7 +60,7 @@ def names_a_song(song: str | None) -> bool:
 def is_generic_request(text: str) -> bool:
     cleaned = text.strip().strip(".,!?")
     return bool(_PLAY_PREFIX.match(cleaned) and not names_a_song(cleaned)
-                or fold(cleaned) == "mua bay nao do")
+                or fold(cleaned) in {"mua bay nao do", "nghe nhac"})
 
 
 def handle_play(image: bytes, command_text: str, params: dict | None = None) -> Iterator[str]:

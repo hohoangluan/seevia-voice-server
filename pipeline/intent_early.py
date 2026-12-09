@@ -27,7 +27,7 @@ LANE = {
     "chat": "A", "space": "A", "ask": "A", "hazard": "A",
     "ocr": "B", "money": "B", "find": "B",
     "nav_start": "D", "nav_stop": "D", "alert_on": "C", "alert_off": "C",
-    "contact_call": "D", "emergency_call": "D", "message_send": "D", "message_read": "D", "ride_quote": "D",
+    "call_answer": "D", "call_reject": "D", "contact_call": "D", "emergency_call": "D", "message_send": "D", "message_read": "D", "ride_quote": "D",
     "ride_confirm": "D", "music_play": "D", "music_stop": "D", "music_volume": "D",
 }
 

@@ -599,6 +599,8 @@ TEXT_DET_MODEL_PATH = get(
 )
 # TTS: "auto" = CUDA (PyTorch) nếu có GPU, không thì ONNX/CPU. Số đo trong pipeline/tts.py.
 TTS_DEVICE = get("TTS_DEVICE", "auto")
+# Chọn FP16 cho LM VieNeu trên CUDA trước khi dựng scheduler.
+TTS_LM_FP16 = get("TTS_LM_FP16", "0") != "0"
 # MOSS dùng autocast cho bộ giải mã trên CUDA, giữ lượng tử hóa ở FP32.
 TTS_CODEC_FP16 = get("TTS_CODEC_FP16", "0") != "0"
 # Spec §7.2: bỏ lượt Clef trên partial nếu còn lượt đang chạy. 0 = vẫn gọi (thử nghiệm độ trễ).

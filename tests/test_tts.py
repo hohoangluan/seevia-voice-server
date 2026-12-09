@@ -99,25 +99,42 @@ def test_output_sample_rate_is_16k():
     assert tts.OUTPUT_SAMPLE_RATE == 16000
 
 
-@pytest.mark.parametrize("device, enabled", [("cuda", True), ("cuda", False), ("cpu", True)])
-def test_startup_warms_tts_with_codec_precision(monkeypatch, device, enabled):
+@pytest.mark.parametrize(
+    "device, lm_fp16, codec_fp16",
+    [
+        ("cuda", True, True),
+        ("cuda:0", True, False),
+        ("cuda", False, True),
+        ("cuda", False, False),
+        ("cpu", True, True),
+    ],
+)
+def test_startup_warms_tts_with_selected_precision(monkeypatch, device, lm_fp16, codec_fp16):
     import app
     import vieneu
     from vieneu._v3_turbo_engine.onnx_runtime_lite import OnnxV3LiteEngine
 
     monkeypatch.setattr(config, "TTS_DEVICE", device)
-    monkeypatch.setattr(config, "TTS_CODEC_FP16", enabled)
+    monkeypatch.setattr(config, "TTS_LM_FP16", lm_fp16)
+    monkeypatch.setattr(config, "TTS_CODEC_FP16", codec_fp16)
     monkeypatch.setattr(config, "TTS_PRERENDER", False)
     monkeypatch.setattr(config, "STT_DUAL", False)
     monkeypatch.setattr(app.stt, "_load_asr", Mock())
     monkeypatch.setattr(app.stt, "transcribe", Mock())
     monkeypatch.setattr(app.chat, "start_location_refresher", Mock())
     monkeypatch.setattr(OnnxV3LiteEngine, "_seevia_materialized", True, raising=False)
+    set_half = Mock()
     set_dtype = Mock()
     drained = []
+    use_lm_fp16 = device != "cpu" and lm_fp16
+    use_codec_fp16 = device != "cpu" and codec_fp16
 
     def infer_stream(text, **kwargs):
-        if device == "cuda" and enabled:
+        if use_lm_fp16:
+            set_half.assert_called_once_with()
+        else:
+            set_half.assert_not_called()
+        if use_codec_fp16:
             set_dtype.assert_called_once_with("fp16")
         else:
             set_dtype.assert_not_called()
@@ -125,8 +142,11 @@ def test_startup_warms_tts_with_codec_precision(monkeypatch, device, enabled):
         drained.append(text)
 
     model = SimpleNamespace(infer_stream=infer_stream)
-    if device == "cuda":
-        model.engine = SimpleNamespace(audio_tokenizer=SimpleNamespace(set_compute_dtype=set_dtype))
+    if device != "cpu":
+        model.engine = SimpleNamespace(
+            model=SimpleNamespace(half=set_half),
+            audio_tokenizer=SimpleNamespace(set_compute_dtype=set_dtype),
+        )
     factory = Mock(return_value=model)
     monkeypatch.setattr(vieneu, "Vieneu", factory)
     tts._load_tts.cache_clear()
@@ -134,7 +154,10 @@ def test_startup_warms_tts_with_codec_precision(monkeypatch, device, enabled):
         app.preload_models()
         assert drained == ["Khởi động"]
         assert tts._load_tts() is model
-        factory.assert_called_once_with(device=device)
+        if use_lm_fp16:
+            factory.assert_called_once_with(device=device, dtype="float16")
+        else:
+            factory.assert_called_once_with(device=device)
     finally:
         tts._load_tts.cache_clear()
 

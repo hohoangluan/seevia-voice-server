@@ -308,8 +308,14 @@ def _load_tts():
             device = "cuda" if torch.cuda.is_available() else "cpu"
         except ImportError:
             device = "cpu"
-    model = Vieneu(device=device)
-    if config.TTS_CODEC_FP16 and (device == "cuda" or device.startswith("cuda:")):
+    is_cuda = device == "cuda" or device.startswith("cuda:")
+    if is_cuda and config.TTS_LM_FP16:
+        model = Vieneu(device=device, dtype="float16")
+        # VieNeu 3.8.4 resolves the engine dtype but skips the FP16 checkpoint cast.
+        model.engine.model.half()
+    else:
+        model = Vieneu(device=device)
+    if is_cuda and config.TTS_CODEC_FP16:
         model.engine.audio_tokenizer.set_compute_dtype("fp16")
     return model
 

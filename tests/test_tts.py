@@ -2,6 +2,8 @@ import io
 import threading
 import time
 import wave
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import lameenc
 import numpy as np
@@ -95,6 +97,46 @@ def test_stream_skips_empty_model_chunks(monkeypatch):
 
 def test_output_sample_rate_is_16k():
     assert tts.OUTPUT_SAMPLE_RATE == 16000
+
+
+@pytest.mark.parametrize("device, enabled", [("cuda", True), ("cuda", False), ("cpu", True)])
+def test_startup_warms_tts_with_codec_precision(monkeypatch, device, enabled):
+    import app
+    import vieneu
+    from vieneu._v3_turbo_engine.onnx_runtime_lite import OnnxV3LiteEngine
+
+    monkeypatch.setattr(config, "TTS_DEVICE", device)
+    monkeypatch.setattr(config, "TTS_CODEC_FP16", enabled)
+    monkeypatch.setattr(config, "TTS_PRERENDER", False)
+    monkeypatch.setattr(config, "STT_DUAL", False)
+    monkeypatch.setattr(app.stt, "_load_asr", Mock())
+    monkeypatch.setattr(app.stt, "transcribe", Mock())
+    monkeypatch.setattr(app.chat, "start_location_refresher", Mock())
+    monkeypatch.setattr(OnnxV3LiteEngine, "_seevia_materialized", True, raising=False)
+    set_dtype = Mock()
+    drained = []
+
+    def infer_stream(text, **kwargs):
+        if device == "cuda" and enabled:
+            set_dtype.assert_called_once_with("fp16")
+        else:
+            set_dtype.assert_not_called()
+        yield np.zeros(300, dtype=np.float32)
+        drained.append(text)
+
+    model = SimpleNamespace(infer_stream=infer_stream)
+    if device == "cuda":
+        model.engine = SimpleNamespace(audio_tokenizer=SimpleNamespace(set_compute_dtype=set_dtype))
+    factory = Mock(return_value=model)
+    monkeypatch.setattr(vieneu, "Vieneu", factory)
+    tts._load_tts.cache_clear()
+    try:
+        app.preload_models()
+        assert drained == ["Khởi động"]
+        assert tts._load_tts() is model
+        factory.assert_called_once_with(device=device)
+    finally:
+        tts._load_tts.cache_clear()
 
 
 def test_text_stream_synthesizes_each_sentence(monkeypatch):

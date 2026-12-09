@@ -308,7 +308,10 @@ def _load_tts():
             device = "cuda" if torch.cuda.is_available() else "cpu"
         except ImportError:
             device = "cpu"
-    return Vieneu(device=device)
+    model = Vieneu(device=device)
+    if config.TTS_CODEC_FP16 and (device == "cuda" or device.startswith("cuda:")):
+        model.engine.audio_tokenizer.set_compute_dtype("fp16")
+    return model
 
 
 def synthesize(text: str) -> bytes:

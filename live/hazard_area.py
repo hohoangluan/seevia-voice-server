@@ -55,6 +55,10 @@ def _level(det: hazard.Detection, closing: bool, growing: bool) -> int:
     area = det.area
     if 0.3 <= det.cx <= 0.7:
         if det.group == "vehicle":
+            # Xe bên lề có thể lớn dần khi người đeo đi ngang. Chỉ tin chuyển
+            # động chậm nếu hộp còn giao với dải giữa ảnh.
+            if not closing and (det.box[0] > 0.55 or det.box[2] < 0.45):
+                return int(area > 0.02)
             # Khi xe thấp bị cắt đáy ảnh, diện tích có thể giảm dù xe còn tiến.
             clipped_near = det.box[3] >= 0.98 and det.box[2] - det.box[0] > 0.20
             if ((closing or growing) and (area > 0.06 or clipped_near)) or (area > 0.45 and det.score >= 0.85):

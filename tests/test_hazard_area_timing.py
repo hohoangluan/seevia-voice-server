@@ -110,3 +110,11 @@ def test_v2_vehicle_score_floor_and_static_level(monkeypatch):
     bench = hazard.Detection("bench", "static", 0.99, low.box)
     assert tracker.assess([low, bench], 0).levels == [0, 2]
     assert anti.decide(tracker.assess([low, bench], 0.125)).kind == "bench"
+
+
+def test_v2_slow_growth_of_parked_car_beside_path_stays_below_alert(monkeypatch):
+    tracker, anti = _v2(monkeypatch)
+    for n in range(8):
+        width = 0.15 + n * 0.01
+        car = hazard.Detection("car", "vehicle", 0.9, (0.57, 0.15, 0.57 + width, 0.75))
+        assert anti.decide(tracker.assess([car], n / 8)) is None

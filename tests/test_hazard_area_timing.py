@@ -6,6 +6,16 @@ import config
 from live import hazard
 
 
+@pytest.fixture(autouse=True)
+def _legacy_area_rules(monkeypatch):
+    """Test của luật area cũ (nhắc lại mỗi 2 s, xe đứng yên lên mức 3). Từ 09/12 mặc định là luật v2
+    (`HAZARD_AREA_V2=1`, test riêng ở test_hazard_area_timing); luật cũ vẫn là đường lùi nên giữ test."""
+    import config as _config
+
+    monkeypatch.setattr(_config, "HAZARD_AREA_V2", False)
+
+
+
 def _bike(area: float) -> hazard.Detection:
     return hazard.Detection("motorbike", "vehicle", 0.9, (0.375, 0.0, 0.625, area * 4))
 

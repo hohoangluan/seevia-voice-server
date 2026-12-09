@@ -315,7 +315,8 @@ def test_live_rejects_after_websocket_upgrade(world, monkeypatch, no_auto_token,
 def test_nav_live_sends_hazard_for_close_vehicle(world, monkeypatch, size, fps, quality):
     class FakeYolo:
         def detect(self, bgr):
-            return [hazard.Detection("motorbike", "vehicle", 0.9, (0.35, 0.2, 0.75, 0.95))]
+            # Luật v2 (mặc định 09/12): xe đứng yên chỉ mức 3 ngay khi chiếm > 45 % khung và điểm >= 0,85.
+            return [hazard.Detection("motorbike", "vehicle", 0.9, (0.2, 0.1, 0.85, 0.95))]
 
     monkeypatch.setattr(hazard, "detector", lambda: FakeYolo())
     monkeypatch.setattr(config, "HAZARD_CAM_SIZE", size)

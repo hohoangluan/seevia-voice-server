@@ -20,6 +20,16 @@ from pipeline.intent_early import EarlyIntent, keyword_rule
 from pipeline.stt_stream import StreamingTranscriber
 
 
+@pytest.fixture(autouse=True)
+def _legacy_area_rules(monkeypatch):
+    """Test của luật area cũ (nhắc lại mỗi 2 s, xe đứng yên lên mức 3). Từ 09/12 mặc định là luật v2
+    (`HAZARD_AREA_V2=1`, test riêng ở test_hazard_area_timing); luật cũ vẫn là đường lùi nên giữ test."""
+    import config as _config
+
+    monkeypatch.setattr(_config, "HAZARD_AREA_V2", False)
+
+
+
 def _jpeg(w: int, h: int, color=(128, 128, 128)) -> bytes:
     out = io.BytesIO()
     Image.new("RGB", (w, h), color).save(out, format="JPEG")

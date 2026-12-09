@@ -17,6 +17,16 @@ from tests.test_device_tokens import TOK_A, TOK_B, per_device_tokens  # noqa: F4
 from tests.test_v2_api import _adpcm_chunks, _gemma, _jpeg, world  # noqa: F401 (fixture)
 from tests.test_v2_session import _chat, _hello, _send_turn, _sync
 
+
+@pytest.fixture(autouse=True)
+def _legacy_area_rules(monkeypatch):
+    """Test của luật area cũ (nhắc lại mỗi 2 s, xe đứng yên lên mức 3). Từ 09/12 mặc định là luật v2
+    (`HAZARD_AREA_V2=1`, test riêng ở test_hazard_area_timing); luật cũ vẫn là đường lùi nên giữ test."""
+    import config as _config
+
+    monkeypatch.setattr(_config, "HAZARD_AREA_V2", False)
+
+
 client = TestClient(app)
 
 

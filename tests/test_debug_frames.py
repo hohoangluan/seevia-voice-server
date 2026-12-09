@@ -1,3 +1,4 @@
+import pytest
 """Khung debug của `WS /v2/session` (chỉ demo): bật bằng `hello.debug`, kính thật không gửi nên không đổi gì."""
 
 import json
@@ -9,6 +10,16 @@ from app import app
 from live import hazard
 from tests.test_v2_api import _jpeg, _gemma, world  # noqa: F401 (fixture)
 from tests.test_v2_session import _chat, _hello_debug, _send_turn, _hello
+
+
+@pytest.fixture(autouse=True)
+def _legacy_area_rules(monkeypatch):
+    """Test của luật area cũ (nhắc lại mỗi 2 s, xe đứng yên lên mức 3). Từ 09/12 mặc định là luật v2
+    (`HAZARD_AREA_V2=1`, test riêng ở test_hazard_area_timing); luật cũ vẫn là đường lùi nên giữ test."""
+    import config as _config
+
+    monkeypatch.setattr(_config, "HAZARD_AREA_V2", False)
+
 
 client = TestClient(app)
 DEBUG_FRAMES = {"trace", "say", "det", "ocr", "mode"}

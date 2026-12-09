@@ -1,3 +1,4 @@
+import pytest
 """Tách dẫn đường (điện thoại, Google Maps) khỏi cảnh báo vật cản (live nav qua WS)."""
 
 import json
@@ -12,6 +13,16 @@ from live.session import sessions
 from models import clef
 from pipeline import intent_early
 from tests.test_v2_api import _gemma, _jpeg, _turn, world  # noqa: F401 (fixture)
+
+
+@pytest.fixture(autouse=True)
+def _legacy_area_rules(monkeypatch):
+    """Test của luật area cũ (nhắc lại mỗi 2 s, xe đứng yên lên mức 3). Từ 09/12 mặc định là luật v2
+    (`HAZARD_AREA_V2=1`, test riêng ở test_hazard_area_timing); luật cũ vẫn là đường lùi nên giữ test."""
+    import config as _config
+
+    monkeypatch.setattr(_config, "HAZARD_AREA_V2", False)
+
 
 client = TestClient(app)
 DEV = "aa:bb"  # X-Device-Id của tests.test_v2_api.TOKEN_HEADERS

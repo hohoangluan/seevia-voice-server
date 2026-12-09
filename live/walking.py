@@ -154,12 +154,18 @@ class WalkingNavigation:
         if len(matches) > 1:
             from lanes import phone
 
-            nearest = matches[0]
-            metres = walking_route.distance(origin, (nearest.lat, nearest.lng))
-            length = f"{metres / 1000:.1f} ki lô mét".replace(".", " phẩy ") if metres >= 1000 else f"{round(metres / 10) * 10} mét"
-            question = f"Có nhiều điểm trùng tên. Bạn muốn tới {nearest.name}, cách khoảng {length}, phải không?"
+            def describe(place: poi.Place) -> str:
+                metres = walking_route.distance(origin, (place.lat, place.lng))
+                if metres >= 1000:
+                    length = f"{metres / 1000:.1f} ki lô mét".replace(".", " phẩy ")
+                else:
+                    length = f"{round(metres / 10) * 10} mét"
+                return f"{place.name}, cách khoảng {length}"
+
+            first, second = matches
+            question = f"Điểm một, {describe(first)}. Điểm hai, {describe(second)}. Bạn chọn điểm nào?"
             phone.set_pending_confirm(self.owner.device, "nav_start", {
-                "destination": nearest.name, "walking_choice": nearest, "walking_question": question,
+                "walking_options": matches, "walking_question": question,
             })
             await self._finish("clarifying", question)
             return None

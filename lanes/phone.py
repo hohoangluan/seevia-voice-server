@@ -26,7 +26,7 @@ from lanes import contact_names, phone_tools
 from pipeline import conversation, device_ctx, hearfix
 from handlers import music, navigation, phone, result_speech, ride
 from models import llm
-from services import contacts, phone_contacts
+from services import contacts, phone_contacts, poi
 
 logger = logging.getLogger("blind_assist")
 
@@ -722,6 +722,17 @@ def expired_question(device: str) -> str | None:
 def set_pending_confirm(device: str, intent: str, params: dict) -> None:
     with _PENDING_LOCK:
         _CONFIRM[device] = (intent, params, time.monotonic(), _question_action(device, intent))
+
+
+def walking_selection(text: str, choices: tuple[poi.Place, ...]) -> poi.Place | None:
+    """Resolve the answer to the one destination question."""
+    selected = hearfix.fold(text)
+    if re.fullmatch(r"(?:(?:chon|di) )?(?:diem )?(?:thu )?(?:1|mot|nhat)", selected):
+        return choices[0]
+    if re.fullmatch(r"(?:(?:chon|di) )?(?:diem )?(?:thu )?(?:2|hai)", selected):
+        return choices[1]
+    matches = [place for place in choices if hearfix.fold(place.name) == selected]
+    return matches[0] if len(matches) == 1 else None
 
 
 def pending_question(device: str) -> str | None:

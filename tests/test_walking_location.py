@@ -56,3 +56,17 @@ def test_gps_callback_requires_network_token_and_matching_authenticated_session(
             await walking.stop()
 
     asyncio.run(check())
+
+
+def test_destination_question_accepts_one_ordinal_or_an_unambiguous_name():
+    from lanes.phone import walking_selection
+    from services.poi import Place
+
+    first = Place("Chợ Bến Thành", 10.77, 106.69)
+    second = Place("Chợ Bến Thành", 10.78, 106.7)
+    assert walking_selection("Chọn điểm thứ nhất", (first, second)) == first
+    assert walking_selection("Điểm hai", (first, second)) == second
+    assert walking_selection("Chợ Bến Thành", (first, second)) is None
+    assert walking_selection("Có", (first, second)) is None
+    different = Place("Ga Bến Thành", 10.77, 106.7)
+    assert walking_selection("Ga Ben Thanh", (first, different)) == different

@@ -7,6 +7,7 @@ vào runtime.
 Mức: 0 Safe (không gửi) · 1 Danger · 2 High Danger · 3 Critical.
 """
 
+import ast
 import json
 import logging
 import os
@@ -14,6 +15,7 @@ import time
 from collections import deque
 from dataclasses import dataclass, field
 from functools import lru_cache
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -68,16 +70,25 @@ class Detection:
 
 
 class OnnxYolo:
-    """YOLOv8/11 ONNX của ultralytics: output (1, 4+80, N), chưa NMS."""
+    """YOLO ONNX của Ultralytics, đầu ra (1, 4+số lớp, N) trước NMS."""
 
-    def __init__(self, path: str, imgsz: int) -> None:
+    def __init__(self, path: str, imgsz: int, *, obstacle: bool = False) -> None:
         from models import onnx_session
 
         self._sess = onnx_session.session(path, config.HAZARD_NUM_THREADS)
         self._run = onnx_session.runner(self._sess)
-        self._input = self._sess.get_inputs()[0].name
+        model_input = self._sess.get_inputs()[0]
+        self._input = model_input.name
         self.imgsz = imgsz
         self.provider = self._sess.get_providers()[0]
+        if any(isinstance(n, int) and n != imgsz for n in model_input.shape[-2:]):
+            raise ValueError(f"HAZARD_IMGSZ={imgsz} khác kích thước ONNX {model_input.shape}")
+        self._classes = _CLASSES
+        if obstacle:
+            self._classes = _load_classes(Path(__file__).with_name("hazard_obstacle_classes.json"))
+            names = self._sess.get_modelmeta().custom_metadata_map.get("names", "{}")
+            if ast.literal_eval(names) != {i: kind for i, (kind, _) in self._classes.items()}:
+                raise ValueError("Bảng lớp ONNX không khớp profile obstacle")
 
     def detect(self, bgr: np.ndarray) -> list[Detection]:
         h, w = bgr.shape[:2]
@@ -88,12 +99,12 @@ class OnnxYolo:
         top, left = (s - nh) // 2, (s - nw) // 2
         canvas[top:top + nh, left:left + nw] = cv2.resize(bgr, (nw, nh), interpolation=cv2.INTER_LINEAR)
         blob = canvas[:, :, ::-1].transpose(2, 0, 1)[None].astype(np.float32) / 255.0
-        out = self._run(None, {self._input: blob})[0][0].T  # (N, 84)
+        out = self._run(None, {self._input: blob})[0][0].T  # (N, 4+số lớp)
 
         scores = out[:, 4:]
         cls = scores.argmax(axis=1)
         conf = scores[np.arange(len(cls)), cls]
-        keep = (conf >= config.HAZARD_MIN_SCORE) & np.isin(cls, list(_CLASSES))
+        keep = (conf >= config.HAZARD_MIN_SCORE) & np.isin(cls, list(self._classes))
         if not keep.any():
             return []
         boxes, conf, cls = out[keep, :4], conf[keep], cls[keep]
@@ -104,7 +115,7 @@ class OnnxYolo:
             x, y, bw, bh = xywh[i]
             x0 = (x - left) / r / w; y0 = (y - top) / r / h
             x1 = (x + bw - left) / r / w; y1 = (y + bh - top) / r / h
-            kind, group = _CLASSES[int(cls[i])]
+            kind, group = self._classes[int(cls[i])]
             result.append(Detection(kind, group, float(conf[i]), (
                 min(max(x0, 0.0), 1.0), min(max(y0, 0.0), 1.0),
                 min(max(x1, 0.0), 1.0), min(max(y1, 0.0), 1.0),
@@ -118,7 +129,8 @@ def detector() -> OnnxYolo | None:
     if not path or not os.path.exists(path):
         logger.warning("Không có hazard model (%s): làn C chạy không có detector", path)
         return None
-    det = OnnxYolo(path, config.HAZARD_IMGSZ)
+    obstacle = config.HAZARD_MODEL_PROFILE == "obstacle" and not config.HAZARD_CLASSES_JSON
+    det = OnnxYolo(path, config.HAZARD_IMGSZ, obstacle=obstacle)
     for _ in range(3):  # warm-up: cuDNN dò thuật toán conv ở lượt đầu
         det.detect(np.zeros((240, 320, 3), dtype=np.uint8))
     logger.info("Hazard model %s trên %s", os.path.basename(path), det.provider)

@@ -540,8 +540,14 @@ OCR_CAPTURE_WAIT_S = float(get("OCR_CAPTURE_WAIT_S", "12"))
 # "auto" = PP-OCR det (ONNX, `TEXT_DET_MODEL_PATH`) nếu có file, không thì bộ dò hình thái OpenCV.
 TEXT_DETECTOR = get("TEXT_DETECTOR", "auto")
 
-# Hazard (§11). File ONNX YOLO; trống/thiếu file thì làn C không có detector.
-HAZARD_MODEL_PATH = get("HAZARD_MODEL_PATH", os.path.join(_ROOT, "models", "hazard", "yolo11n.onnx"))
+# Hazard (§11). Mỗi profile chọn trọng số và bộ nhãn tương ứng.
+HAZARD_MODEL_PROFILE = get("HAZARD_MODEL_PROFILE", "coco")
+_HAZARD_MODEL_FILES = {"coco": "yolo11n.onnx", "obstacle": "ft_11s_last_320.onnx"}
+if HAZARD_MODEL_PROFILE not in _HAZARD_MODEL_FILES:
+    raise ValueError("HAZARD_MODEL_PROFILE phải là coco hoặc obstacle")
+HAZARD_MODEL_PATH = get(
+    "HAZARD_MODEL_PATH", os.path.join(_ROOT, "models", "hazard", _HAZARD_MODEL_FILES[HAZARD_MODEL_PROFILE]),
+)
 HAZARD_IMGSZ = int(get("HAZARD_IMGSZ", "320"))
 HAZARD_MIN_SCORE = float(get("HAZARD_MIN_SCORE", "0.35"))
 HAZARD_NUM_THREADS = int(get("HAZARD_NUM_THREADS", "4"))

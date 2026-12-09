@@ -4,7 +4,7 @@ import wave
 import numpy as np
 
 import config
-from pipeline import stt, vad
+from pipeline import stt_dual, vad
 from pipeline.stt_stream import StreamingTranscriber
 
 
@@ -44,9 +44,9 @@ def test_delayed_onset_keeps_first_word_in_partial_and_final(monkeypatch):
 
     def decode(samples, _hotwords):
         snapshots.append(samples.copy())
-        return "Tắt cảnh báo" if np.max(samples) > 0.4 else "Cảnh báo"
+        return stt_dual.Hyp("Tắt cảnh báo" if np.max(samples) > 0.4 else "Cảnh báo")
 
-    monkeypatch.setattr(stt, "decode_samples", decode)
+    monkeypatch.setattr(stt_dual, "decode_branch1", decode)
     segmenter = vad.Segmenter(_DelayedDetector(21, 31))
     transcriber = StreamingTranscriber("audio/wav", vad=segmenter, dual=False)
     head = encoded.getvalue()[:-len(pcm)]

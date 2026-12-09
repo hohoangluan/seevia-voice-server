@@ -12,6 +12,7 @@ Khối ADPCM tự mang predictor/step index riêng nên giải từng khối nga
 import asyncio
 import concurrent.futures
 import logging
+import math
 import struct
 import threading
 
@@ -293,15 +294,14 @@ class StreamingTranscriber:
                         logger.exception("STT dual: nhánh 2 lỗi -> dùng nhánh 1")
                         self._h2, self._decoded2_at, self._dual = None, -1, False
             else:
-                if self._vad is not None and samples.size >= stt_filter.LONG_SINGLE_WORD_S * 16000:
-                    raw, score = stt.decode_scored(samples, self._hotwords)
-                    text = stt._normalize(raw)
-                    if stt_filter.is_weak_single_word(text, score):
-                        logger.info("STT: bỏ một từ '%s' (log-prob %.2f, đoạn %.2fs)", text, score, samples.size / 16000)
-                        self._rejected_word_at = key
-                        text = ""
-                else:
-                    text = stt._normalize(stt.decode_samples(samples, self._hotwords))
+                self._h1 = stt_dual.decode_branch1(samples, self._hotwords)
+                text = stt._normalize(self._h1.text)
+                if (self._vad is not None and samples.size >= stt_filter.LONG_SINGLE_WORD_S * 16000
+                        and stt_filter.is_weak_single_word(text, self._h1.mean_logp)):
+                    logger.info("STT: bỏ một từ '%s' (log-prob %.2f, đoạn %.2fs)",
+                                text, self._h1.mean_logp, samples.size / 16000)
+                    self._rejected_word_at = key
+                    text = ""
                 self._decoded_at, self._text = key, text
             return self._text
 
@@ -381,6 +381,22 @@ class StreamingTranscriber:
                         h1.text, h2.text if h2 else "", text, decision.source, decision.conflicts, decision.llm_ms)
         self._merged = (key, text)
         return text
+
+    def song_confidence(self, title: str) -> float | None:
+        """Return the weakest token confidence inside the contiguous spoken title."""
+        wanted = [word.key for word in stt_dual.words_of(title.replace(" - ", " của "))]
+        if not wanted:
+            return None
+        scores = []
+        for hyp in (self._h1, self._h2 if self._decoded2_at == self._decoded_at else None):
+            if hyp is None or not hyp.scored:
+                continue
+            words = [word.key for word in hyp.words]
+            for start in range(len(words) - len(wanted) + 1):
+                end = start + len(wanted)
+                if words[start:end] == wanted:
+                    scores.append(math.exp(min(word.logp for word in hyp.words[start:end])))
+        return max(scores, default=None)
 
     def dual_info(self) -> dict | None:
         d = self.decision

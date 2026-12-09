@@ -88,7 +88,6 @@ def test_background_action_carries_turn(audit_root, monkeypatch):
         seen.append((device_ctx.turn.get(), turn_audit.current()))
         fired.set()
 
-    monkeypatch.setattr(final_router, "_call_blocker", lambda ctx: None)
     monkeypatch.setattr(config, "ACTION_TTS_LEAD_S", 0)
     monkeypatch.setattr(pending_action, "readback_delay", lambda _: 0)
     monkeypatch.setattr(phone, "run_background", run_background)

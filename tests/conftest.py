@@ -10,8 +10,6 @@ from pipeline import tts
 # /api/v1/requests/req-late lên AB thật, kể cả từ thread chờ kết quả chạy quá thời gian của test -> phải đặt cho cả
 # tiến trình, không chỉ trong fixture). Cổng 9 (discard) đóng -> lỗi kết nối ngay; test cần AB tự monkeypatch.
 config.VISIONCARE_HOST_URL = "http://127.0.0.1:9"
-# .env thật dùng kênh SIM từ 09/12; test mặc định kênh internet, test SIM tự đặt.
-config.CONTACT_CHANNEL = "internet"
 
 
 @pytest.fixture(autouse=True)
@@ -22,7 +20,10 @@ def isolated_phrase_cache_dir(tmp_path, monkeypatch):
     thật thì lần chạy server sau nạp đúng mấy byte đó và im lặng ở những câu
     đáng lẽ phát ngay — hỏng trong im lặng, không lỗi, không log. Đã dính rồi.
     """
+    from live import messages
+
     monkeypatch.setattr(config, "PHRASE_CACHE_DIR", str(tmp_path / "tts_phrases"))
+    monkeypatch.setattr(messages, "SMS_LEDGER_PATH", tmp_path / "sms-read.sqlite3")
 
 
 @pytest.fixture(autouse=True)

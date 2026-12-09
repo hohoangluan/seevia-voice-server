@@ -22,11 +22,11 @@ DEV = "dev-voice-ux"
 
 @pytest.fixture(autouse=True)
 def _clean():
-    for table in (phone._CONFIRM, phone._PENDING, phone._CHOICE, phone._OFFER, phone._BODY):
+    for table in (phone._CONFIRM, phone._PENDING, phone._BODY):
         table.clear()
     pending_action.cancel(DEV, "test")
     yield
-    for table in (phone._CONFIRM, phone._PENDING, phone._CHOICE, phone._OFFER, phone._BODY):
+    for table in (phone._CONFIRM, phone._PENDING, phone._BODY):
         table.clear()
 
 

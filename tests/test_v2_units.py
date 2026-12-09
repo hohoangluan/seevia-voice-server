@@ -235,7 +235,7 @@ def test_new_request_does_not_fill_a_pending_contact_or_destination(monkeypatch,
     async def scenario():
         ctx = final_router.TurnContext("test-choice-context", "t", None, asyncio.get_running_loop())
         if waiting == "contact":
-            phone.set_pending_choice(ctx.device, "contact_call", ["mẹ", "bố"])
+            phone.set_pending(ctx.device, "contact_call")
         else:
             phone.set_pending(ctx.device, "nav_start")
         decision = await intent_early.EarlyIntent().decide(text)

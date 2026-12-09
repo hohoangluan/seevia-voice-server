@@ -50,7 +50,7 @@ metrics.install_log_filter()
 
 
 class _RedactTokenQuery(logging.Filter):
-    """Che giá trị `token=`/`access_token=` trên query trong access log của uvicorn: `WS /v2/call?token=<media_token>`
+    """Che giá trị `token=`/`access_token=` trên query trong access log của uvicorn: `WS /v2/live?token=<token>`
     (và `/v2/session?token=`) không được để lộ token vào file log, dù token dùng một lần."""
 
     _PATTERN = re.compile(r"((?:^|[?&;])(?:access_)?token=)[^&\s\"']*", re.I)
@@ -64,7 +64,7 @@ class _RedactTokenQuery(logging.Filter):
 
 
 # Logger gắn filter (không phải handler): uvicorn tự cấu hình handler, còn logger này thì tồn tại từ lúc import.
-# Dòng `WebSocket /v2/call?token=... [accepted]` đi qua `uvicorn.error` (không phải `uvicorn.access`), nên gắn cả hai.
+# Dòng `WebSocket /v2/live?token=... [accepted]` đi qua `uvicorn.error` (không phải `uvicorn.access`), nên gắn cả hai.
 for _name in ("uvicorn.access", "uvicorn.error"):
     logging.getLogger(_name).addFilter(_RedactTokenQuery())
 
@@ -381,41 +381,6 @@ async def receive_device_event(request: Request) -> dict:
     if matched:
         session.receive_phone_event(event)
     return {"status": "ok", "data": {"matched": matched}}
-
-
-@app.post("/internal/calls")
-async def receive_call_event(request: Request) -> JSONResponse:
-    """Callback cuộc gọi của AB (`call_answered|call_rejected|call_ended|call_missed|call_incoming|
-    emergency_exhausted`). Cùng xác thực với `/internal/action-results`; dedupe theo `Idempotency-Key`;
-    luôn trả nhanh (AB thử lại 1/2/5/10 s với mọi mã không phải 2xx)."""
-    from live import call_bridge
-
-    _require_callback_auth(request)
-    try:
-        body = await request.json()
-    except ValueError:
-        body = None
-    if not isinstance(body, dict):
-        raise HTTPException(status_code=422, detail="Body must be a JSON object")
-    status, out = await call_bridge.handle_event(body, request.headers.get("idempotency-key", ""))
-    return JSONResponse(out, status_code=status)
-
-
-@app.post("/internal/messages")
-async def receive_message_event(request: Request) -> JSONResponse:
-    """Callback tin nhắn của AB (`message_received`, `Idempotency-Key: message-<id>`). Cùng xác thực với
-    `/internal/calls`; luôn trả 2xx nhanh (AB bỏ tin sau 8 lần thử; tin chưa đọc VH lấy bù bằng `messages/unread`)."""
-    from live import messages
-
-    _require_callback_auth(request)
-    try:
-        body = await request.json()
-    except ValueError:
-        body = None
-    if not isinstance(body, dict):
-        raise HTTPException(status_code=422, detail="Body must be a JSON object")
-    status, out = await messages.handle_event(body, request.headers.get("idempotency-key", ""))
-    return JSONResponse(out, status_code=status)
 
 
 def _stream_audio(
@@ -1063,20 +1028,6 @@ async def live_lane(ws: WebSocket, token: str = "") -> None:
         await ws.close()
     except RuntimeError:
         pass
-
-
-@app.websocket("/v2/call")
-async def call_media_lane(ws: WebSocket, token: str = "") -> None:
-    """Âm thanh cuộc gọi phía app (§5.3): PCM16LE 16 kHz mono khung 20 ms; text hangup/mute.
-    `token` = media_token do VH sinh, DÙNG MỘT LẦN. Accept trước rồi đóng 4401 (đóng trước accept thành 403)."""
-    from live.call_bridge import calls
-
-    await ws.accept()
-    call = calls.claim_token(token)
-    if call is None:
-        await ws.close(code=4401)
-        return
-    await call.attach_app(ws)
 
 
 @app.websocket("/v2/observe")

@@ -16,11 +16,11 @@ DEV = "dev-hearfix"
 
 @pytest.fixture(autouse=True)
 def _clean():
-    for table in (phone._CONFIRM, phone._PENDING, phone._CHOICE, phone._OFFER, phone._BODY):
+    for table in (phone._CONFIRM, phone._PENDING, phone._BODY):
         table.clear()
     pending_action.cancel(DEV, "test")
     yield
-    for table in (phone._CONFIRM, phone._PENDING, phone._CHOICE, phone._OFFER, phone._BODY):
+    for table in (phone._CONFIRM, phone._PENDING, phone._BODY):
         table.clear()
     pending_action.cancel(DEV, "test")
 
@@ -143,7 +143,6 @@ def test_confirmed_guess_goes_through_normal_readback(monkeypatch):
 
     monkeypatch.setattr(phone, "extract", fake_extract)
     _route("tội cho mẹ", Suggestion("confirm", "contact_call", 0.8))
-    monkeypatch.setattr(final_router, "_call_blocker", lambda ctx: None)
     ctx = final_router.TurnContext(DEV, "t2", None, None)
     reply = asyncio.run(final_router.route(ctx, Decision("chat", source="model", backend="gemma", confidence=0.9), "Đúng"))
     assert list(reply.speech) == ["Đang gọi cho mẹ."] and reply.on_audio_start is not None

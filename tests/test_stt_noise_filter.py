@@ -8,7 +8,7 @@ import pytest
 
 import config
 from lanes import phone, phone_tools
-from pipeline import final_router, intent_early, stt, stt_filter, turn, turn_audit, vad
+from pipeline import pending_action, final_router, intent_early, stt, stt_filter, turn, turn_audit, vad
 from pipeline.intent_early import Decision
 from pipeline.stt_stream import StreamingTranscriber
 
@@ -159,7 +159,7 @@ def test_turn_audit_keeps_input_audio(monkeypatch, audit_root):
 
 # ── tên không có trong danh bạ ────────────────────────────────────────────────
 
-def test_unknown_contact_says_not_in_book(monkeypatch):
+def test_name_outside_ab_book_is_read_back_for_phone_lookup(monkeypatch):
     async def tool(messages, spec):
         return {"contact": phone_tools.NO_CONTACT, "contact_heard": "mẹ"}
 
@@ -167,7 +167,6 @@ def test_unknown_contact_says_not_in_book(monkeypatch):
     monkeypatch.setattr(phone.contacts, "cached_names", lambda: ["em iu", "em yêu"])
     monkeypatch.setattr(phone.contacts, "cached_groups", lambda: [("em iu", "em yêu")])
     monkeypatch.setattr(phone.llm, "complete_tool", tool)
-    monkeypatch.setattr(final_router, "_call_blocker", lambda ctx: None)
 
     async def run():
         ctx = final_router.TurnContext("kinh-danh-ba", "t", None, asyncio.get_running_loop())
@@ -175,6 +174,6 @@ def test_unknown_contact_says_not_in_book(monkeypatch):
         return await final_router._lane_d(ctx, d, "Gọi cho mẹ")
 
     reply = asyncio.run(run())
-    assert reply.speech == ["Danh bạ chưa có mẹ. Bạn muốn gọi cho ai?"]
-    assert reply.params in (None, {}) and not reply.awaits_action
-    assert phone.take_pending("kinh-danh-ba") == ("contact_call", "contact_name")
+    assert reply.speech == ["Đang gọi cho mẹ."]
+    assert reply.params == {"contact_name": "mẹ"} and reply.awaits_action
+    pending_action.cancel("kinh-danh-ba", "test")

@@ -249,28 +249,11 @@ def test_music_play_sends_a_bare_title_without_asking_the_artist(monkeypatch):
         ("đổi bài khác đi", {"song": "bài khác"}),
     ],
 )
-def test_music_play_picks_a_popular_song_when_none_was_named(command, params, monkeypatch):
-    """"Bật nhạc lên" là ý muốn nghe nhạc, chưa phải một bài cụ thể: phát luôn một bài phổ biến, không hỏi lại.
-
-    Không đem nguyên câu lệnh đi tìm (ứng dụng nhạc ra một bài tên đúng bằng câu người dùng vừa nói).
-    """
-    action_flow.reset_state()
-    calls = _stub_flow(monkeypatch, {"title": "Tò Te Tí", "artist": "Wren Evans"})
-
-    out = "".join(music.handle_play(b"", command, params))
-
-    assert calls[0][1]["song"] == music._GENERIC_QUERIES[0]
-    assert "?" not in out
-
-
-def test_music_play_generic_requests_rotate_so_another_song_plays(monkeypatch):
-    action_flow.reset_state()
-    calls = _stub_flow(monkeypatch, {"title": "x", "artist": "y"})
-
-    for _ in range(2):
-        "".join(music.handle_play(b"", "đổi bài khác", {"song": "bài khác"}))
-
-    assert [c[1]["song"] for c in calls] == list(music._GENERIC_QUERIES[:2])
+def test_music_play_asks_for_a_title_before_dispatching(command, params, monkeypatch):
+    """A generic request needs a title before sending a command to the phone."""
+    calls = _stub_flow(monkeypatch)
+    assert "".join(music.handle_play(b"", command, params)) == music.ASK_SONG
+    assert calls == []
 
 
 def test_music_volume_asks_instead_of_guessing_a_direction(monkeypatch):

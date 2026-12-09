@@ -7,7 +7,7 @@ import pytest
 
 import config
 from lanes import general, phone, phone_tools
-from live import call_bridge, device_session
+from live import device_session
 from models import llm
 from pipeline import conversation, device_ctx, final_router, pending_action, turn
 from pipeline.intent_early import Decision
@@ -63,14 +63,11 @@ def glasses(monkeypatch):
         }})
 
     monkeypatch.setattr(config, "LLM_EXTRACT_TOOLS", True)
-    monkeypatch.setattr(config, "CONTACT_CHANNEL", "internet")
     monkeypatch.setattr(config, "SPECULATIVE_FINAL", False)
     monkeypatch.setattr(turn.vad, "available", lambda: False)
     monkeypatch.setattr(turn, "StreamingTranscriber", Transcriber)
     monkeypatch.setattr(turn.EarlyIntent, "decide", decide)
     monkeypatch.setattr(turn.metrics, "record_turn", lambda row: None)
-    monkeypatch.setattr(final_router, "_call_blocker", lambda ctx: None)
-    monkeypatch.setattr(call_bridge, "unavailable_reason", lambda *args: None)
     monkeypatch.setattr(phone.contacts, "cached_names", lambda: ["mẹ", "Nam", "Nam Anh", "Nam Bình"])
     monkeypatch.setattr(phone.contacts, "cached_groups", lambda: [("mẹ",), ("Nam Anh", "Nam"), ("Nam Bình", "Nam")])
     with httpx.Client(transport=httpx.MockTransport(post)) as client:
@@ -168,68 +165,6 @@ def test_device_cancel_during_slot_extraction_marks_question(glasses, monkeypatc
         assert conversation.ledger(device).turns()[-1].cancelled
 
     asyncio.run(run())
-    assert posts == []
-
-
-@pytest.mark.parametrize("command, model_choice", [
-    ("Gọi cho Nam", None),
-    ("Nhờ kính gọi cho Nam", phone_tools.NO_CONTACT),
-    ("Nhờ kính gọi cho Nam", "Nam"),
-    ("Nhờ kính gọi cho Nam", "Nam Anh"),
-])
-def test_shared_alias_reaches_ab_and_voice_cancel_clears_choice(glasses, monkeypatch, command, model_choice):
-    device, submit, posts = glasses
-    delivered = asyncio.Event()
-    outcomes = []
-
-    async def extract(messages, tool):
-        assert model_choice is not None, "Bí danh nói rõ và trùng trong cache không cần gọi LLM"
-        return {"contact": model_choice, "contact_heard": "Nam"}
-
-    async def run():
-        loop = asyncio.get_running_loop()
-
-        def push_result(device, text, request_id):
-            outcomes.append(text)
-            loop.call_soon_threadsafe(delivered.set)
-
-        monkeypatch.setattr(device_session, "push_result", push_result)
-        monkeypatch.setattr(pending_action, "readback_delay", lambda line: 0)
-        monkeypatch.setattr(config, "ACTION_TTS_LEAD_S", 0)
-        reply, spoken = await submit(command, "contact_call")
-        assert spoken == ["Gọi cho Nam phải không?"]
-        assert reply.params == {"contact_name": "Nam"}
-        reply, spoken = await submit("đúng", "chat")
-        assert spoken == ["Đang gọi cho Nam."]
-        reply.on_audio_start(0)
-        await asyncio.wait_for(delivered.wait(), 1)
-        assert outcomes == ["Bạn muốn gọi ai: Nam Anh hay Nam Bình?"]
-        _, spoken = await submit("huỷ", "chat")
-        assert spoken == ["Đã huỷ."]
-        book = conversation.ledger(device)
-        assert not any("Nam" in msg["content"]
-                       for msg in conversation.context_for("contact_call", 0.9, book.turns()))
-
-    monkeypatch.setattr(llm, "complete_tool", extract)
-    asyncio.run(run())
-    assert [(method, payload["contact_alias"]) for method, payload in posts] == [("POST", "Nam")]
-
-
-@pytest.mark.parametrize("name, choice", [("Hoa Phương", phone_tools.NO_CONTACT), ("Tuấn", "Nam Anh")])
-def test_unknown_contact_reprompts_without_post(glasses, monkeypatch, name, choice):
-    _, submit, posts = glasses
-
-    async def extract(messages, tool):
-        return {"contact": choice, "contact_heard": name}
-
-    monkeypatch.setattr(llm, "complete_tool", extract)
-    reply, spoken = asyncio.run(submit(f"Gọi cho {name}", "contact_call"))
-    assert not reply.params
-    if choice == phone_tools.NO_CONTACT:  # nghe rõ tên nhưng danh bạ không có: nói thẳng, không hỏi như chưa nghe
-        assert spoken == [f"Danh bạ chưa có {name}. Bạn muốn gọi cho ai?"]
-    else:
-        assert reply.cues == ["ask_contact_name"]
-    assert reply.on_audio_start is None
     assert posts == []
 
 

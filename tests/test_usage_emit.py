@@ -55,21 +55,19 @@ def test_unknown_type_is_not_queued(sent):
 
 
 def test_emit_never_blocks(monkeypatch):
-    """1000 lần emit dưới 50 ms CPU và không làm I/O trên thread gọi."""
-    io_threads = []
+    """Queue 1000 events without synchronous I/O, within 50 ms of CPU time."""
+    def unexpected_io(*_):
+        pytest.fail("emit must queue the event without flushing it")
 
-    def slow_io(*args):
-        io_threads.append(threading.get_ident())
-        time.sleep(2)
-        return 200
-
-    monkeypatch.setattr(usage, "_post", slow_io)
-    monkeypatch.setattr(usage, "_drain_to_disk", slow_io)
+    monkeypatch.setattr(usage, "_post", unexpected_io)
+    monkeypatch.setattr(usage, "_drain_to_disk", unexpected_io)
     started = time.thread_time()
-    for i in range(1000):
+    ids = [
         usage.emit("session_heartbeat", session_id=f"s{i}", kind="connection")
-    assert threading.get_ident() not in io_threads
+        for i in range(1000)
+    ]
     assert time.thread_time() - started < 0.05
+    assert ids == [usage._queue.get_nowait()["event_id"] for _ in ids]
 
 
 def test_emit_never_resolves_git_version_on_hot_path(monkeypatch):

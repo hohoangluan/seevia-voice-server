@@ -602,7 +602,7 @@ async def sc_music(c):
 
 async def sc_emergency(c):
     """ĐƯỜNG DỰ PHÒNG khẩn cấp (SIM): kính chưa có token riêng/phiên thì `emergency_call` đi `emergency/call` tới điện thoại
-    chủ kính (SMS [SOS] + gọi). Đường chính qua internet (AB gọi người thân) được kiểm ở tools/e2e_calls.py."""
+    chủ kính (SMS [SOS] + gọi)."""
     return await command_scenario(c, "emergency", "Cấp cứu, gọi người thân giúp tôi.", "emergency_call", expect_report="ok")
 
 
@@ -794,8 +794,6 @@ async def sc_ocr_live(c):
 
 
 SCENARIOS = {
-    # Gọi điện đã chuyển sang AB + WS /v2/call (không còn lệnh `contact_call` tới điện thoại): kịch bản gọi/huỷ gọi nằm ở
-    # tools/e2e_calls.py. sc_call_mom/sc_call_nam/sc_cancel_* giữ lại bên dưới chỉ để tham khảo, KHÔNG nằm trong SCENARIOS.
     "ride": sc_ride, "ride_cancel": sc_ride_cancel, "music": sc_music, "nav": sc_nav, "alert": sc_alert, "emergency": sc_emergency, "chat": sc_chat,
     "ocr_direct": sc_ocr_direct, "ocr_live": sc_ocr_live,
 }

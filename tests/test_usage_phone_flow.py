@@ -18,7 +18,7 @@ from pipeline.usage_tasks import tracker
 from services import usage
 from services.action_callbacks import action_callbacks
 from tests.test_v2_api import world  # noqa: F401 (fixture)
-from tests.test_v2_calls_routing import _err, _hello, _ok, _say, _starts, _wait, rig  # noqa: F401 (fixture)
+from tests.sim_phone_fixture import _hello, _ok, _say, _starts, _wait, rig  # noqa: F401 (fixture)
 from tests.test_v2_session import _hello as _hello_default, _recv_result_reply, _recv_until_end, _send_turn
 
 DEV = "dev-usage-d"
@@ -73,13 +73,17 @@ def _sync(ws):
 # ── 1. thành công: cần cả đọc lại (played) lẫn kết quả từ AB ────────────────────────────────
 
 def test_call_success_needs_action_and_playback(rig, events):  # noqa: F811
-    rig.replies["/call/start"] = _ok({"call_id": "c-1", "relative": {"display_name": "Mẹ"}})
+    rig.replies["/contact/call"] = _ok({"request_id": "c-1"})
+    rig.replies["/requests/c-1"] = _ok({
+        "request_id": "c-1", "request_state": "succeeded",
+        "result": {"call_state": "calling", "contact_name": "Mẹ"},
+    })
     _say(rig, "gọi cho mẹ", "contact_call")
     with rig.client.websocket_connect("/v2/session") as ws:
         _hello(ws)
         _send_turn(ws, "G1")
         _recv_until_end(ws, "G1")
-        assert _wait(lambda: _starts(rig, "/call/start"))  # cửa sổ huỷ đã qua, AB nhận lệnh
+        assert _wait(lambda: _starts(rig, "/contact/call"))  # cửa sổ huỷ đã qua, AB nhận lệnh
         assert _wait(lambda: _signals(events, _of(events, "attempt_started")[0]["attempt_id"]))
         assert _of(events, "attempt_finished") == []  # chưa có `played` của câu đọc lại
         _played(ws, "G1")
@@ -92,40 +96,6 @@ def test_call_success_needs_action_and_playback(rig, events):  # noqa: F811
     assert _signals(events, started["attempt_id"]) == [("cancel_window_open", None)]
     (task,) = _of(events, "task_finished")
     assert (task["feature"], task["status"], task["attempts"]) == ("call", "success", 1)
-
-
-# ── 2. mã lỗi AB + chọn người (hỏi lại) ghép một tác vụ; không lộ tên người thân ─────────────
-
-def test_ab_error_code_recorded_and_choice_merges_without_names(rig, events):  # noqa: F811
-    rig.replies["/call/start"] = _err(409, "MULTIPLE_CONTACTS_FOUND", candidates=["Mẹ Lan", "Mẹ Hoa"])
-    _say(rig, "gọi cho mẹ", "contact_call")
-    with rig.client.websocket_connect("/v2/session") as ws:
-        _hello(ws)
-        _send_turn(ws, "M1")
-        _recv_until_end(ws, "M1")
-        _played(ws, "M1")
-        _recv_result_reply(ws)  # "Bạn muốn gọi ai: ...?" (lượt result-* không tạo lượt mới)
-        assert _wait(lambda: _of(events, "attempt_finished"))
-        assert _of(events, "task_finished") == []  # tác vụ còn mở chờ người dùng chọn
-        rig.replies["/call/start"] = _ok({"call_id": "c-2", "relative": {"display_name": "Mẹ Hoa"}})
-        rec, _, _ = rig.world
-        rec.text = "ME HOA"
-        _send_turn(ws, "M2")
-        _recv_until_end(ws, "M2")
-        _played(ws, "M2")
-        assert _wait(lambda: _of(events, "task_finished"))
-    first, second = _of(events, "attempt_started")
-    assert first["task_id"] == second["task_id"] and first["feature"] == second["feature"] == "call"
-    fin = {f["attempt_id"]: f for f in _of(events, "attempt_finished")}
-    assert (fin[first["attempt_id"]]["status"], fin[first["attempt_id"]]["error_code"]) == (
-        "failed", "MULTIPLE_CONTACTS_FOUND")
-    assert ("reprompt", "choose_contact") in _signals(events, first["attempt_id"])
-    assert fin[second["attempt_id"]]["status"] == "success"
-    (task,) = _of(events, "task_finished")
-    assert (task["status"], task["attempts"]) == ("success", 2)
-    dump = json.dumps(events, ensure_ascii=False).lower()
-    for private in ("mẹ", "hoa", "lan", "me hoa"):
-        assert private not in dump
 
 
 def test_phone_error_code_from_result_keeps_task_open_for_say_again(monkeypatch, events):

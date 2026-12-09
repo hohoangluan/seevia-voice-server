@@ -11,16 +11,16 @@ import logging
 import re
 from collections.abc import AsyncIterator, Callable
 from dataclasses import replace
+from urllib.parse import quote
 
 import config
-from handlers import phone as phone_handlers
-from handlers import chat, read_money
+from handlers import chat, music, read_money
 from lanes import general, ocr_live, phone
-from live import call_bridge, text_align
+from live import text_align
 from live.session import sessions
 from models import search
 from pipeline import conversation, device_ctx, hearfix, image_quality, intent_early, pending_action, speech, turn_audit, usage_sessions, usage_turn
-from services import usage
+from services import usage, visioncare_client
 from pipeline.image_buffer import image_buffer
 from pipeline.intent_early import Decision
 from pipeline.reply import Reply
@@ -87,6 +87,8 @@ class TurnContext:
         self.context_turns: tuple[conversation.Turn, ...] = ()
         self.spec_history: list[dict] = []
         self.phone_context: list[dict] = []
+        # A transcript supplied by the real audio path carries title-level scores.
+        self.song_confidence: Callable[[str], float | None] | None = None
         self.gen: int | None = None  # thế hệ lượt (pending_action.begin_turn)
         self.spec_answer: Speculation | None = None
         # (intent, text) -> task trích tham số chạy song song với Clef.
@@ -602,45 +604,61 @@ async def _lane_c(ctx: TurnContext, d: Decision, text: str, params: dict | None 
 
         held = device_session.session_for(ctx.device)
         if held is not None:
-            held.drop_suspended_nav()  # nav đang bị OCR/cuộc gọi tạm dừng: người dùng đã tắt, đừng bật lại
+            held.drop_suspended_nav()  # nav đang bị OCR tạm dừng: người dùng đã tắt, đừng bật lại
         return Reply(cues=["nav_alert_off"], intent=d.intent, lane="C")
     # Làn C chỉ còn cảnh báo vật cản; dẫn đường (nav_start/nav_stop) là hành động điện thoại ở làn D.
     session = ctx.prewarmer.session("nav")  # alert_on
     return Reply(cues=["nav_alert_on"], live="nav", live_token=session.token, intent=d.intent, lane="C")
 
 
-def _call_blocker(ctx: TurnContext) -> str | None:
-    return call_bridge.unavailable_reason(ctx.device, device_ctx.per_device.get())
+# Token cuối tên ca sĩ có thể yếu hơn khi cắt VAD. Tra khớp tên và ca sĩ ở AB vẫn bắt buộc.
+_SONG_MIN_TOKEN_CONFIDENCE = 0.5
 
 
-# Nhắn tin dùng chung điều kiện với gọi điện (phiên WS + token riêng, C0) nhưng nói "nhắn tin" thay vì "gọi điện".
-_MESSAGE_BLOCK = {
-    call_bridge.NEED_UPDATE: phone_handlers.MSG_NEED_UPDATE,
-    call_bridge.NEED_OWN_TOKEN: phone_handlers.MSG_NEED_OWN_TOKEN,
-}
+def _ask_song(ctx: TurnContext) -> Reply:
+    phone.set_pending(ctx.device, "music_play")
+    return Reply(speech=[music.ASK_SONG], intent="music_play", lane="D", reprompt=["missing_slot"])
+
+
+async def _match_song(song: str) -> str | None:
+    try:
+        async with asyncio.timeout(1):
+            response = await asyncio.to_thread(
+                visioncare_client.call_service_api, "api/v1/service/music/match", {"song": song}, True,
+            )
+    except (TimeoutError, visioncare_client.VisionCareAPIError):
+        return None
+    uri = (response.get("data") or {}).get("spotify_uri")
+    return uri if isinstance(uri, str) and uri.startswith("spotify:track:") else None
 
 
 async def _lane_d(ctx: TurnContext, d: Decision, text: str, params: dict | None = None) -> Reply:
     intent = d.intent
-    if config.CONTACT_CHANNEL != "sim" and intent in ("contact_call", "message_send", "message_read"):
-        # Gọi điện / nhắn tin cần phiên WS + token riêng của kính: chặn TRƯỚC khi hỏi tên / đọc lại để không nói
-        # "Đang gọi..." rồi im. Kênh SIM đi qua điện thoại nên không cần phiên/token riêng. (Khẩn cấp không chặn ở đây: nó rơi về luồng cũ trong handler.)
-        blocked = _call_blocker(ctx)
-        if blocked:
-            if intent != "contact_call":
-                blocked = _MESSAGE_BLOCK.get(blocked, blocked)
-            # Thống kê: cùng mã với handler (handlers/phone.py) — lượt bị chặn là thất bại, không phải thành công.
-            return Reply(speech=[blocked], intent=intent, lane="D", outcome="failed", error_code="CALL_UNAVAILABLE")
+    if intent == "music_play" and music.is_generic_request(text):
+        ctx.cancel_speculation()
+        return _ask_song(ctx)
     if params is None:
         params = await _params(ctx, intent, text)
-    unknown = params.pop(phone.UNKNOWN_CONTACT, None)
+    if intent == "music_play":
+        song = params.get("song")
+        if not music.names_a_song(song):
+            return _ask_song(ctx)
+        score_title = getattr(ctx, "song_confidence", None)
+        if score_title is not None:
+            confirmed = d.source == "confirmed"
+            if not confirmed and (
+                not (_trusted(d) or _direct(d, text))
+                or (score_title(song) or 0) < _SONG_MIN_TOKEN_CONFIDENCE
+            ):
+                return _ask_back(ctx, d, params, "D")
+            uri = await _match_song(song)
+            if uri is None and not confirmed:
+                return _ask_back(ctx, d, params, "D")
+            # A confirmed but unmatched title can be searched by Android, which verifies playback.
+            params = {**params, "spotify_uri": uri or f"spotify:search:{quote(song)}"}
     slot = phone.SLOT.get(intent)
-    if slot and not params.get(slot) and intent != "music_play":
-        # music_play tự hỏi bằng câu riêng (gợi ý ca sĩ), giữ nguyên hành vi cũ.
+    if slot and not params.get(slot):
         phone.set_pending(ctx.device, intent)
-        if unknown:
-            return Reply(speech=[phone.unknown_contact_question(intent, unknown)], intent=intent, lane="D",
-                         reprompt=["missing_slot"])
         if intent in phone.ASK_TEXT:  # câu hỏi không có clip cue: đọc qua TTS (đã dựng sẵn)
             return Reply(speech=[phone.ASK_TEXT[intent]], intent=intent, lane="D", reprompt=["missing_slot"])
         return Reply(cues=[phone.ASK_CUE[intent]], intent=intent, lane="D", reprompt=["missing_slot"])
@@ -652,7 +670,7 @@ async def _lane_d(ctx: TurnContext, d: Decision, text: str, params: dict | None 
     if intent not in phone.CONFIRM_INTENTS:
         # music_stop / music_volume: không nguy hiểm, chạy ngay như cũ.
         return Reply(speech=phone.speech(intent, text, params), intent=intent, lane="D", params=params,
-                     private_speech=intent == "message_read" and config.CONTACT_CHANNEL == "sim")
+                     private_speech=intent == "message_read")
     if not (_trusted(d) or _direct(d, text) or d.source == "stateful-ride-cancel"):
         return _ask_back(ctx, d, params, "D")
     fired = _fire_after_readback(ctx, intent, text, params)
@@ -697,7 +715,8 @@ async def _hearfix(ctx: TurnContext, text: str) -> Reply | None:
         params = await phone.extract(sug.intent, text)
     except Exception:  # noqa: BLE001 — trích lỗi thì hỏi chung ("Bạn muốn gọi điện phải không?")
         params = {}
-    params.pop(phone.UNKNOWN_CONTACT, None)
+    if sug.intent == "music_play" and not music.names_a_song(params.get("song")):
+        return _ask_song(ctx)
     phone.set_pending_confirm(ctx.device, sug.intent, params)
     return Reply(speech=[phone.ask_confirm(sug.intent, params)], intent=sug.intent, lane="D", params=params,
                  reprompt=["hearfix"])
@@ -793,37 +812,6 @@ async def route(ctx: TurnContext, d: Decision, text: str) -> Reply:
         if alert is not None:
             return alert
 
-    # Lượt trước hỏi "Bạn muốn gọi ai: A hay B?": câu này chọn một người (khớp không rõ thì xử lý như lượt mới).
-    choice = phone.take_pending_choice_full(ctx.device)
-    if choice is not None:
-        intent, candidates, keep = choice
-        picked = phone.match_choice(candidates, text)
-        if picked is None and phone.is_no(text):
-            ctx.cancel_speculation()
-            return Reply(speech=[CANCELLED_MESSAGE], intent=intent, lane="D", outcome="cancelled")
-        # Trong một yêu cầu mới có thể tình cờ nhắc tên đang chờ, vd. "Đừng gọi cho mẹ".
-        rule = intent_early.keyword_rule(text)
-        if picked is not None and (rule is None or rule[0] == intent) and not _CHAT_REQUEST.match(text):
-            ctx.cancel_speculation()
-            # Người dùng tự chọn trong danh sách vừa đọc -> tin cậy; vẫn đọc lại + cửa sổ huỷ như mọi cuộc gọi.
-            d = Decision(intent, source="confirmed", backend="gemma", confidence=1.0)
-            return await _lane_d(ctx, d, text, {**keep, phone.SLOT[intent]: picked})
-
-    # Lượt trước hỏi "... chưa nghe máy. Bạn muốn nhắn tin không?"
-    offer = phone.take_pending_offer(ctx.device)
-    if offer is not None:
-        intent, params = offer
-        if phone.is_yes(text) and intent in phone.HANDLERS:
-            ctx.cancel_speculation()
-            d = Decision(intent, source="confirmed", backend="gemma", confidence=1.0)
-            return await _lane_d(ctx, d, text, params)
-        if phone.is_no(text):
-            ctx.cancel_speculation()
-            return Reply(speech=["Đã huỷ."], intent=intent, lane="D", outcome="cancelled")
-
-    if not d.intent:
-        return Reply(cues=["system_busy"])
-
     # Làn A gồm cả lời đáp tự do lẫn yêu cầu mới rõ nghĩa. Đừng biến lời yêu cầu thành lời nhắn/điểm đến.
     slot_reply = False
     if d.lane == "A" and not d.needs_web and phone.has_pending(ctx.device):
@@ -836,11 +824,22 @@ async def route(ctx: TurnContext, d: Decision, text: str) -> Reply:
         if phone.is_no(text):
             ctx.cancel_speculation()
             return Reply(speech=["Đã huỷ."], intent="message_send", lane="D", outcome="cancelled")
-        if slot_reply:
+        rule = intent_early.keyword_rule(text)
+        if (
+            text.strip() and not d.needs_web and d.intent in ("", "chat", "message_send")
+            and not _CHAT_REQUEST.match(text)
+            and (rule is None or Decision(*rule).lane == "A")
+        ):
             ctx.cancel_speculation()
-            # Người dùng trả lời đúng câu vừa hỏi và sẽ nghe đọc lại -> tin cậy (không hỏi "phải không?" thêm lần nữa).
             d = Decision("message_send", source="confirmed", backend="gemma", confidence=1.0)
             return await _lane_d(ctx, d, text, {"contact_name": body_for, "text": phone._clean_text(text)})
+
+    if music.is_generic_request(text) and d.intent in ("chat", "music_play"):
+        ctx.cancel_speculation()
+        return _ask_song(ctx)
+
+    if not d.intent:
+        return Reply(cues=["system_busy"])
 
     # Lượt trước hỏi "Bạn muốn đi đâu?": câu này chính là câu trả lời.
     pending = phone.take_pending(ctx.device)
@@ -853,7 +852,9 @@ async def route(ctx: TurnContext, d: Decision, text: str) -> Reply:
         params.setdefault(slot, phone._clean(text))
         if not params.get(slot):
             params[slot] = phone._clean(text)
-        if intent in phone.SELF_ONLY_INTENTS:
+        if intent == "music_play":
+            d = Decision(intent, source="model", backend="gemma", confidence=1.0)
+        elif intent in phone.SELF_ONLY_INTENTS:
             # Người dùng vừa trả lời đúng câu hỏi điểm đến/bài hát và sẽ nghe đọc lại + có cửa sổ huỷ: hỏi thêm
             # "... phải không?" là hai câu hỏi cho một lệnh chỉ mở ứng dụng trên máy của chính họ.
             d = Decision(intent, source="confirmed", backend="gemma", confidence=1.0)

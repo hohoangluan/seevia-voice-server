@@ -30,13 +30,12 @@ from services import contacts
 logger = logging.getLogger("blind_assist")
 
 HANDLERS = {
-    # Gọi điện / khẩn cấp đi qua AB + cầu âm thanh (Plan 2); bản cũ (gọi bằng trình gọi của điện thoại)
-    # còn là `phone.handle_contact` / `phone.handle_emergency` (khẩn cấp rơi về đó khi kính chưa có phiên/token riêng).
-    "contact_call": phone.handle_contact_call,
-    "emergency_call": phone.handle_emergency_call,
-    # Nhắn tin qua AB (Plan 2 C7): gửi sau đọc lại + cửa sổ huỷ; đọc tin chưa đọc là thao tác chỉ-đọc.
-    "message_send": phone.handle_message_send,
-    "message_read": phone.handle_message_read,
+    # Cuộc gọi và khẩn cấp qua SIM điện thoại.
+    "contact_call": phone.handle_contact,
+    "emergency_call": phone.handle_emergency,
+    # SMS qua điện thoại: gửi sau đọc lại + cửa sổ huỷ; đọc tin chưa đọc là thao tác chỉ-đọc.
+    "message_send": phone.handle_message_sms,
+    "message_read": phone.handle_message_read_sim,
     "nav_start": navigation.handle_start,
     "nav_stop": navigation.handle_stop,
     "ride_quote": ride.handle_quote,
@@ -45,22 +44,6 @@ HANDLERS = {
     "music_stop": music.handle_stop,
     "music_volume": music.handle_volume,
 }
-
-# Kênh SIM (CONTACT_CHANNEL=sim): gọi/nhắn đi qua danh bạ + SIM điện thoại thay vì AB; đọc tin chưa hỗ trợ.
-SIM_HANDLERS = {
-    "contact_call": phone.handle_contact,
-    "message_send": phone.handle_message_sms,
-    "message_read": phone.handle_message_read_sim,
-    # Khẩn cấp: app điện thoại gửi SMS [SOS] và gọi số khẩn cấp đã lưu trong app.
-    "emergency_call": phone.handle_emergency,
-}
-
-
-def handler_for(intent: str):
-    if config.CONTACT_CHANNEL == "sim" and intent in SIM_HANDLERS:
-        return SIM_HANDLERS[intent]
-    return HANDLERS[intent]
-
 
 # Các slot tự do là đầu vào của luồng hỏi lại trong final_router.
 SLOT = {intent: slots[0] for intent in HANDLERS if (slots := phone_tools.extraction_slots(intent))}
@@ -260,21 +243,13 @@ async def extract(intent: str, text: str) -> dict:
     started = time.monotonic()
     uses_contacts = slot == "contact_name"
     book = contacts.cached_names() if uses_contacts else None
-    tool_book = book if config.CONTACT_CHANNEL != "sim" else None
-    groups = contacts.cached_groups() if tool_book else []
-    if intent == "contact_call" and groups:
-        match = _FALLBACK["contact_name"].fullmatch(text.strip())
-        if match is not None:
-            alias = _clean(match.group(1))
-            if _shared_contact_alias(alias, groups):
-                return {slot: alias}
     # Làm mới cache song song. Khi tool trả kết quả chỉ dùng ảnh chụp cache lúc gửi tool.
     book_task = asyncio.create_task(contacts.names()) if uses_contacts and not book else None
     if config.LLM_EXTRACT_TOOLS:
-        reply = await _tool_args(intent, text, tool_book)
+        reply = await _tool_args(intent, text, None)
         if reply is not None:
             if uses_contacts:
-                params.update(_tool_contact_params(intent, text, reply, tool_book, groups))
+                params.update(_sim_contact_params(intent, text, reply))
             else:
                 params.update(_extracted_values(intent, reply))
             logger.info("làn D %s: tool (%.0f ms)", intent, (time.monotonic() - started) * 1000)
@@ -351,47 +326,14 @@ def _matching_contact(name: str, groups: list[tuple[str, ...]], *, allow_phon: b
     return set()
 
 
-def _shared_contact_alias(name: str, groups: list[tuple[str, ...]]) -> bool:
-    # Chỉ chuyển bí danh giống hệt. Trùng do bỏ dấu hoặc gần âm vẫn phải hỏi lại.
-    alias = _contact_key(name)
-    return bool(alias) and sum(any(_contact_key(n) == alias for n in group) for group in groups) > 1
-
-
-def _tool_contact_params(intent: str, text: str, reply: dict, book: list[str] | None,
-                         groups: list[tuple[str, ...]]) -> dict:
-    heard, chosen = reply["contact_heard"], reply.get("contact", "")
-    if not heard.strip():
-        return {}
-    found = _extracted_values(intent, {**reply, "contact_name": heard})
-    if not book:
-        return {} if chosen == phone_tools.NO_CONTACT else repair(intent, found, None)
-    groups = groups or [(name,) for name in book]
-    heard = repair(intent, found, None).get("contact_name", "")
-    # Tên phải có căn cứ: nằm trong câu hiện tại, hoặc (lượt nối tiếp) trong lịch sử đã đưa cho LLM.
+def _sim_contact_params(intent: str, text: str, reply: dict) -> dict:
+    """Keep the spoken name, including names only the phone's address book knows."""
+    heard = reply["contact_heard"]
+    found = repair(intent, _extracted_values(intent, {**reply, "contact_name": heard}), None)
+    name = _fold(found.get("contact_name", ""))
     grounds = f" {_fold(text)} {_fold(_history_text(conversation.extraction_history.get()))} "
-    if not _fold(heard) or f" {_fold(heard)} " not in grounds:
-        return {}
-    if intent == "contact_call" and _shared_contact_alias(heard, groups):
-        return {"contact_name": heard}  # AB hỏi chọn người theo danh bạ hiện tại.
-    if chosen == phone_tools.NO_CONTACT or chosen not in book:
-        # Nghe rõ tên nhưng danh bạ không có ("gọi cho mẹ" khi chỉ có "em iu"): báo thẳng thay vì hỏi "gọi cho ai?"
-        # như thể không nghe thấy tên. Khoá riêng, `final_router._lane_d` lấy ra; không bao giờ tới AB.
-        return {UNKNOWN_CONTACT: heard}
-    target = _matching_contact(chosen, groups, allow_phon=False)
-    if len(target) != 1 or _matching_contact(heard, groups) != target:
-        return {}
-    fixed = repair(intent, found, book)
-    if _matching_contact(fixed["contact_name"], groups, allow_phon=False) != target:
-        fixed["contact_name"] = chosen if fixed["contact_name"] == heard else ""
-    return fixed if fixed["contact_name"] else {}
+    return found if name and f" {name} " in grounds else {}
 
-
-UNKNOWN_CONTACT = "_unknown_contact"
-
-
-def unknown_contact_question(intent: str, name: str) -> str:
-    verb = "nhắn" if intent == "message_send" else "gọi"
-    return f"Danh bạ chưa có {name}. Bạn muốn {verb} cho ai?"
 
 
 def _extracted_values(intent: str, reply: dict) -> dict:
@@ -441,7 +383,7 @@ def take_pending(device: str) -> tuple[str, str] | None:
 
 def speech(intent: str, text: str, params: dict) -> Iterator[str]:
     """Chạy handler cũ (đồng bộ, gọi app server) — được đọc trong thread TTS."""
-    return handler_for(intent)(None, text, params=params)
+    return HANDLERS[intent](None, text, params=params)
 
 
 # Câu lỗi bảo người dùng nói lại tên (điện thoại không tìm thấy địa điểm / bài hát): câu nói kế tiếp CHÍNH LÀ tên
@@ -532,7 +474,7 @@ def ask_confirm(intent: str, params: dict) -> str:
         return "Xác nhận chuyến xe phải không?" if params.get("confirm", True) else "Huỷ chuyến xe phải không?"
     if intent == "music_play":
         song = params.get("song")
-        return f"Mở {song} phải không?" if song else "Mở nhạc phải không?"
+        return f"Mở bài {song} phải không?" if song else "Mở nhạc phải không?"
     if intent == "nav_start":
         dest = params.get("destination")
         return f"Chỉ đường tới {dest} phải không?" if dest else hearfix.generic_confirm(intent)
@@ -598,7 +540,7 @@ def is_bare_reply(text: str) -> bool:
 
 
 def has_pending(device: str) -> bool:
-    """Có câu hỏi nào đang chờ lượt sau trả lời cho `device` (xác nhận, tên còn thiếu, chọn người, mời nhắn, lời nhắn)?
+    """Có câu hỏi nào đang chờ lượt sau trả lời cho `device` (xác nhận, tên còn thiếu, lời nhắn)?
 
     Không lấy ra khỏi hàng chờ. Dùng để biết "Đúng"/"Không" đứng một mình là đang trả lời hay là lạc đề.
     """
@@ -607,8 +549,6 @@ def has_pending(device: str) -> bool:
         checks = (
             (_CONFIRM.get(device), 2, _CONFIRM_TTL_S),
             (_PENDING.get(device), 2, _PENDING_TTL_S),
-            (_CHOICE.get(device), 2, _CHOICE_TTL_S),
-            (_OFFER.get(device), 2, _OFFER_TTL_S),
             (_BODY.get(device), 1, _BODY_TTL_S),
         )
     return any(item is not None and now - item[at] <= ttl for item, at, ttl in checks)
@@ -645,53 +585,9 @@ def take_pending_confirm(device: str) -> tuple[str, dict] | None:
     return (item[0], item[1]) if item is not None else None
 
 
-# ── gọi điện: hỏi lại người thân trùng tên / mời nhắn tin khi không nghe máy ─────────────────
-
-_CHOICE: dict[str, tuple[str, list[str], float, dict, conversation.PhoneAction | None]] = {}
-_CHOICE_TTL_S = 30.0
-_OFFER: dict[str, tuple[str, dict, float, conversation.PhoneAction | None]] = {}
-_OFFER_TTL_S = 60.0
-
-
 def _fold(text: str) -> str:
     """Chữ thường, bỏ dấu và dấu câu: "Mẹ Lan" == "me lan" (STT hay rơi dấu)."""
     return hearfix.fold(text)
-
-
-def set_pending_choice(device: str, intent: str, candidates: list[str], keep: dict | None = None) -> None:
-    """`keep`: tham số đã có ngoài slot tên (vd. `text` của message_send) để lượt chọn người không làm mất lời nhắn."""
-    with _PENDING_LOCK:
-        _CHOICE[device] = (intent, list(candidates), time.monotonic(), dict(keep or {}),
-                           _question_action(device, intent))
-
-
-def take_pending_choice_full(device: str) -> tuple[str, list[str], dict] | None:
-    item = _take_question(_CHOICE, device, 2, _CHOICE_TTL_S)
-    return (item[0], item[1], item[3]) if item is not None else None
-
-
-def take_pending_choice(device: str) -> tuple[str, list[str]] | None:
-    item = take_pending_choice_full(device)
-    return None if item is None else (item[0], item[1])
-
-
-def match_choice(candidates: list[str], text: str) -> str | None:
-    """Câu trả lời "Bạn muốn gọi ai: A hay B?" -> đúng MỘT người trong `candidates`, không thì None (không gọi bừa)."""
-    said = _fold(text)
-    if len(said) < 2:
-        return None
-    hits = [c for c in candidates if _fold(c) and (_fold(c) in said or said in _fold(c))]
-    return hits[0] if len(hits) == 1 else None
-
-
-def set_pending_offer(device: str, intent: str, params: dict) -> None:
-    with _PENDING_LOCK:
-        _OFFER[device] = (intent, params, time.monotonic(), _question_action(device, intent))
-
-
-def take_pending_offer(device: str) -> tuple[str, dict] | None:
-    item = _take_question(_OFFER, device, 2, _OFFER_TTL_S, yes_no=True)
-    return (item[0], item[1]) if item is not None else None
 
 
 # ── nhắn tin: hỏi lời nhắn còn thiếu ("Bạn muốn nhắn gì cho mẹ?") ───────────────────────────
@@ -703,7 +599,7 @@ _BODY_TTL_S = 60.0
 def clear_pending(device: str) -> None:
     """Bỏ câu hỏi chờ và đánh dấu lệnh bị huỷ trong sổ hội thoại."""
     with _PENDING_LOCK:
-        items = [questions.pop(device, None) for questions in (_PENDING, _CONFIRM, _CHOICE, _OFFER, _BODY)]
+        items = [questions.pop(device, None) for questions in (_PENDING, _CONFIRM, _BODY)]
     for item in items:
         if item is not None and isinstance(item[-1], conversation.PhoneAction):
             item[-1].cancel()

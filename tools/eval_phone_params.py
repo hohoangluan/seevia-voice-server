@@ -92,7 +92,6 @@ async def run(seed: int, limit: int | None = None) -> dict:
     try:
         with (
             patch.object(config, "LLM_ROUTE", "extract=alt"),
-            patch.object(config, "CONTACT_CHANNEL", "internet"),
             patch.object(config, "LLM_FALLBACK", False),
             patch.object(config, "VISIONCARE_HOST_URL", "http://ab-gia.invalid"),
             patch.object(contacts.visioncare_client, "contacts", lambda timeout: fake_book),

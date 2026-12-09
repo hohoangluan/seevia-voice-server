@@ -78,9 +78,7 @@ def call_service_api(endpoint_path: str, payload: dict, bare: bool = False) -> d
     Tự động chèn `device_id` (luôn là kính đã xác thực) và `request_id` (UUID4) nếu chưa có, và thêm
     các header xác thực Bearer token.
 
-    `bare=True`: gửi đúng payload của nơi gọi, KHÔNG chèn gì. Các endpoint gọi/nhắn/khẩn cấp của AB
-    (`service/call|messages|emergency/...`) khai schema `extra="forbid"` với tên trường riêng
-    (`glasses_device_id`, hangup không có `request_id`) nên chèn thêm `device_id`/`request_id` là 422.
+    `bare=True`: gửi đúng payload của nơi gọi, ví dụ tra tên bài không tạo operation.
     """
     url = f"{config.VISIONCARE_HOST_URL.rstrip('/')}/{endpoint_path.lstrip('/')}"
 
@@ -135,82 +133,9 @@ def call_service_api(endpoint_path: str, payload: dict, bare: bool = False) -> d
     return response_json
 
 
-# ── gọi điện / nhắn tin / khẩn cấp với người thân (Plan 2; AB `service/call|messages|emergency`) ──
-#
-# Mọi hàm: đồng bộ (gọi trong thread làn D hoặc `asyncio.to_thread`), trả phần `data` của envelope, lỗi HTTP/mạng
-# -> `VisionCareAPIError` (`error_code(exc)` / `error_candidates(exc)` đọc mã lỗi AB). `glasses_device_id` luôn là
-# kính đã xác thực của luồng (`device_ctx.current`), không nhận từ nơi gọi; AB suy chủ kính từ đó (không gửi `user_id`
-# — một user chung cho cả server làm kính của chủ B đọc/nhắn dưới tên chủ A).
-
 def error_code(exc: VisionCareAPIError) -> str:
     err = exc.details.get("error") if isinstance(exc.details, dict) else None
     return str(err.get("code") or "") if isinstance(err, dict) else ""
-
-
-def error_candidates(exc: VisionCareAPIError) -> list[str]:
-    """Tên các người thân trùng khớp khi AB trả `MULTIPLE_CONTACTS_FOUND` (`error.details.candidates`)."""
-    err = exc.details.get("error") if isinstance(exc.details, dict) else None
-    details = err.get("details") if isinstance(err, dict) else None
-    items = details.get("candidates") if isinstance(details, dict) else None
-    return [str(c) for c in items] if isinstance(items, list) else []
-
-
-def _service(path: str, payload: dict) -> dict:
-    return call_service_api(path, payload, bare=True).get("data", {}) or {}
-
-
-def call_start(contact_alias: str, media_token: str, request_id: str | None = None,
-               emergency: bool = False) -> dict:
-    return _service("api/v1/service/call/start", {
-        "glasses_device_id": device_ctx.current.get(), "contact_alias": contact_alias,
-        "media_token": media_token, "request_id": request_id or str(uuid.uuid4()), "emergency": emergency,
-    })
-
-
-def call_hangup(call_id: str, reason: str | None = None) -> dict:
-    return _service(f"api/v1/service/call/{call_id}/hangup", {"reason": reason} if reason else {})
-
-
-def call_answer(call_id: str, media_token: str) -> dict:
-    return _service(f"api/v1/service/call/{call_id}/answer", {"media_token": media_token})
-
-
-def emergency_start(media_tokens: list[str], request_id: str | None = None) -> dict:
-    return _service("api/v1/service/emergency/start", {
-        "glasses_device_id": device_ctx.current.get(),
-        "request_id": request_id or str(uuid.uuid4()), "media_tokens": media_tokens,
-    })
-
-
-def emergency_stop(emergency_id: str) -> dict:
-    return _service(f"api/v1/service/emergency/{emergency_id}/stop", {})
-
-
-def messages_send(contact_alias: str, text: str, request_id: str | None = None) -> dict:
-    return _service("api/v1/service/messages/send", {
-        "glasses_device_id": device_ctx.current.get(), "contact_alias": contact_alias, "text": text,
-        "request_id": request_id or str(uuid.uuid4()),
-    })
-
-
-def contact_sms(name: str, text: str, request_id: str | None = None) -> dict:
-    """Kênh SIM: nhắn SMS qua danh bạ điện thoại (`contact/sms`, 202 + kết quả về qua callback/`requests/{id}`).
-
-    Khác `messages_send` (AB, qua mạng): đi theo luồng `run_action` như `contact/call`, `device_id` do client chèn."""
-    return call_service_api("api/v1/service/contact/sms", {
-        "name": name, "text": text, "request_id": request_id or str(uuid.uuid4())}).get("data", {}) or {}
-
-
-def messages_unread() -> list[dict]:
-    """Tin chưa đọc (cũ -> mới, tối đa 50): `[{message_id, from_display_name, text, created_at}]`."""
-    url = f"{config.VISIONCARE_HOST_URL.rstrip('/')}/api/v1/service/messages/unread"
-    try:
-        resp = _client().get(url, params={"glasses_device_id": device_ctx.current.get()}, headers=_auth_header())
-    except Exception as exc:  # noqa: BLE001
-        raise VisionCareAPIError(f"Lỗi kết nối VisionCare API: {exc}", connection=True) from exc
-    if resp.status_code >= 400:
-        raise VisionCareAPIError(f"VisionCare API returned status {resp.status_code}", status_code=resp.status_code)
-    return (resp.json().get("data") or {}).get("messages", [])
 
 
 def contacts(timeout: float = 1.0) -> list[dict]:
@@ -224,10 +149,6 @@ def contacts(timeout: float = 1.0) -> list[dict]:
     if resp.status_code >= 400:
         raise VisionCareAPIError(f"VisionCare API returned status {resp.status_code}", status_code=resp.status_code)
     return (resp.json().get("data") or {}).get("contacts", [])
-
-
-def message_read(message_id: str) -> dict:
-    return _service(f"api/v1/service/messages/{message_id}/read", {"glasses_device_id": device_ctx.current.get()})
 
 
 def get_request_status(request_id: str) -> dict:

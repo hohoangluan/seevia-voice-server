@@ -56,6 +56,8 @@ class Hyp:
     text: str = ""
     words: list[Word] = field(default_factory=list)
     ms: float = 0.0
+    scored: bool = False
+    mean_logp: float | None = None  # log-prob trung bình mọi token (None khi model không trả)
 
 
 def rich_result(result, ms: float = 0.0) -> Hyp:
@@ -63,10 +65,11 @@ def rich_result(result, ms: float = 0.0) -> Hyp:
     text = (result.text or "").strip()
     toks = list(getattr(result, "tokens", None) or [])
     lps = list(getattr(result, "ys_log_probs", None) or [])
+    mean_lp = float(sum(lps) / len(lps)) if lps else None
     if not toks or len(lps) != len(toks) or " ".join(t.strip() for t in toks if t.strip()).replace(" ", "") \
             != text.replace(" ", ""):
         # Không khớp token <-> chữ (hotword/lạ): vẫn có từ, chỉ mất độ tin cậy.
-        return Hyp(text, words_of(text), ms)
+        return Hyp(text, words_of(text), ms, mean_logp=mean_lp)
     out: list[Word] = []
     cur: list[str] = []
     cur_lp = 0.0
@@ -78,7 +81,7 @@ def rich_result(result, ms: float = 0.0) -> Hyp:
         cur_lp = min(cur_lp, lp)
     if cur:
         out.append(Word("".join(cur).strip(), cur_lp))
-    return Hyp(text, out, ms)
+    return Hyp(text, out, ms, scored=True, mean_logp=mean_lp)
 
 
 # ── căn chỉnh hai chuỗi từ ──────────────────────────────────────────────────

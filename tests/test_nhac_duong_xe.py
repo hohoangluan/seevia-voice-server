@@ -18,11 +18,11 @@ DEV = "dev-nhac-duong-xe"
 
 @pytest.fixture(autouse=True)
 def _clean():
-    for table in (phone._CONFIRM, phone._PENDING, phone._CHOICE, phone._OFFER, phone._BODY):
+    for table in (phone._CONFIRM, phone._PENDING, phone._BODY):
         table.clear()
     pending_action.cancel(DEV, "test")
     yield
-    for table in (phone._CONFIRM, phone._PENDING, phone._CHOICE, phone._OFFER, phone._BODY):
+    for table in (phone._CONFIRM, phone._PENDING, phone._BODY):
         table.clear()
     pending_action.cancel(DEV, "test")
 
@@ -75,13 +75,7 @@ def test_answering_the_contact_question_still_asks_to_confirm():
     """Gọi người khác vẫn hỏi lại: câu điền tên tự do không đủ tin để gọi thẳng."""
     phone.set_pending(DEV, "contact_call")
     with device_ctx.use(DEV, True):
-        from live import call_bridge
-        saved = call_bridge.unavailable_reason
-        call_bridge.unavailable_reason = lambda *a, **k: None
-        try:
-            reply = _route("Mẹ", "chat")
-        finally:
-            call_bridge.unavailable_reason = saved
+        reply = _route("Mẹ", "chat")
     assert list(reply.speech) == ["Gọi cho Mẹ phải không?"]
 
 

@@ -24,7 +24,7 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 import config
 from lanes.ocr_live import _Mailbox, receive_frames
 from live import ego_motion, hazard, protocol
-from live.session import LiveSession, sessions
+from live.session import LiveSession, OutboxLine, sessions
 from pipeline import speech, usage_sessions
 
 logger = logging.getLogger("blind_assist")
@@ -94,7 +94,7 @@ async def _speak_outbox(ws: WebSocket, session: LiveSession, clock: _HazardClock
     (đọc lại cả câu khi yên — thà nghe lại còn hơn nghe cụt).
     """
     clock = clock or _HazardClock()
-    retry: str | None = None
+    retry: str | OutboxLine | None = None
     while not session.closed.is_set():
         text = retry
         retry = None
@@ -104,6 +104,8 @@ async def _speak_outbox(ws: WebSocket, session: LiveSession, clock: _HazardClock
             except queue.Empty:
                 await asyncio.sleep(0.1)
                 continue
+        if isinstance(text, OutboxLine) and not text.valid():
+            continue
         if not clock.quiet():
             retry = text
             await asyncio.sleep(0.05)
@@ -114,12 +116,22 @@ async def _speak_outbox(ws: WebSocket, session: LiveSession, clock: _HazardClock
             if not clock.quiet():  # trong lúc chờ khoá có hazard mức >= 2
                 retry = text
                 continue
-            async with contextlib.aclosing(speech.adpcm_stream([text])) as stream:
+            item = text if isinstance(text, OutboxLine) else None
+            if item is not None and not item.valid():
+                continue
+            if item is not None and (debug := getattr(ws, "debug", None)) is not None:
+                debug({"t": "say", "turn": "navigation", "text": item.text})
+            async with contextlib.aclosing(speech.adpcm_stream([item.text if item else text])) as stream:
                 async for chunk in stream:
+                    if item is not None and not item.valid():
+                        break
                     if not clock.quiet():
                         retry = text
                         break
                     await ws.send_bytes(protocol.audio(chunk))
+                else:
+                    if item is not None and item.sent is not None:
+                        item.sent.set()
 
 
 async def run(ws: WebSocket, session: LiveSession) -> None:

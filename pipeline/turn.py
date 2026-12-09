@@ -60,6 +60,8 @@ def _bypass(device: str, device_state: dict) -> Reply | None:
     """
     from lanes.phone import speech
 
+    if device_state.get("walking_navigation"):
+        return Reply(speech=speech("nav_stop", "", {}), intent="nav_stop", lane="D")
     if device_state.get("music_playing"):
         return Reply(speech=speech("music_stop", "", {}), intent="music_stop", lane="D")
     if device_state.get("navigating"):

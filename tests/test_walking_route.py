@@ -52,3 +52,15 @@ def test_destination_folds_accents_ranks_distance_and_deduplicates(tmp_path):
     assert place.name == "Chợ Bến Thành"
     assert place.lng == 106.6992
     assert poi.find_destination("nơi không có thật", 10.7769, 106.7009, index) == ()
+
+
+def test_start_outside_the_mapped_walkway_waits_for_entry_without_rerouting():
+    route = Route.from_osrm({"routes": [{"legs": [{"steps": [
+        _step([(106.7, 10.77), (106.701, 10.77)], "depart"),
+    ]}]}]})
+    origin = (10.7704, 106.7)
+    nav = Guidance(route, origin)
+    assert nav.update(origin) == ("joining", None)
+    assert nav.update((10.7706, 106.7)) == ("off_route", None)
+    assert nav.update(route.points[0]) == ("on_route", None)
+    assert nav.update(origin) == ("off_route", None)

@@ -339,7 +339,8 @@ def test_button_press_without_speech_stops_music_but_speech_is_classified(world)
         assert [n for n, _ in calls["actions"]] == ["music_volume", "music_stop"]
 
 
-def test_button_stop_navigation_keeps_obstacle_live(world):  # noqa: F811
+def test_button_stop_navigation_keeps_obstacle_live(world, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(config, "NAV_PROVIDER", "google")
     from handlers import action_flow
     from live.session import sessions
     from pipeline import device_ctx

@@ -8,9 +8,22 @@ import queue
 import secrets
 import threading
 import time
+from asyncio import Event
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 import config
+
+
+@dataclass(frozen=True)
+class OutboxLine:
+    text: str
+    current: Callable[[], bool]
+    expires_at: float | None = None
+    sent: Event | None = None
+
+    def valid(self) -> bool:
+        return self.current() and (self.expires_at is None or self.expires_at > time.monotonic())
 
 
 @dataclass

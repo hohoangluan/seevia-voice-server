@@ -11,6 +11,7 @@ from services.action_callbacks import ActionCallbackRegistry
 
 
 def test_navigation_results_drive_alert_ownership(monkeypatch):
+    monkeypatch.setattr(config, "NAV_PROVIDER", "google")
     async def check():
         session = device_session.DeviceSession(None, None)
         session.device = "nav-test"

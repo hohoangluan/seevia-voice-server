@@ -60,7 +60,7 @@ AUDIO_CONTENT_TYPE = "audio/x-adpcm-ima; rate=16000; channels=1; block=256"
 RESPONSE_FORMAT = "adpcm_stream"  # khối 256 byte trần: không header RIFF qua WS
 _MAX_DEVICE_LEN = 64
 _DEBUG_QUEUE_MAX = 64
-_DEBUG_LATEST = ("det", "ocr")  # khung tốc độ cao: chậm thì bỏ khung cũ, giữ mới nhất
+_DEBUG_LATEST = ("det", "ocr", "mode")  # khung tốc độ cao: chậm thì bỏ khung cũ, giữ mới nhất
 
 ReplyAudio = Callable[..., Awaitable[tuple[dict, object]]]
 
@@ -131,6 +131,8 @@ class DeviceSession:
         self._sim_call_timer: asyncio.TimerHandle | None = None  # mất `call_ended` không được chặn báo tin mãi
         self._app_call_timer: asyncio.TimerHandle | None = None
         self._hazard_timer: asyncio.TimerHandle | None = None
+        self.walking = None
+        self._walking_lock = asyncio.Lock()
         self._nav_alert_owner: str | None = None
         self._nav_alert_epoch = 0
         self._send_lock = asyncio.Lock()
@@ -161,8 +163,8 @@ class DeviceSession:
         self._turn_idle.set()
         self._status_tasks: set[asyncio.Task] = set()  # lời báo đổi chế độ (NAV_PAUSED/NAV_RESUMED), nói ở task riêng
         self.debug = False  # hello.debug: trang demo muốn nhận khung trace/say/det/ocr/mode
-        # Hàng đợi khung debug CÓ CHẶN (dùng chung _send_lock với hazard nên không được dồn): say/mode xếp hàng
-        # tối đa _DEBUG_QUEUE_MAX khung, det/ocr chỉ giữ khung MỚI NHẤT mỗi loại; một task bơm gửi từng khung một.
+        # Hàng đợi khung debug CÓ CHẶN (dùng chung _send_lock với hazard nên không được dồn): say xếp hàng
+        # tối đa _DEBUG_QUEUE_MAX khung, det/ocr/mode chỉ giữ khung MỚI NHẤT mỗi loại; một task bơm gửi từng khung một.
         self._debug_q: collections.deque[dict] = collections.deque(maxlen=_DEBUG_QUEUE_MAX)
         self._debug_latest: dict[str, dict] = {}
         self._debug_pump: asyncio.Task | None = None
@@ -240,9 +242,11 @@ class DeviceSession:
 
         live = sessions.active(self.device)
         state = device_state()
+        walking = self.walking
         return {"t": "mode", "obstacle": live is not None and live.mode == "nav",
                 "ocr": live is not None and live.mode == "ocr",
-                "navigating": bool(state.get("navigating")), "music": bool(state.get("music_playing")),
+                "navigation": walking.debug() if walking is not None else None,
+                "navigating": bool(state.get("navigating") or walking and walking.active), "music": bool(state.get("music_playing")),
                 "call": None}  # Giữ trường tương thích cho client debug cũ.
 
     def emit_mode(self) -> None:
@@ -413,6 +417,7 @@ class DeviceSession:
         for timer in (self._sim_call_timer, self._app_call_timer, self._hazard_timer):
             if timer is not None:
                 timer.cancel()
+        await self.stop_walking()
         await self._cancel_work(reason)
 
     # ---------- báo đổi chế độ ----------
@@ -643,6 +648,10 @@ class DeviceSession:
             return
         # Sau huỷ: chỉ còn nav (OCR live đã dừng) nên `alerting` đúng nghĩa cảnh báo vật cản.
         state = {**device_state(), "alerting": self._nav_suspended or sessions.active(self.device) is not None}
+        if self.walking is not None and self.walking.active:
+            state.update(navigating=True, walking_navigation=True)
+            if not state["most_recent"]:
+                state["most_recent"] = "navigating"
         if not guard.limiters()[0].allow(self.device):
             self._turn_idle.set()
             await self.error("rate_limited")
@@ -1006,6 +1015,35 @@ class DeviceSession:
             except (WebSocketDisconnect, RuntimeError) as exc:
                 logger.info("v2 session %s: socket đứt khi đọc kết quả (%r)", self.session_id, exc)
                 return
+    async def start_walking(self, query, chosen=None) -> bool:
+        from uuid import uuid4
+
+        from live.walking import WalkingNavigation
+
+        async with self._walking_lock:
+            if not self.per_device or self._shut:
+                return False
+            await self._stop_walking()
+            if self._shut:
+                return False
+            self.walking = WalkingNavigation(self, uuid4(), query, chosen)
+            self.emit_mode()
+            return True
+
+    async def stop_walking(self) -> bool:
+        async with self._walking_lock:
+            return await self._stop_walking()
+
+    async def _stop_walking(self) -> bool:
+        walking, self.walking = self.walking, None
+        if walking is None:
+            return False
+        was_active = walking.active
+        await walking.stop()
+        await self.navigation_alert("stopped", str(walking.id))
+        self.emit_mode()
+        return was_active
+
     async def navigation_alert(self, state: str, navigation_id: str | None) -> str | None:
         from handlers.navigation import ALERT_ENABLED, ALERT_UNAVAILABLE
         from live import hazard

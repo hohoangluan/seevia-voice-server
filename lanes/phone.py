@@ -592,7 +592,7 @@ def ask_confirm(intent: str, params: dict) -> str:
         return f"Mở bài {song} phải không?" if song else "Mở nhạc phải không?"
     if intent == "nav_start":
         dest = params.get("destination")
-        return f"Chỉ đường tới {dest} phải không?" if dest else hearfix.generic_confirm(intent)
+        return params.get("walking_question") or (f"Chỉ đường tới {dest} phải không?" if dest else hearfix.generic_confirm(intent))
     if intent == "alert_on":
         return ALERT_ON_QUESTION
     if intent in STOP_QUESTIONS:

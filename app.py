@@ -383,6 +383,22 @@ async def receive_device_event(request: Request) -> dict:
     return {"status": "ok", "data": {"matched": matched}}
 
 
+@app.post("/internal/navigation/location")
+async def receive_navigation_location(request: Request) -> dict:
+    from live import device_session
+    from live.walking import LocationFix
+
+    _require_callback_auth(request)
+    try:
+        fix = LocationFix.model_validate(await request.json())
+    except ValueError:
+        raise HTTPException(status_code=422, detail="Invalid navigation fix") from None
+    session = device_session.session_for(fix.device_id)
+    walking = session.walking if session is not None and session.per_device else None
+    active = walking is not None and walking.accept(fix)
+    return {"status": "ok", "data": {"active": active}}
+
+
 def _stream_audio(
     speech_pieces: Iterable[str],
     idx: int,
@@ -779,6 +795,14 @@ def stop_usage_sender() -> None:
     except Exception:  # noqa: BLE001 -- tắt server không được hỏng vì thống kê
         logging.getLogger("blind_assist.usage").exception("usage: đóng phiên lúc tắt lỗi")
     usage.stop_sender()
+
+
+@app.on_event("startup")
+async def warm_walking_index() -> None:
+    if config.V2_WARM and config.NAV_PROVIDER != "google":
+        from services.poi import prepare_destination_index
+
+        await asyncio.to_thread(prepare_destination_index)
 
 
 @app.on_event("startup")

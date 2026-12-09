@@ -6,6 +6,7 @@ import config
 from handlers.action_flow import recall, run_action
 from handlers.result_speech import speak_result
 from pipeline import device_ctx
+from live.walking import STATIC_SPEECH as WALKING_SPEECH, STOPPED
 
 _ASK_DESTINATION = "Bạn muốn đi đâu? Hãy nói tên địa điểm."
 
@@ -33,6 +34,7 @@ STATIC_SPEECH: tuple[str, ...] = (
     _STOP_ACK,
     _STOP_FAILURE,
     *_STOP_PROGRESS,
+    *WALKING_SPEECH,
 )
 
 
@@ -90,6 +92,24 @@ def handle_start(image: bytes, command_text: str, params: dict | None = None) ->
         yield _ASK_DESTINATION
         return
 
+    if config.NAV_PROVIDER != "google":
+        from live.device_session import session_for
+
+        session = session_for(device_ctx.current.get())
+        if session is None or not session.per_device:
+            yield "Cần kết nối kính bằng mã riêng để dẫn đường."
+            return
+        task = asyncio.run_coroutine_threadsafe(
+            session.start_walking(destination[:160], params.get("walking_choice")), session.event_loop)
+        try:
+            started = task.result(timeout=5)
+        except (TimeoutError, CancelledError):
+            task.cancel()
+            started = False
+        if not started:
+            yield "Chưa bắt đầu được dẫn đường."
+        return
+
     yield from run_action(
         "navigation_start",
         "api/v1/service/navigation/start",
@@ -106,6 +126,21 @@ def handle_start(image: bytes, command_text: str, params: dict | None = None) ->
 
 def handle_stop(image: bytes, command_text: str, params: dict | None = None) -> Iterator[str]:
     params = params or {}
+    if config.NAV_PROVIDER != "google":
+        from live.device_session import session_for
+
+        session = session_for(device_ctx.current.get())
+        if session is None:
+            yield _NOTHING_TO_STOP
+            return
+        task = asyncio.run_coroutine_threadsafe(session.stop_walking(), session.event_loop)
+        try:
+            yield STOPPED if task.result(timeout=5) else _NOTHING_TO_STOP
+        except (TimeoutError, CancelledError):
+            task.cancel()
+            yield _STOP_FAILURE
+        return
+
     nav_id = params.get("navigation_id") or recall("navigation_id")
 
     if not nav_id:

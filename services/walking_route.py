@@ -131,8 +131,10 @@ async def get_route(client: httpx.AsyncClient, origin: Point, target: Point) -> 
 class Guidance:
     """Remember which instructions were given and advance monotonically along a route."""
 
-    def __init__(self, route: Route) -> None:
+    def __init__(self, route: Route, origin: Point | None = None) -> None:
         self.route = route
+        offset = distance(origin, route.points[0]) if origin is not None else 0.0
+        self.entry_distance = offset if offset > OFF_ROUTE_M else 0.0
         self.progress = 0.0
         self.next_turn = 0
         self.warned = False
@@ -146,7 +148,10 @@ class Guidance:
     def update(self, point: Point) -> tuple[str, str | None]:
         error, along = self.route.match(point, self.progress)
         if error > OFF_ROUTE_M:
+            if self.entry_distance and distance(point, self.route.points[0]) <= self.entry_distance + 5:
+                return "joining", None
             return "off_route", None
+        self.entry_distance = 0.0
         self.progress = max(self.progress, along)
         if (self.route.offsets[-1] - self.progress < ARRIVAL_M
                 and distance(point, self.route.points[-1]) < ARRIVAL_M):

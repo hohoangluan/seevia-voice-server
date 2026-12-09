@@ -227,7 +227,7 @@ def test_alert_cues_follow_final_transcript_despite_early_guess(world, monkeypat
         ws.receive_text()
         _send_turn(ws, "on")
         reply, _, _ = _recv_until_end(ws, "on")
-        assert reply["cues"] == ["nav_alert_on"]
+        assert reply["cues"] == [] and reply["audio"]
         assert json.loads(ws.receive_text())["t"] == "cam"
         rec.text = "Tắt cảnh báo vật cản"
         labels[rec.text.lower()] = _gemma("alert_on")
@@ -235,9 +235,12 @@ def test_alert_cues_follow_final_transcript_despite_early_guess(world, monkeypat
         # end của nav có thể tới trước reply hoặc sau, tuỳ lịch task.
         frames = []
         while not (any(f["t"] == "end" for f in frames) and any(f["t"] == "reply_end" for f in frames)):
-            frames.append(json.loads(ws.receive_text()))
+            msg = ws.receive()
+            if msg.get("text") is None:
+                continue  # khối audio câu "Đã tắt chế độ di chuyển an toàn."
+            frames.append(json.loads(msg["text"]))
             if frames[-1]["t"] == "reply":
-                assert frames[-1]["cues"] == ["nav_alert_off"]
+                assert frames[-1]["cues"] == []
         assert not any(f["t"] == "cam" for f in frames)
 
 

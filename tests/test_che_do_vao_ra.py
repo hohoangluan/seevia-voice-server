@@ -127,7 +127,7 @@ def test_alert_off_while_paused_never_turns_alert_back_on(monkeypatch):
         assert w.session._nav_suspended
         ctx = SimpleNamespace(device=DEV, single_shot=False)
         reply = await final_router._lane_c(ctx, Decision("alert_off"), "tắt cảnh báo")
-        assert reply.cues == ["nav_alert_off"]
+        assert list(reply.speech) == [final_router.SAFE_MODE_OFF]
         assert not w.session._nav_suspended
         await w.finish_ocr()
         assert w.said == [PAUSED]  # không "Bật lại cảnh báo."
@@ -178,7 +178,7 @@ def test_alert_off_with_no_session_is_harmless(monkeypatch):
     monkeypatch.setattr(device_session, "_registry", {})
     ctx = SimpleNamespace(device="khong-co-phien", single_shot=False)
     reply = asyncio.run(final_router._lane_c(ctx, Decision("alert_off"), "tắt cảnh báo"))
-    assert reply.cues == ["nav_alert_off"]
+    assert list(reply.speech) == [final_router.SAFE_MODE_OFF]
 
 
 def test_ocr_without_prior_nav_says_nothing_about_alert(monkeypatch):
@@ -304,7 +304,8 @@ def test_ocr_mailbox_preserves_camera_cadence_when_detector_skips_frames(monkeyp
 
 
 @pytest.mark.parametrize("late_text", [False, True])
-def test_live_ocr_warns_early_and_still_captures_late_text(monkeypatch, late_text):
+def test_live_ocr_exits_once_no_text_is_announced(monkeypatch, late_text):
+    """09/12 người dùng chốt: hết chữ để đọc thì thoát đọc chữ, tắt live ngay; chữ hiện muộn không còn được chờ."""
     import numpy as np
 
     monkeypatch.setattr(config, "OCR_ALIGN_TIMEOUT_S", 0.9)
@@ -331,8 +332,6 @@ def test_live_ocr_warns_early_and_still_captures_late_text(monkeypatch, late_tex
             for index in range(8):
                 _frames(box, text if late_text and index == 5 else blank)
                 await asyncio.sleep(0.08)
-                if index == 4:
-                    assert box.events == [ocr_live.NO_TEXT]
                 if any(msg["t"] == "capture" for msg in box.texts):
                     _frames(box, captured)
                     break
@@ -342,8 +341,8 @@ def test_live_ocr_warns_early_and_still_captures_late_text(monkeypatch, late_tex
             await asyncio.gather(task, return_exceptions=True)
 
     asyncio.run(run())
-    content = ["Nội dung."] if late_text else []
-    assert box.events == [ocr_live.NO_TEXT, *content, EXIT_READ, "end"]
+    assert box.events == [ocr_live.NO_TEXT, EXIT_READ, "end"]
+    assert not any(msg["t"] == "capture" for msg in box.texts)
 
 
 def test_alignment_ceiling_with_no_image_announces_exit(monkeypatch):

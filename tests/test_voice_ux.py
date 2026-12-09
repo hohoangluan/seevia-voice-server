@@ -57,7 +57,7 @@ def _closed(monkeypatch):
 def test_bare_alert_word_while_alerting_turns_it_off(text, monkeypatch):
     closed = _closed(monkeypatch)
     reply = _route(text, "alert_on", {"alerting": True})
-    assert reply.live is None and reply.cues == ["nav_alert_off"]
+    assert reply.live is None and list(reply.speech) == [final_router.SAFE_MODE_OFF]
     assert closed == [(DEV, "nav")] and not phone.has_pending(DEV)
 
 
@@ -68,13 +68,13 @@ def test_bare_alert_word_while_alerting_turns_it_off(text, monkeypatch):
 ])
 def test_bare_alert_word_while_off_turns_it_on(text, model_intent):
     reply = _route(text, model_intent, {"alerting": False})
-    assert reply.live == "nav" and reply.cues == ["nav_alert_on"]
+    assert reply.live == "nav" and list(reply.speech) == [final_router.SAFE_MODE_ON]
 
 
 @pytest.mark.parametrize("text", ["Bật cảnh báo vật cản", "Mở cảnh báo"])
 def test_explicit_alert_on_is_never_second_guessed(text):
     reply = _route(text, "alert_on", {"alerting": True})
-    assert reply.live == "nav" and reply.cues == ["nav_alert_on"]
+    assert reply.live == "nav" and list(reply.speech) == [final_router.SAFE_MODE_ON]
 
 
 @pytest.mark.parametrize("text, model_intent", [
@@ -86,7 +86,7 @@ def test_explicit_alert_on_is_never_second_guessed(text):
 def test_ambiguous_final_turns_off_while_alerting(text, model_intent, monkeypatch):
     closed = _closed(monkeypatch)
     reply = _route(text, model_intent, {"alerting": True})
-    assert reply.cues == ["nav_alert_off"] and closed == [(DEV, "nav")]
+    assert list(reply.speech) == [final_router.SAFE_MODE_OFF] and closed == [(DEV, "nav")]
 
 
 def test_conflicting_alert_words_still_ask(monkeypatch):
@@ -103,7 +103,7 @@ def test_yes_after_the_question_turns_the_alert_off(monkeypatch, answer, intent)
     closed = _closed(monkeypatch)
     _route("Bật cảnh báo rồi tắt cảnh báo", "alert_off", {"alerting": True})
     reply = _route(answer, intent, {"alerting": True})
-    assert reply.cues == ["nav_alert_off"] and reply.lane == "C"
+    assert list(reply.speech) == [final_router.SAFE_MODE_OFF] and reply.lane == "C"
     assert closed == [(DEV, "nav")]
 
 
@@ -133,9 +133,8 @@ def test_stop_questions_are_prerendered_phrases():
 
 def test_alert_on_reply_carries_the_confirmation_cue():
     reply = _route("Bật cảnh báo vật cản", "alert_on", {})
-    assert reply.cues == ["nav_alert_on"] and reply.live == "nav"
-    # cue nằm trong flash kính; kính cũ không có clip thì server đọc thay bằng chữ này
-    assert cues.fallback_text("nav_alert_on") == "Đã bật cảnh báo."
+    assert list(reply.speech) == [final_router.SAFE_MODE_ON] and reply.live == "nav"
+    assert final_router.SAFE_MODE_ON in final_router.STATIC_SPEECH  # dựng sẵn, phát ngay
 
 
 # ── c. không báo bừa thành công ──────────────────────────────────────────────

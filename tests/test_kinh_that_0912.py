@@ -135,7 +135,7 @@ def test_press_without_speech_turns_alert_off(monkeypatch):
     monkeypatch.setattr(final_router.sessions, "close_device", lambda dev, mode=None: closed.append(mode))
     assert turn._button_stop({"alerting": True})
     reply = turn._bypass(DEV, {"alerting": True})
-    assert reply.intent == "alert_off" and reply.cues == ["nav_alert_off"] and closed == ["nav"]
+    assert reply.intent == "alert_off" and list(reply.speech) == [final_router.SAFE_MODE_OFF] and closed == ["nav"]
 
 
 def test_noise_em_is_dropped():

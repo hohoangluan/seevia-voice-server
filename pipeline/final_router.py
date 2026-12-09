@@ -119,11 +119,15 @@ CANCELLED_MESSAGE = "Đã huỷ."
 KEEP_MESSAGE = "Vẫn giữ nguyên."
 ALERT_CHOICE = "Bạn muốn bật hay tắt cảnh báo?"
 ALERT_ALREADY_OFF = "Cảnh báo đang tắt rồi"
+# Bật/tắt cảnh báo vật cản nói thành câu tên chế độ (người dùng chốt 09/12), thay cho clip flash "Đã bật cảnh báo."
+# (đổi clip phải nạp lại firmware). Câu dựng sẵn qua STATIC_SPEECH nên vẫn phát ngay.
+SAFE_MODE_ON = "Đã bật chế độ di chuyển an toàn."
+SAFE_MODE_OFF = "Đã tắt chế độ di chuyển an toàn."
 # Trả lời muộn hơn hạn chờ: nói rõ lệnh đã bỏ, đừng nói như chưa từng hỏi (kính thật 09/12).
 EXPIRED_MESSAGE = "Câu hỏi trước đã hết hạn. Bạn nói lại lệnh nhé."
 STATIC_SPEECH: tuple[str, ...] = (
     NO_LIVE_MESSAGE, NO_QUESTION_MESSAGE, CANCELLED_MESSAGE, KEEP_MESSAGE, phone.ALERT_ON_QUESTION,
-    ALERT_CHOICE, ALERT_ALREADY_OFF, EXPIRED_MESSAGE,
+    ALERT_CHOICE, ALERT_ALREADY_OFF, EXPIRED_MESSAGE, SAFE_MODE_ON, SAFE_MODE_OFF,
     *phone.STOP_QUESTIONS.values(),
     *read_money.STATIC_SPEECH,
 )
@@ -638,7 +642,7 @@ def alert_off_now(device: str) -> Reply:
     held = device_session.session_for(device)
     if held is not None:
         held.drop_suspended_nav()  # nav đang bị OCR tạm dừng: người dùng đã tắt, đừng bật lại
-    return Reply(cues=["nav_alert_off"], intent="alert_off", lane="C")
+    return Reply(speech=[SAFE_MODE_OFF], intent="alert_off", lane="C")
 
 
 async def _lane_c(ctx: TurnContext, d: Decision, text: str, params: dict | None = None) -> Reply:
@@ -648,7 +652,7 @@ async def _lane_c(ctx: TurnContext, d: Decision, text: str, params: dict | None 
         return alert_off_now(ctx.device)
     # Làn C chỉ còn cảnh báo vật cản; dẫn đường (nav_start/nav_stop) là hành động điện thoại ở làn D.
     session = ctx.prewarmer.session("nav")  # alert_on
-    return Reply(cues=["nav_alert_on"], live="nav", live_token=session.token, intent=d.intent, lane="C")
+    return Reply(speech=[SAFE_MODE_ON], live="nav", live_token=session.token, intent=d.intent, lane="C")
 
 
 # AB tra Spotify tối đa 1,2 s; p50 đo thật 455 ms (09/12). Lỡ trần thì phải hỏi lại cả lượt (~4 s).

@@ -82,13 +82,13 @@ def test_alert_on_off_still_drive_live_nav(world):  # noqa: F811
     rec.text = "BẬT CẢNH BÁO"
     labels["bật cảnh báo"] = clef.ClefResult("alert_on", 0.9)
     r = _turn("n4")
-    assert r.headers["x-cue"] == "nav_alert_on" and r.headers["x-live"] == "nav"
+    assert "x-cue" not in r.headers and r.headers["x-live"] == "nav"  # câu "Đã bật chế độ di chuyển an toàn." là lời nói
     assert sessions.claim(r.headers["x-live-token"]) is not None
     assert sessions.active(DEV) is not None
     rec.text = "TẮT CẢNH BÁO"
     labels["tắt cảnh báo"] = clef.ClefResult("alert_off", 0.9)
     r = _turn("n5")
-    assert r.headers["x-cue"] == "nav_alert_off"
+    assert "x-cue" not in r.headers
     assert sessions.active(DEV) is None
 
 

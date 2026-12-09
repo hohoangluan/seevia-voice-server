@@ -80,10 +80,10 @@ def test_n21_missing_alert_verb_does_the_only_possible_switch(ctx, monkeypatch):
     monkeypatch.setattr(final_router.sessions, "close_device", Mock())
     ctx.device_state["alerting"] = False
     reply = asyncio.run(final_router.route(ctx, label("alert_on"), "Cảnh báo vật cản"))
-    assert reply.live == "nav" and reply.cues == ["nav_alert_on"]
+    assert reply.live == "nav" and list(reply.speech) == [final_router.SAFE_MODE_ON]
     ctx.device_state["alerting"] = True
     reply = asyncio.run(final_router.route(ctx, label("alert_on"), "Cảnh báo vật cản"))
-    assert reply.live is None and reply.cues == ["nav_alert_off"]
+    assert reply.live is None and list(reply.speech) == [final_router.SAFE_MODE_OFF]
 
 
 @pytest.mark.parametrize("text", [
@@ -103,7 +103,7 @@ def test_n22_negation_and_conflict_never_enable(ctx, text):
 def test_n22_decision_off_idle_without_verb(ctx):
     # Đang tắt, thiếu động từ: chỉ bật được -> bật luôn (vô hại, bíp báo đã bật).
     reply = asyncio.run(final_router.route(ctx, label("alert_off"), "Cảnh báo"))
-    assert reply.live == "nav" and reply.cues == ["nav_alert_on"]
+    assert reply.live == "nav" and list(reply.speech) == [final_router.SAFE_MODE_ON]
 
 
 def test_n22_contextual_stop_clears_active_alert(ctx, monkeypatch):
@@ -111,7 +111,7 @@ def test_n22_contextual_stop_clears_active_alert(ctx, monkeypatch):
     close = Mock()
     monkeypatch.setattr(final_router.sessions, "close_device", close)
     reply = asyncio.run(final_router.route(ctx, label("alert_off"), "Thôi đừng báo nữa"))
-    assert reply.cues == ["nav_alert_off"]
+    assert list(reply.speech) == [final_router.SAFE_MODE_OFF]
     close.assert_called_once_with(ctx.device, "nav")
 
 
@@ -151,7 +151,7 @@ def test_n23_n25_polite_commands_still_dispatch(ctx, lanes, text, intent):
     if intent == "alert_on":
         assert reply.live == "nav"
     elif intent == "alert_off":
-        assert reply.cues == ["nav_alert_off"]
+        assert list(reply.speech) == [final_router.SAFE_MODE_OFF]
 
 
 def test_n25_feature_question_does_not_fill_pending_message(ctx, lanes):
@@ -245,7 +245,7 @@ def test_n27_clef_log_includes_followup(monkeypatch, caplog):
 ])
 def test_e2e09_object_anchors_misheard_alert_on(ctx, text):
     reply = asyncio.run(final_router.route(ctx, label("chat"), text))
-    assert (reply.intent, reply.live, reply.cues) == ("alert_on", "nav", ["nav_alert_on"])
+    assert (reply.intent, reply.live, list(reply.speech)) == ("alert_on", "nav", [final_router.SAFE_MODE_ON])
 
 
 @pytest.mark.parametrize("text", ["Các chế độ cảnh báo chướng ngại vật", "Tat canh bao vat can"])
@@ -254,7 +254,7 @@ def test_e2e09_object_anchors_misheard_alert_off(ctx, monkeypatch, text):
     close = Mock()
     monkeypatch.setattr(final_router.sessions, "close_device", close)
     reply = asyncio.run(final_router.route(ctx, label("chat"), text))
-    assert (reply.intent, reply.live, reply.cues) == ("alert_off", None, ["nav_alert_off"])
+    assert (reply.intent, reply.live, list(reply.speech)) == ("alert_off", None, [final_router.SAFE_MODE_OFF])
     close.assert_called_once_with(ctx.device, "nav")
 
 
@@ -269,7 +269,7 @@ def test_e2e09_fuzzy_alert_does_not_override_qualifiers(ctx, lanes, text):
 
 def test_e2e09_chat_about_unspecified_alert_turns_it_on(ctx, lanes):
     reply = asyncio.run(final_router.route(ctx, label("chat"), "Chế độ cảnh báo chướng ngại vật"))
-    assert reply.live == "nav" and reply.cues == ["nav_alert_on"]
+    assert reply.live == "nav" and list(reply.speech) == [final_router.SAFE_MODE_ON]
     lanes["a"].assert_not_awaited()
 
 

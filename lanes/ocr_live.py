@@ -583,7 +583,9 @@ async def run(ws: WebSocket, session: LiveSession) -> None:
                     no_text_announced = True
                     logger.info("OCR live: %.1fs khung liên tục không thấy chữ", at - blank_since)
                     await speak_ws(ws, [NO_TEXT])
-                    # Người dùng còn có thể hướng kính sang chữ trong thời gian căn khung còn lại.
+                    # Không còn chữ để đọc: thoát chế độ đọc chữ ngay, tắt camera live (người dùng chốt 09/12) thay vì
+                    # giữ camera VGA tới hết trần căn khung. Muốn đọc tiếp thì nói lại "đọc chữ".
+                    break
             action = aligner.step_gray(gray, boxes)
             if debug is not None:
                 debug({"t": "ocr", "w": gray.shape[1], "h": gray.shape[0],
@@ -605,7 +607,7 @@ async def run(ws: WebSocket, session: LiveSession) -> None:
                 await ws.send_text(protocol.capture(last_size))
 
         box.expect(0)
-        if no_text_announced and not seen_text and hi_res is None and session.params.get("fallback_no_text"):
+        if no_text_announced and not seen_text and hi_res is None:
             await _finish_read(ws, box, session, None, None, mode, attempt_id, outcome,
                                announce_exit=True, no_text_announced=True)
             return

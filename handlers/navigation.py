@@ -20,8 +20,8 @@ _STOP_FAILURE = "Chưa dừng được chỉ đường. Bạn thử lại nhé."
 _STOP_PROGRESS = ("Vẫn đang dừng chỉ đường, bạn chờ một chút.",)
 
 # Câu cố định của module này, để `pipeline/phrases.py` dựng sẵn audio.
-ALERT_ENABLED = "Đã bật cảnh báo vật cản."
-ALERT_UNAVAILABLE = "Chưa bật được cảnh báo vật cản."
+ALERT_ENABLED = "Đã bật chế độ di chuyển an toàn."
+ALERT_UNAVAILABLE = "Chưa bật được chế độ di chuyển an toàn."
 
 STATIC_SPEECH: tuple[str, ...] = (
     ALERT_ENABLED,

@@ -8,6 +8,7 @@ thì không có test nào khác bắt được.
 import io
 import struct
 import subprocess
+import time
 import wave
 from unittest.mock import patch
 
@@ -108,6 +109,20 @@ def test_roundtrip_keeps_the_signal():
     # IMA 4-bit trên tín hiệu sạch cho ~20 dB trở lên; dưới ngưỡng này là codec
     # sai chứ không phải mất mát do nén.
     assert snr > 20, f"SNR chỉ {snr:.1f} dB"
+
+
+def test_stream_decode_exact_without_spending_the_loop_budget():
+    # Bốn khối trong mỗi lần nhận audio WS, gồm cả predictor âm và bão hòa.
+    rng = np.random.default_rng(2026)
+    block = rng.integers(0, 256, size=1024, dtype=np.uint8).tobytes()
+    reference = adpcm.decode_blocks(block * 32)[:2020]
+    measurements = []
+    for _ in range(20):
+        start = time.thread_time()
+        pcm = adpcm.decode_blocks(block)
+        measurements.append(time.thread_time() - start)
+        np.testing.assert_array_equal(pcm, reference)
+    assert np.percentile(measurements, 90) < .0025
 
 
 def test_compresses_to_about_a_quarter():

@@ -178,3 +178,12 @@ def test_every_intent_is_classified():
 
 def test_sharpness_gate_applies_only_to_money():
     assert image_quality._NEEDS_SHARPNESS == frozenset({Intent.MONEY})
+
+
+def test_vision_gate_skips_unused_sharpness(monkeypatch):
+    def unused(_):
+        raise AssertionError("Laplacian dư thừa làm chậm làn A/B")
+
+    monkeypatch.setattr(image_quality, "_sharpness", unused)
+    assert image_quality.reject_reason(Intent.HAZARD, _flat(2)) == image_quality._TOO_DARK
+    assert image_quality.lane_b_reject_reason("ocr", _flat(240)) is None

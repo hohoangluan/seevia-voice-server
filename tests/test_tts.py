@@ -270,3 +270,30 @@ def test_encode_mp3_real_encoder_produces_valid_mp3_frames():
     assert len(mp3_bytes) > 0
     assert mp3_bytes[0] == 0xFF
     assert mp3_bytes[1] & 0xE0 == 0xE0
+
+
+def test_cancel_releases_worker_when_pcm_queue_is_full(monkeypatch):
+    produced = threading.Event()
+    workers = []
+    start_thread = tts.device_ctx.run_in_thread
+
+    def track(*args, **kwargs):
+        thread = start_thread(*args, **kwargs)
+        workers.append(thread)
+        return thread
+
+    def synthesize(_):
+        yield b"\x01\x02"
+        yield b"\x03\x04"
+        produced.set()
+
+    monkeypatch.setattr(tts.device_ctx, "run_in_thread", track)
+    monkeypatch.setattr(tts, "_PIPELINE_QUEUE_CHUNKS", 1)
+    monkeypatch.setattr(tts, "synthesize_stream", synthesize)
+    monkeypatch.setattr(config, "SPEECH_SMOOTH_JOINS", False)
+    stream = tts.synthesize_text_stream([A])
+    next(stream)
+    assert produced.wait(2)
+    stream.close()
+    workers[0].join(2)
+    assert not workers[0].is_alive()

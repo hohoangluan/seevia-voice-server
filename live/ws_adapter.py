@@ -32,6 +32,7 @@ class LiveSocket:
         speak_cues: bool = False,
         audio_lock: asyncio.Lock | None = None,
         debug: Callable[[dict], None] | None = None,
+        latest_only: bool = False,
     ) -> None:
         # Khoá kênh audio 0x02 của phiên: mỗi câu nói (outbox nav, OCR, cue đọc thay clip) giữ nó trọn câu
         # để không xen với câu trả lời của lượt / kết quả hành động. Khung JSON không cần khoá.
@@ -44,7 +45,9 @@ class LiveSocket:
         self._speak_cues = speak_cues
         self._send_text = send_text
         self._send_bytes = send_bytes
-        self._inbox: asyncio.Queue = asyncio.Queue(_QUEUE_MAX)
+        # Nav không có ảnh capture cần giữ riêng. Khi vòng nhận xả một đợt
+        # khung tới dồn, runner chỉ nên nhìn khung cuối, kể cả trước mailbox.
+        self._inbox: asyncio.Queue = asyncio.Queue(1 if latest_only else _QUEUE_MAX)
         self._closed = False
 
     # --- phía vòng nhận của phiên ---
@@ -59,7 +62,7 @@ class LiveSocket:
         if self._closed:
             return
         self._closed = True
-        while self._inbox.full():
+        while not self._inbox.empty():
             self._inbox.get_nowait()
         self._inbox.put_nowait({"type": "websocket.disconnect", "code": 1000})
 

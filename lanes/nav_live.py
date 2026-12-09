@@ -10,9 +10,12 @@ Câu nói của làn D (kết quả mở lộ trình trên điện thoại) đ�
 
 import asyncio
 import contextlib
+import contextvars
 import logging
 import queue
 import time
+from concurrent.futures import ThreadPoolExecutor
+from weakref import WeakValueDictionary
 
 import cv2
 import numpy as np
@@ -25,6 +28,11 @@ from live.session import LiveSession, sessions
 from pipeline import speech, usage_sessions
 
 logger = logging.getLogger("blind_assist")
+
+_FRAME_WORKERS = 4
+_FRAME_POOL = ThreadPoolExecutor(max_workers=_FRAME_WORKERS, thread_name_prefix="hazard")
+# Mỗi loop dùng semaphore riêng. Các runner còn sống giữ chung một tham chiếu.
+_slots: WeakValueDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = WeakValueDictionary()
 
 
 def _decode(jpeg: bytes) -> np.ndarray | None:
@@ -123,6 +131,10 @@ async def run(ws: WebSocket, session: LiveSession) -> None:
     debug = getattr(ws, "debug", None)  # chỉ có trên LiveSocket của phiên bật debug (demo)
     tracker, anti = hazard.make_tracker(), hazard.make_anti()
     meter = ego_motion.EgoMeter() if config.HAZARD_LOGIC == "predict" else None
+    loop = asyncio.get_running_loop()
+    slots = _slots.get(loop)
+    if slots is None:
+        slots = _slots[loop] = asyncio.Semaphore(_FRAME_WORKERS)
     frames, total_ms = 0, 0.0
     try:
         # Giữ "qvga": firmware đoán kiểu live theo cỡ khi `cam` không đi kèm reply (nav bật lại sau OCR) —
@@ -130,12 +142,19 @@ async def run(ws: WebSocket, session: LiveSession) -> None:
         # 11n 480: recall 0,373 -> 0,458) phải sửa firmware trước. Đo 08/12: docs/2026-12-08-ban-giao.md.
         await ws.send_text(protocol.cam("qvga", 8, quality=15))
         while not box.closed and not session.closed.is_set():
-            frame = await box.take(0.5)
-            if frame is None or det is None:
+            if not await box.ready(0.5):
                 continue
             started = time.perf_counter()
-            result, detections, size = await asyncio.to_thread(
-                process_frame, det, tracker, frame, time.monotonic(), meter)
+            # Chờ worker trước khi lấy JPEG để khung đến trong lúc chờ được ưu tiên.
+            async with slots:
+                frame = box.pop()
+                if frame is None or det is None or box.closed or session.closed.is_set():
+                    continue
+                ctx = contextvars.copy_context()
+                result, detections, size = await loop.run_in_executor(
+                    _FRAME_POOL, ctx.run, process_frame, det, tracker, frame, box.taken_at, meter)
+            if box.closed or session.closed.is_set():
+                break
             if result.level >= _HIGH_LEVEL:
                 clock.mark()  # TRƯỚC khi gửi: audio outbox phải dừng ngay, hazard đi trước
             # Mức dưới HAZARD_MIN_LEVEL coi như an toàn: không tới AntiAnnoy, không gửi kính.

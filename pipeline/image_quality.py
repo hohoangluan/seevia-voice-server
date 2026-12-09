@@ -25,7 +25,7 @@ import io
 import logging
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageStat
 
 import config
 from schemas import Intent
@@ -71,7 +71,7 @@ def _sharpness(arr: np.ndarray) -> float:
     return float(lap.var())
 
 
-def measure(image_bytes: bytes) -> tuple[float, float] | None:
+def measure(image_bytes: bytes, *, need_sharpness: bool = True) -> tuple[float, float] | None:
     """(sharpness, brightness) đo ở độ phân giải gốc, hoặc None nếu không decode được.
 
     Không phải việc của gate này validate định dạng ảnh — bytes hỏng/không phải
@@ -82,9 +82,12 @@ def measure(image_bytes: bytes) -> tuple[float, float] | None:
     except Exception:  # noqa: BLE001 - bytes bất kỳ, không riêng lỗi PIL nào
         return None
 
-    arr = np.asarray(img, dtype=np.float64)
-    if arr.shape[0] < 3 or arr.shape[1] < 3:
+    if min(img.size) < 3:
         return None
+    if not need_sharpness:
+        # Histogram trên cùng ảnh xám 8-bit cho đúng trung bình của toàn bộ pixel.
+        return 0.0, ImageStat.Stat(img).mean[0]
+    arr = np.asarray(img, dtype=np.float64)
     return _sharpness(arr), float(arr.mean())
 
 
@@ -121,16 +124,17 @@ def reject_reason(intent: str, image_bytes: bytes | None) -> str | None:
         logger.info("intent=%s nhưng không có ảnh", intent)
         return _NO_IMAGE
 
-    measured = measure(image_bytes)
+    need_sharpness = intent in _NEEDS_SHARPNESS
+    measured = measure(image_bytes, need_sharpness=need_sharpness)
     if measured is None:
         # Không decode được: để nguyên luồng cũ xử lý, không tự ý chặn.
         return None
 
     sharpness, brightness = measured
-    reason = check(sharpness, brightness, need_sharpness=intent in _NEEDS_SHARPNESS)
+    reason = check(sharpness, brightness, need_sharpness=need_sharpness)
     logger.info(
-        "ảnh sharpness=%.2f brightness=%.1f intent=%s%s",
-        sharpness, brightness, intent,
+        "ảnh sharpness=%s brightness=%.1f intent=%s%s",
+        f"{sharpness:.2f}" if need_sharpness else "-", brightness, intent,
         f" -> từ chối: {reason}" if reason else "",
     )
     return reason

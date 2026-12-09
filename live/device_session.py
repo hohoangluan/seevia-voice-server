@@ -1199,7 +1199,7 @@ class DeviceSession:
         from lanes import nav_live, ocr_live
 
         sock = LiveSocket(self._send_live_text, self.send_bytes, speak_cues=self.cue_version < cues.CUE_VERSION,
-                          audio_lock=self._audio_lock, debug=self.emit_debug)
+                          audio_lock=self._audio_lock, debug=self.emit_debug, latest_only=live.mode == "nav")
         runner = ocr_live.run if live.mode == "ocr" else nav_live.run
         if live.mode == "nav":  # bật lại / dựng lại sau OCR live: vẫn cùng phiên chế độ cảnh báo
             usage_sessions.open_session("alert_mode", self.device)

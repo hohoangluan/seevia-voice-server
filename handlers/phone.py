@@ -3,6 +3,7 @@ from collections.abc import Iterator
 
 import config
 from handlers.action_flow import run_action
+from handlers.result_speech import SMS_READ_FAILURE, speak_result
 from live import call_bridge, messages
 from pipeline import conversation, device_ctx, usage_turn
 from services import usage, visioncare_client
@@ -31,7 +32,8 @@ _MSG_SENT = "Đã gửi."
 _MSG_ASK_NAME = "Bạn muốn nhắn cho ai?"
 
 # Kênh SIM (CONTACT_CHANNEL=sim): lời báo cực ngắn.
-SIM_NO_READ = "Chế độ SIM chưa đọc được tin nhắn."
+_SMS_READ_ACK = "Đang lấy tin nhắn từ điện thoại."
+_SMS_READ_LIMIT = 3
 _SIM_NOT_FOUND_GENERIC = "Không tìm thấy người này trong danh bạ."
 # STT hay nghe "em iu" thành "em yêu": quy về tên có sẵn trong danh bạ demo.
 _SIM_ALIASES = {"em yêu": "em iu"}
@@ -53,7 +55,7 @@ STATIC_SPEECH: tuple[str, ...] = (
     MSG_NONE,
     _MSG_SENT,
     _MSG_ASK_NAME,
-    SIM_NO_READ,
+    _SMS_READ_ACK,
 )
 
 
@@ -114,8 +116,72 @@ def handle_message_sms(image: bytes, command_text: str, params: dict | None = No
         yield f"Không có {name} trong danh bạ." if piece == _SIM_NOT_FOUND_GENERIC else piece
 
 
-def handle_message_read_sim(image: bytes, command_text: str, params: dict | None = None) -> Iterator[str]:
-    yield SIM_NO_READ
+def handle_message_read_sim(
+    image: bytes, command_text: str, params: dict | None = None, *,
+    app: str | None = None, sender: str | None = None, number_tail: str | None = None,
+) -> Iterator[str]:
+    try:
+        yield from run_action(
+            "sms_read",
+            "api/v1/service/messages/sms/read",
+            {},
+            ack=_SMS_READ_ACK,
+            failure=SMS_READ_FAILURE,
+            result_timeout=20,
+            render_result=lambda data: _read_sms_result(data, app=app, sender=sender, number_tail=number_tail),
+        )
+    except Exception:  # noqa: BLE001 - lỗi provider có thể chứa nội dung tin
+        logger.warning("Không lấy được kết quả đọc SMS")
+        yield SMS_READ_FAILURE
+
+
+def _read_sms_result(
+    data: dict | None, *, app: str | None = None, sender: str | None = None, number_tail: str | None = None,
+) -> Iterator[str]:
+    if data is None or data.get("request_state") != "succeeded":
+        yield speak_result("sms_read", data)
+        return
+
+    result = data.get("result")
+    inbox = result.get("messages") if isinstance(result, dict) else None
+    if not isinstance(inbox, list) or len(inbox) > 20:
+        yield SMS_READ_FAILURE
+        return
+
+    unread = {}
+    device = device_ctx.current.get()
+    for item in inbox:
+        if not isinstance(item, dict) or not item.get("id") or any(
+            not isinstance(item.get(field), str) for field in ("id", "from", "text", "received_at")
+        ):
+            yield SMS_READ_FAILURE
+            return
+        if sender is not None and (
+            item["from"] != sender or item.get("app") != app or item.get("group")
+            or (number_tail is not None and item.get("number_tail") != number_tail)
+        ):
+            continue
+        key = f"sms:{device}:{item['id']}"
+        if not messages.was_spoken(key):
+            unread.setdefault(key, item)
+
+    if not unread:
+        if sender is None:
+            yield MSG_NONE
+        return
+    selected = list(unread.items())[:_SMS_READ_LIMIT]
+    for key, item in reversed(selected):
+        source = item.get("app")
+        if source == "Grab":
+            title = item.get("title")
+            line = f"Grab: {title}. {item['text']}" if title else f"Grab: {item['text']}"
+        elif source:
+            line = f"{item['from']} nhắn trên {source}: {item['text']}"
+        else:
+            line = messages.speech(item["from"], item["text"])
+        yield messages.SmsUtterance(line, key)
+    if remaining := len(unread) - len(selected):
+        yield f"Còn {remaining} tin nữa."
 
 
 def handle_emergency(image: bytes, command_text: str, params: dict | None = None) -> Iterator[str]:

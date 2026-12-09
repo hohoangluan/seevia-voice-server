@@ -28,15 +28,8 @@ _GENERIC_TURN = "generic_song_turn"
 # tiếng to đột ngột không ai yêu cầu là thứ họ không kịp trở tay.
 _ASK_VOLUME = "Bạn muốn tăng hay giảm âm lượng?"
 
-# `music_play` là action chờ lâu nhất (tới 40s), nên cũng là chỗ dễ khiến người
-# dùng tưởng máy treo nhất.
-_PLAY_PROGRESS = (
-    "Vẫn đang tìm bài hát trên ứng dụng nhạc.",
-    "Đã mở ứng dụng nhạc, đang chờ bài hát bắt đầu phát.",
-    "Vẫn đang chờ nhạc, bạn chờ thêm chút nữa.",
-    "Ứng dụng nhạc đang tải bài.",
-    "Sắp xong rồi, bạn chờ một chút.",
-)
+# Câu chờ không được khẳng định điều điện thoại chưa báo (vd. "đã mở ứng dụng").
+_PLAY_PROGRESS = ("Mình vẫn đang chờ điện thoại phát nhạc.",)
 
 _STOP_ACK = "Đang dừng nhạc."
 _STOP_FAILURE = "Chưa dừng được nhạc. Bạn thử lại nhé."

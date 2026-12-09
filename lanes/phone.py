@@ -51,6 +51,8 @@ SIM_HANDLERS = {
     "contact_call": phone.handle_contact,
     "message_send": phone.handle_message_sms,
     "message_read": phone.handle_message_read_sim,
+    # Khẩn cấp: app điện thoại gửi SMS [SOS] và gọi số khẩn cấp đã lưu trong app.
+    "emergency_call": phone.handle_emergency,
 }
 
 

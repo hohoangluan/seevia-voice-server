@@ -20,6 +20,15 @@ def speech(name: str, text: str) -> str:
     return f"{name or 'Người thân'} nhắn: {text}"
 
 
+class SmsUtterance(str):
+    """An SMS line carrying the key to acknowledge after playback."""
+
+    def __new__(cls, text: str, key: str):
+        line = super().__new__(cls, text)
+        line.key = key
+        return line
+
+
 _SPOKEN_MAX = 512
 _spoken: "collections.OrderedDict[str, None]" = collections.OrderedDict()
 _lock = threading.Lock()

@@ -94,7 +94,8 @@ class ActionCallbackRegistry:
             callback = entry.on_result
             audit = turn_audit.for_request(request_id)
             if audit is not None:
-                audit.event("ab_callback", request_id=request_id, data=resolved)
+                logged = {"request_state": resolved.get("request_state")} if entry.operation == "sms_read" else resolved
+                audit.event("ab_callback", request_id=request_id, data=logged)
             entry.event.set()
 
         if callback is not None and resolved is not None:

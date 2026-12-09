@@ -220,8 +220,30 @@ const speaker = (() => {
   let next = 0; // thời điểm (đồng hồ ctx) mà khối kế tiếp được bắt đầu
   let leftover = new Uint8Array(0);
   const live = new Set();
+  const replies = new Map();
+  let current = null;
+
+  function played(reply, aborted = false) {
+    if (!replies.delete(reply.turn)) return;
+    if (current === reply) current = null;
+    session.sendJson({ t: "played", turn: reply.turn, ...reply.marks, ...(aborted ? { aborted } : {}) });
+  }
+
   const PREROLL = 0.2; // như firmware: dựng đệm 0,2 s trước khi phát khối đầu
   return {
+    begin(turn, releaseAt = 0) {
+      if (!turn) return;
+      if (current) played(current, true);
+      current = { turn, releaseAt, marks: {}, pending: 0, ended: false };
+      replies.set(turn, current);
+    },
+    end(turn) {
+      const reply = replies.get(turn);
+      if (!reply) return;
+      reply.ended = true;
+      if (current === reply) current = null;
+      if (!reply.pending) played(reply);
+    },
     push(bytes, inCall = false) {
       const ctx = audioCtx();
       if (ctx.state === "suspended") ctx.resume().catch(() => {});
@@ -238,13 +260,26 @@ const speaker = (() => {
       src.connect(ctx.destination);
       const now = ctx.currentTime;
       if (next < now) next = now + (inCall ? 0.02 : PREROLL); // hết hàng đợi: câu mới, dựng lại đệm
+      const reply = inCall ? null : current;
+      if (reply) {
+        reply.pending++;
+        if (reply.releaseAt && reply.marks.first_byte_ms === undefined) {
+          const received = performance.now() - reply.releaseAt;
+          reply.marks.first_byte_ms = Math.round(received);
+          reply.marks.first_audio_ms = Math.round(received + (next - now) * 1000);
+        }
+      }
       src.start(next);
       next += buf.duration;
       live.add(src);
-      src.onended = () => live.delete(src);
+      src.onended = () => {
+        live.delete(src);
+        if (reply && --reply.pending === 0 && reply.ended) played(reply);
+      };
     },
     /** Bấm nút = dừng mọi thứ đang phát. */
     stop() {
+      for (const reply of replies.values()) played(reply, true);
       for (const s of live) { try { s.stop(); } catch { /* đã dừng */ } }
       live.clear();
       leftover = new Uint8Array(0);
@@ -619,6 +654,7 @@ const session = {
         this.pingTimer = setInterval(() => this.sendJson({ t: "ping" }), PING_MS);
         break;
       case "reply":
+        speaker.begin(f.turn, f.turn === cur.id ? cur.releaseAt : 0);
         cur.audioTurn = f.audio && f.turn === cur.id ? f.turn : null;
         if (f.live === "ocr" || f.live === "nav") {
           liveTx.mode = f.live;
@@ -626,6 +662,7 @@ const session = {
         }
         break;
       case "reply_end":
+        speaker.end(f.turn);
         if (f.turn === cur.id) { cur.releaseAt = 0; cur.audioTurn = null; idleStatus(); }
         break;
       case "call_state": showCall(f); break;

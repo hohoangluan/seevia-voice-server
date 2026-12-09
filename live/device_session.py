@@ -37,7 +37,7 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 
 import config
 from lanes import phone
-from live import call_bridge, messages, protocol
+from live import call_bridge, messages, phone_events, protocol
 from live.call_bridge import calls
 from live.observers import ANY_DEVICE, observers
 from live.session import sessions
@@ -112,6 +112,9 @@ class _Turn:
             yield chunk
 
 
+_SIM_CALL_MAX_S = 120
+
+
 class DeviceSession:
     def __init__(self, ws: WebSocket, reply_audio: ReplyAudio) -> None:
         self.ws = ws
@@ -123,6 +126,16 @@ class DeviceSession:
         self.session_id = secrets.token_hex(6)
         # Lượt đã gửi xong lời đáp, chờ kính báo `played` (turn id -> _Turn).
         self._usage_playing: dict[str, _Turn] = {}
+        self._sms_playback: tuple[str, str | None, asyncio.Future[bool]] | None = None
+        self._playback_pending: dict[str, asyncio.TimerHandle] = {}
+        self._phone_events: collections.deque[tuple[float, dict]] = collections.deque(maxlen=20)
+        self._phone_seen: dict[tuple, float] = {}
+        self._sim_call = False
+        self._sim_call_timer: asyncio.TimerHandle | None = None  # mất `call_ended` không được chặn báo tin mãi
+        self._app_call_timer: asyncio.TimerHandle | None = None
+        self._hazard_timer: asyncio.TimerHandle | None = None
+        self._nav_alert_owner: str | None = None
+        self._nav_alert_epoch = 0
         self._send_lock = asyncio.Lock()
         self._turn: _Turn | None = None
         self._spoken: dict[str, list[str]] = {}  # turn id -> câu đã vào TTS, gửi kèm `reply_end`
@@ -170,10 +183,11 @@ class DeviceSession:
         if tee:  # người xem (trang demo) thấy đúng khung kính vừa nhận
             observers.text(self.device, text)
 
-    async def send_bytes(self, data: bytes) -> None:
+    async def send_bytes(self, data: bytes, tee: bool = True) -> None:
         async with self._send_lock:
             await self.ws.send_bytes(data)
-        observers.binary(self.device, data)
+        if tee:
+            observers.binary(self.device, data)
 
     # ---------- khung debug (demo) ----------
     def _observed(self) -> bool:
@@ -403,6 +417,9 @@ class DeviceSession:
             if task is not None:
                 task.cancel()
         call = calls.by_device(self.device)
+        for timer in (self._app_call_timer, self._hazard_timer):
+            if timer is not None:
+                timer.cancel()
         await self._cancel_work(reason)
         if call is not None and call.session is self:  # kính rớt/bị thay giữa cuộc gọi
             if call.emergency and call.state == call_bridge.RINGING_OUT:
@@ -419,6 +436,7 @@ class DeviceSession:
         task = asyncio.get_running_loop().create_task(self._say_status(text))
         self._status_tasks.add(task)
         task.add_done_callback(self._status_tasks.discard)
+        task.add_done_callback(lambda _: self._kick_results())
 
     async def _say_status(self, text: str) -> None:
         try:
@@ -429,15 +447,26 @@ class DeviceSession:
         except Exception:  # noqa: BLE001 — lời báo hỏng không được làm hỏng phiên
             logger.warning("v2 session %s: không nói được lời báo %r", self.session_id, text, exc_info=True)
 
+    @property
+    def event_loop(self) -> asyncio.AbstractEventLoop:
+        return self._evloop
+
     def drop_suspended_nav(self) -> None:
         """Người dùng nói "tắt cảnh báo" lúc nav đang bị OCR/cuộc gọi tạm dừng: đừng tự bật lại khi OCR xong."""
         self._nav_suspended = False
+        self._nav_alert_owner = None
+        self._nav_alert_epoch += 1
 
     # ---------- huỷ ----------
     def _usage_cut_playing(self) -> None:
         for waiting in self._usage_playing.values():
             usage_turn.interrupted(waiting.attempt_id)
         self._usage_playing.clear()
+
+    def _clear_playback(self) -> None:
+        for timer in self._playback_pending.values():
+            timer.cancel()
+        self._playback_pending.clear()
 
     async def _cancel_work(self, reason: str, keep_nav: bool = False, keep_results: bool = False,
                            keep_questions: bool = False) -> None:
@@ -448,6 +477,7 @@ class DeviceSession:
         nav_stop, đóng socket hoặc phiên bị thay. OCR live thì vẫn bị lượt mới huỷ.
         """
         pending_action.begin_turn(self.device, reason)  # huỷ đồng hồ trước khi chờ task dừng
+        self._clear_playback()
         if not keep_questions:
             phone.clear_pending(self.device)
         tasks = []
@@ -578,9 +608,18 @@ class DeviceSession:
         elif kind == "cancel":
             if not self._shut:  # socket cũ đã bị thay không được huỷ lệnh chờ của phiên mới
                 await self._cancel_work("kính huỷ", keep_nav=True)
+                self._turn_idle.set()
+                self._kick_results()
         elif kind == "played":
             marks = metrics.glasses_marks(frame)
             turn_id = str(frame.get("turn", ""))
+            playback = self._sms_playback
+            if playback is not None and playback[0] == turn_id and not playback[2].done():
+                completed = frame.get("aborted") is not True
+                if completed and playback[1] is not None:
+                    messages.mark_spoken(playback[1])
+                playback[2].set_result(completed)
+            self._playback_finished(turn_id)
             waiting = self._usage_playing.pop(turn_id, None)
             if waiting is not None:  # `played` lặp / của lượt không đo: bỏ qua
                 usage_turn.played(waiting.attempt_id, waiting.first_chunk_at,
@@ -740,7 +779,10 @@ class DeviceSession:
     async def _send_reply(self, turn: _Turn, reply: Reply, released: float) -> None:
         try:
             async with self._audio_lock:  # không xen audio với lượt/kết quả/outbox khác
-                await self._send_reply_locked(turn, reply, released)
+                if reply.intent == "message_read" and reply.private_speech:
+                    await self._send_sms_reply(turn, reply, released)
+                else:
+                    await self._send_reply_locked(turn, reply, released)
             if reply.live:
                 await self._start_live(reply)
             self.emit_mode()  # device_state có thể đã đổi sau lượt
@@ -753,7 +795,48 @@ class DeviceSession:
             if reply.live:
                 sessions.discard(reply.live_token)  # bị huỷ trước khi nhận token live: bỏ luôn (đã claim thì no-op)
 
-    async def _send_reply_locked(self, turn: _Turn, reply: Reply, released: float) -> None:
+    async def _send_sms_reply(self, turn: _Turn, reply: Reply, released: float) -> None:
+        """Give each SMS its own playback receipt so an interrupted SMS stays unread."""
+        first = True
+        try:
+            async with contextlib.aclosing(_iter_in_thread(iter(reply.speech))) as lines:
+                async for line in lines:
+                    part = turn if first else _Turn(f"result-sms-{secrets.token_hex(8)}")
+                    first = False
+                    private = isinstance(line, messages.SmsUtterance)
+                    piece = Reply(speech=[line], intent=reply.intent, lane=reply.lane, private_speech=private)
+                    if not private:
+                        await self._send_reply_locked(part, piece, released)
+                        continue
+                    if not await self._send_with_receipt(part, piece, released, line.key):
+                        return
+        except TimeoutError:
+            logger.info("Kính chưa xác nhận phát xong SMS")
+        except Exception:  # noqa: BLE001 - provider/TTS errors can contain the SMS
+            logger.warning("Không phát được kết quả đọc SMS")
+
+    async def _send_with_receipt(self, turn: _Turn, reply: Reply, released: float,
+                                 key: str | None = None) -> bool:
+        receipt = self._evloop.create_future()
+        self._sms_playback = (turn.id, key, receipt)
+        try:
+            duration = await self._send_reply_locked(turn, reply, released)
+            return bool(duration and await asyncio.wait_for(receipt, duration + config.USAGE_PLAYED_GRACE_S))
+        finally:
+            self._sms_playback = None
+
+    def _track_playback(self, turn_id: str, duration: float) -> None:
+        self._playback_pending[turn_id] = self._evloop.call_later(
+            duration + config.USAGE_PLAYED_GRACE_S, self._playback_finished, turn_id,
+        )
+
+    def _playback_finished(self, turn_id: str) -> None:
+        timer = self._playback_pending.pop(turn_id, None)
+        if timer is not None:
+            timer.cancel()
+            self._evloop.call_soon(self._kick_results)
+
+    async def _send_reply_locked(self, turn: _Turn, reply: Reply, released: float) -> float:
         device_ctx.turn.set(turn.id)  # móc `say` ghi đúng id lượt (cả `result-<id>`)
         request_id = turn_audit.result_request_id(turn.id) if turn.audit is None else None
         cue_ok = self.cue_version >= cues.CUE_VERSION
@@ -771,11 +854,14 @@ class DeviceSession:
             parent = turn_audit.for_request(request_id)
             if parent is not None and parent.device == self.device:
                 turn.audit = parent
-        audit = turn.audit
+        audit = None if reply.private_speech else turn.audit
         sent = bytearray() if audit is not None else None
+        say_token = device_ctx.say.set(None) if reply.private_speech else None
         spoken = self._spoken[turn.id] = []
         try:
-            await self.send_json(frame)
+            if not has_audio and cue_ok and reply.cues:
+                self._track_playback(turn.id, 0)
+            await self.send_json(frame, tee=not reply.private_speech)
             if audit is not None:
                 audit.event("ws_out", frame=frame)
             if turn.marks is not None:
@@ -790,7 +876,7 @@ class DeviceSession:
                     _iter_in_thread(body, getattr(reply.speech, "abort", None))
                 ) as chunks:
                     async for chunk in chunks:
-                        await self.send_bytes(protocol.audio(chunk))
+                        await self.send_bytes(protocol.audio(chunk), tee=not reply.private_speech)
                         if sent is not None:
                             sent.extend(chunk)
                         audio_bytes += len(chunk)
@@ -802,14 +888,19 @@ class DeviceSession:
                             if reply.on_audio_start is not None:
                                 reply.on_audio_start(0.0)  # câu đọc lại làn D: bắt đầu đếm cửa sổ huỷ
             self._spoken.pop(turn.id, None)
+            duration = audio_bytes * 2 / adpcm.SAMPLE_RATE  # IMA ADPCM 4 bit mono
+            if duration:
+                self._track_playback(turn.id, duration)
             frame = {"t": "reply_end", "turn": turn.id,
                      "text": turn_trace.clip(" ".join(spoken), turn_trace.TEXT_MAX_BYTES)}
-            await self.send_json(frame)
+            await self.send_json(frame, tee=not reply.private_speech)
             if audit is not None:
                 audit.event("ws_out", frame=frame)
             if turn.marks is not None:
                 turn.marks.mark("reply_end")
         finally:
+            if say_token is not None:
+                device_ctx.say.reset(say_token)
             if audit is not None:
                 turn.spoken = " ".join(spoken)
                 if request_id is None:
@@ -822,9 +913,9 @@ class DeviceSession:
                 if sent:
                     audit.save_adpcm(filename, sent, append=request_id is not None)
         if turn.attempt_id is not None:
-            # IMA ADPCM 4 bit mono: 2 mẫu / byte.
-            usage_turn.audio_sent(turn.attempt_id, turn.first_chunk_at, audio_bytes * 2 / adpcm.SAMPLE_RATE)
+            usage_turn.audio_sent(turn.attempt_id, turn.first_chunk_at, duration)
             self._usage_playing[turn.id] = turn
+        return duration
 
     # ---------- kết quả hành động do server chủ động đẩy ----------
     def _enqueue_result(self, request_id: str, text: str) -> None:
@@ -877,11 +968,105 @@ class DeviceSession:
                 self.enqueue_message(str(item["message_id"]), str(item.get("from_display_name") or ""),
                                      str(item["text"]))
 
+    def receive_phone_event(self, event: dict) -> None:
+        """Queue names privately and give calls priority over messages."""
+        kind = event["type"]
+        if kind == "call_ended":
+            if self._sim_call_timer is not None:
+                self._sim_call_timer.cancel()
+            self._sim_call = False
+            self._phone_events = collections.deque(
+                ((stamp, item) for stamp, item in self._phone_events if item["type"] != "call_incoming"),
+                maxlen=self._phone_events.maxlen,
+            )
+            self._kick_results()
+            return
+        if kind == "call_incoming":
+            if self._sim_call:
+                return
+            self._sim_call = True
+            self._sim_call_timer = self._evloop.call_later(_SIM_CALL_MAX_S, self.receive_phone_event, {"type": "call_ended"})
+        elif config.MSG_ANNOUNCE not in ("name", "full"):
+            return
+        else:
+            now = time.monotonic()
+            self._phone_seen = {key: stamp for key, stamp in self._phone_seen.items()
+                                if now - stamp < phone_events.WINDOW_S}
+            key = (kind, event.get("app"), event["sender"], event.get("number_tail"))
+            if key in self._phone_seen:
+                return
+            self._phone_seen[key] = now
+            if len(self._phone_seen) > 128:
+                self._phone_seen.pop(next(iter(self._phone_seen)))
+        entry = (time.monotonic(), event)
+        if kind in ("call_incoming", "app_call_incoming"):
+            self._phone_events.appendleft(entry)
+        else:
+            self._phone_events.append(entry)
+        self._kick_results()
+
+    def _announcement_ready(self) -> bool:
+        now = time.monotonic()
+        while self._phone_events:
+            stamp, event = self._phone_events[0]
+            if event["type"] not in ("call_incoming", "app_call_incoming") or now - stamp < phone_events.WINDOW_S:
+                break
+            self._phone_events.popleft()
+        if (not self._phone_events or not self._turn_idle.is_set() or not self._message_idle()
+                or self._playback_pending or self._status_tasks or self._hazard_timer is not None):
+            return False
+        event = self._phone_events[0][1]
+        if event["type"] == "call_incoming":
+            return True
+        if self._sim_call:
+            return False
+        if event["type"] == "app_call_incoming":
+            return True
+        return not self._nav_suspended and self._app_call_timer is None
+
+    def _end_app_call_window(self) -> None:
+        self._app_call_timer = None
+        self._kick_results()
+
+    async def _read_announcement(self, event: dict) -> None:
+        from handlers.phone import handle_message_read_sim
+
+        kind = event["type"]
+        is_message = kind in ("sms_received", "app_message_received")
+        read_full = is_message and config.MSG_ANNOUNCE == "full"
+        text = phone_events.announcement(event)
+        if is_message and not read_full:
+            text += " Nói đọc tin nhắn để nghe."
+        async with self._audio_lock:
+            async def say(line, key=None):
+                turn = _Turn(f"result-phone-{secrets.token_hex(8)}")
+                reply = Reply(speech=[line], intent="result", lane="D", private_speech=True)
+                return await self._send_with_receipt(turn, reply, time.monotonic(), key)
+
+            try:
+                if not await say(text) or not read_full:
+                    return
+                lines = handle_message_read_sim(
+                    None, "", app=event.get("app"), sender=event["sender"], number_tail=event.get("number_tail"),
+                )
+                async with contextlib.aclosing(_iter_in_thread(lines)) as stream:
+                    async for line in stream:
+                        if (self._sim_call or self._hazard_timer is not None or
+                                (self._phone_events and self._phone_events[0][1]["type"] == "app_call_incoming")):
+                            return
+                        key = line.key if isinstance(line, messages.SmsUtterance) else None
+                        if not await say(line, key):
+                            return
+            except TimeoutError:
+                logger.info("Kính chưa xác nhận phát xong thông báo điện thoại")
+            except Exception:  # noqa: BLE001 - TTS errors can contain private speech
+                logger.warning("Không phát được thông báo điện thoại")
+
     def _kick_results(self) -> None:
         """Bắt đầu đọc hàng đợi câu kết quả/tin nhắn — trừ khi đang trong cuộc gọi (không chen vào kênh 0x02)."""
         if self._shut or self._in_call():
             return
-        if not self._results and not (self._messages and self._message_idle()):
+        if not self._results and not (self._messages and self._message_idle()) and not self._announcement_ready():
             return
         if self._result_task is None or self._result_task.done():
             self._result_task = asyncio.create_task(self._drain_results())
@@ -895,6 +1080,20 @@ class DeviceSession:
             msg = None
             if self._results:
                 request_id, text = self._results.popleft()
+            elif self._announcement_ready():
+                item = self._phone_events.popleft()
+                event = item[1]
+                if event["type"] == "app_call_incoming":
+                    if self._app_call_timer is not None:
+                        self._app_call_timer.cancel()
+                    self._app_call_timer = self._evloop.call_later(phone_events.WINDOW_S, self._end_app_call_window)
+                try:
+                    await self._read_announcement(event)
+                except asyncio.CancelledError:
+                    if not self._shut and (event["type"] != "call_incoming" or self._sim_call):
+                        self._phone_events.appendleft(item)
+                    raise
+                continue
             elif self._messages and self._message_idle():
                 msg = self._messages.popleft()
                 if not messages.mark_spoken(msg[0]):
@@ -921,7 +1120,47 @@ class DeviceSession:
                 # (AB suy chủ tin từ glasses_device_id; thiếu là rơi về VISIONCARE_DEVICE_ID mặc định -> 404).
                 self._evloop.run_in_executor(None, contextvars.copy_context().run, phone_handlers.mark_read, msg[0])
 
-    async def _start_live(self, reply: Reply) -> None:
+    async def navigation_alert(self, state: str, navigation_id: str | None) -> str | None:
+        from handlers.navigation import ALERT_ENABLED, ALERT_UNAVAILABLE
+        from live import hazard
+
+        if state == "stopped":
+            if self._nav_alert_owner is not None and (not navigation_id or self._nav_alert_owner == navigation_id):
+                self.drop_suspended_nav()
+                usage_sessions.close_kind(self.device, "alert_mode", "user_off")
+                sessions.close_device(self.device, "nav")
+            elif self._nav_alert_owner is None:
+                self._nav_alert_epoch += 1  # invalidate an automatic start still loading its detector
+            return None
+        if self._shut or not navigation_id:
+            return ALERT_UNAVAILABLE
+        live = sessions.active(self.device)
+        if self._nav_suspended or (live is not None and live.mode == "nav"):
+            if self._nav_alert_owner is not None:
+                self._nav_alert_owner = navigation_id
+            return None
+        if self._in_call():
+            return ALERT_UNAVAILABLE
+
+        self._nav_alert_epoch += 1
+        epoch = self._nav_alert_epoch
+        try:
+            detector = await asyncio.to_thread(hazard.detector)
+        except Exception:
+            logger.warning("Không nạp được bộ phát hiện vật cản")
+            return ALERT_UNAVAILABLE
+        if detector is None or self._shut or self._in_call() or epoch != self._nav_alert_epoch:
+            return ALERT_UNAVAILABLE
+        live = sessions.active(self.device)
+        if live is not None and live.mode == "nav":
+            return None
+        pending = sessions.create(self.device, "nav")
+        if not await self._start_live(Reply(live="nav", live_token=pending.token)):
+            return ALERT_UNAVAILABLE
+        self._nav_alert_owner = navigation_id
+        return ALERT_ENABLED
+
+    async def _start_live(self, reply: Reply) -> bool:
         was_nav = (self._live_session is not None and self._live_session.mode == "nav"
                    and not self._live_session.closed.is_set())
         old = self._stop_live()  # live mới thay live cũ (vd. nav còn chạy từ lượt trước)
@@ -930,8 +1169,10 @@ class DeviceSession:
         live = sessions.claim(reply.live_token or "")
         if live is None:
             logger.warning("v2 session %s: token live hết hạn", self.session_id)
-            return
+            return False
         if live.mode == "nav":
+            if reply.intent == "alert_on":
+                self.drop_suspended_nav()
             self._nav_suspended = False
         elif was_nav:
             # OCR live thay nav live (kính chỉ có một phiên live): nav phải được dựng lại khi OCR xong,
@@ -939,11 +1180,25 @@ class DeviceSession:
             self._nav_suspended = True
             self._announce(NAV_PAUSED)  # tạo task TRƯỚC `_launch_live`: tới khoá audio trước câu đọc chữ
         self._launch_live(live)
+        return True
+
+    async def _send_live_text(self, data: str) -> None:
+        if '"hazard"' in data and json.loads(data).get("t") == "hazard":
+            from lanes.nav_live import HAZARD_QUIET_S
+
+            if self._hazard_timer is not None:
+                self._hazard_timer.cancel()
+            self._hazard_timer = self._evloop.call_later(HAZARD_QUIET_S, self._end_hazard_window)
+        await self.send_text(data)
+
+    def _end_hazard_window(self) -> None:
+        self._hazard_timer = None
+        self._kick_results()
 
     def _launch_live(self, live) -> None:
         from lanes import nav_live, ocr_live
 
-        sock = LiveSocket(self.send_text, self.send_bytes, speak_cues=self.cue_version < cues.CUE_VERSION,
+        sock = LiveSocket(self._send_live_text, self.send_bytes, speak_cues=self.cue_version < cues.CUE_VERSION,
                           audio_lock=self._audio_lock, debug=self.emit_debug)
         runner = ocr_live.run if live.mode == "ocr" else nav_live.run
         if live.mode == "nav":  # bật lại / dựng lại sau OCR live: vẫn cùng phiên chế độ cảnh báo

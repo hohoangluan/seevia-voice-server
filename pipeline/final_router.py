@@ -14,7 +14,7 @@ from dataclasses import replace
 
 import config
 from handlers import phone as phone_handlers
-from handlers import read_money
+from handlers import chat, read_money
 from lanes import general, ocr_live, phone
 from live import call_bridge, text_align
 from live.session import sessions
@@ -221,6 +221,12 @@ async def _route_alert(ctx: TurnContext, d: Decision, text: str) -> Reply | None
     if not conflict:
         # Không có động từ rõ ("Mất cảnh báo": STT hay nghe "Bật" thành "Mất") thì hỏi lại, đừng khẳng định chiều nào.
         if not alerting and (starts_off or (d.intent == "alert_off" and negation)):
+            # Result callbacks can start the obstacle mode after this turn sampled device state.
+            if ctx.device_state.get("navigating"):
+                live = sessions.active(ctx.device)
+                reply = await _lane_c(ctx, Decision("alert_off"), text)
+                if live is not None and live.mode == "nav":
+                    return reply
             return Reply(speech=[ALERT_ALREADY_OFF], intent="alert_off", lane="C")
         if starts_off:
             return await _lane_c(ctx, Decision("alert_off"), text)
@@ -458,6 +464,24 @@ def _trusted(d: Decision) -> bool:
     return d.backend == "gemma" and d.confidence_known and d.confidence >= config.ACTION_MIN_CONFIDENCE
 
 
+# Lệnh chạy thẳng sau câu đọc lại + cửa sổ huỷ, không hỏi "phải không?" (người dùng chốt 08/12): nhạc (phát nhầm thì
+# dừng), khẩn cấp (không được chậm), nhắn tin (đọc nguyên nội dung trước khi gửi).
+_DIRECT_INTENTS = {"music_play", "emergency_call", "message_send"}
+_STARTS_NEGATED = re.compile(r"^\s*(?:đừng|không|khỏi|thôi)\b")
+_NOT_AN_EMERGENCY = re.compile(r"\b(?:đừng|không cần|khỏi|chưa cần|không phải|nếu|giả sử|khi nào)\b")
+
+
+def _direct(d: Decision, text: str) -> bool:
+    """Model nghe ra lệnh trong `_DIRECT_INTENTS`. Đoán từ câu nghe sai (hearfix), luật từ khoá, câu phủ định thì hỏi."""
+    if d.intent not in _DIRECT_INTENTS or d.backend not in ("clef", "gemma"):
+        return False
+    said = " ".join(text.lower().split())
+    guard = _NOT_AN_EMERGENCY if d.intent == "emergency_call" else _STARTS_NEGATED
+    if d.intent != "music_play" and guard.search(said):
+        return False
+    return d.confidence >= config.DIRECT_ACTION_MIN_CONFIDENCE
+
+
 def _ask_back(ctx: TurnContext, d: Decision, params: dict, lane: str) -> Reply:
     phone.set_pending_confirm(ctx.device, d.intent, params)
     logger.info("làn D %s: hỏi lại (backend=%r conf=%.2f)", d.intent, d.backend, d.confidence)
@@ -592,8 +616,9 @@ async def _lane_d(ctx: TurnContext, d: Decision, text: str, params: dict | None 
                      reprompt=["missing_body"])
     if intent not in phone.CONFIRM_INTENTS:
         # music_stop / music_volume: không nguy hiểm, chạy ngay như cũ.
-        return Reply(speech=phone.speech(intent, text, params), intent=intent, lane="D", params=params)
-    if not _trusted(d):
+        return Reply(speech=phone.speech(intent, text, params), intent=intent, lane="D", params=params,
+                     private_speech=intent == "message_read" and config.CONTACT_CHANNEL == "sim")
+    if not (_trusted(d) or _direct(d, text)):
         return _ask_back(ctx, d, params, "D")
     fired = _fire_after_readback(ctx, intent, text, params)
     if fired is None:
@@ -646,6 +671,12 @@ async def _hearfix(ctx: TurnContext, text: str) -> Reply | None:
 async def route(ctx: TurnContext, d: Decision, text: str) -> Reply:
     if d.source == "no_speech":
         return Reply(cues=["no_speech"])
+
+    if intent_early.is_location_question(text):
+        phone.clear_pending(ctx.device)
+        ctx.cancel_speculation()
+        line = await asyncio.to_thread(chat.where_am_i)
+        return Reply(speech=[line], intent="chat", lane="A")
 
     # Câu hỏi mới không điền vào chỗ trống của một hành động đang chờ.
     if intent_early.is_feature_question(text):

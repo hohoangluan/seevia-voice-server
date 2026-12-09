@@ -169,6 +169,7 @@ hình cấp quyền trong ~40ms nên **không thấy lỗi gì trên màn hình*
 |---|---|
 | APIs/SDKs | Phải tick **Android** (mới hiện ô Android Packages) **và Web API** |
 | Android Packages | `com.youreyes.app` + SHA-1 `F9:40:A0:DF:8E:82:59:EE:95:96:19:0A:D2:F2:65:A8:07:F7:19:59` |
+| Android Packages (APK build trên server 156) | `com.youreyes.app` + SHA-1 `B9:50:B8:D3:0B:6F:26:8E:82:01:6F:E4:86:A1:3B:F2:B1:FD:7F:3D` |
 | Redirect URI | `youreyes://spotify-callback` |
 | User Management | **Email khớp tài khoản Spotify** (tên hiển thị không cần khớp) |
 
@@ -215,3 +216,24 @@ là họ ngồi chờ tiếng nhạc không bao giờ tới.
 Mã lỗi `music_play`: `SONG_NOT_FOUND`, `MUSIC_ACCOUNT_NOT_CONNECTED`,
 `SUBSCRIPTION_INACTIVE`, `PLAYBACK_FAILED`. Voice server đổi thành lời ở
 `handlers/result_speech.py`.
+
+
+### Báo tin, cuộc gọi đến và dẫn đường
+
+AB gửi sự kiện Android đến `POST /internal/device-events` bằng token và mạng cho
+phép dành cho callback. Kính có token riêng nhận lời báo tại phiên WebSocket.
+`MSG_ANNOUNCE=name` báo bằng tên người gửi, `full` đọc thêm qua `sms_read` và
+`off` tắt lời báo tin và cuộc gọi từ ứng dụng. Với `CONTACT_CHANNEL=sim`, lệnh
+“Đọc tin nhắn” đọc chung SMS và tin ứng dụng. Kính xác nhận từng tin bằng `played`.
+
+`NAV_AUTO_ALERT=1` bật cảnh báo vật cản khi điện thoại báo bắt đầu dẫn đường
+thành công. Dừng dẫn đường chỉ tắt cảnh báo do chế độ dẫn đường bật. Khi Google
+Maps tự kết thúc tại điểm đến, người dùng có thể nói “Tắt cảnh báo”.
+
+### Địa điểm gần người dùng
+
+VH tra tên địa điểm trong SQLite khi người dùng hỏi “Tôi đang ở đâu?”. Công cụ
+`tools/build_poi_index.py` dùng `osmium` đọc bản trích xuất OpenStreetMap Việt Nam
+và ghi `models/poi/vietnam.sqlite`. Tra cứu dùng thư viện chuẩn Python, trong
+bán kính 100 m tính đến điểm đại diện của địa điểm. Khi thiếu tên địa điểm, kính
+đọc địa chỉ có sẵn từ điện thoại.

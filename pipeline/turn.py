@@ -23,7 +23,7 @@ from pipeline import conversation, device_ctx, final_router, metrics, pending_ac
 from pipeline.final_router import Speculation, TurnContext
 from pipeline.intent_early import Decision
 from pipeline.image_buffer import image_buffer
-from pipeline.intent_early import EarlyIntent, LANE, keyword_rule
+from pipeline.intent_early import EarlyIntent, LANE, is_location_question, keyword_rule
 from pipeline.prewarm import Prewarmer
 from pipeline.reply import Reply
 from pipeline.stt_stream import StreamingTranscriber
@@ -120,6 +120,8 @@ async def _partial_loop(transcriber: StreamingTranscriber, early: EarlyIntent, s
 
 def _speculate(ctx: TurnContext, early: EarlyIntent, text: str) -> None:
     """Sau bản ghi cuối, trong lúc chờ Clef: chạy trước phần KHÔNG có tác dụng phụ."""
+    if is_location_question(text):
+        return
     guess = early.guess or keyword_rule(text)
     if not config.SPECULATIVE_FINAL or guess is None:
         return

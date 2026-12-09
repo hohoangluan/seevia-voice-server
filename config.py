@@ -298,7 +298,7 @@ VISIONCARE_RESULT_POLL_SECONDS = float(get("VISIONCARE_RESULT_POLL_SECONDS", "0.
 # "điện thoại chưa phản hồi" và nuốt mất lý do thật máy đã báo về. Vẫn dưới
 # deadline 45s của host cho action này.
 VISIONCARE_MUSIC_RESULT_TIMEOUT_SECONDS = float(
-    get("VISIONCARE_MUSIC_RESULT_TIMEOUT_SECONDS", "40")
+    get("VISIONCARE_MUSIC_RESULT_TIMEOUT_SECONDS", "13")
 )
 VISIONCARE_FAST_ACTION_SECONDS = float(get("VISIONCARE_FAST_ACTION_SECONDS", "2.0"))
 VISIONCARE_CALLBACK_TOKEN = get("VISIONCARE_CALLBACK_TOKEN", "")
@@ -505,6 +505,8 @@ ACTION_TTS_LEAD_S = float(get("ACTION_TTS_LEAD_S", "0.4"))
 # Quét lại 2026-10-19 (Task 4d, dev, 5 lượt, định dạng nhãn): ở 0,998 còn FP 1 trong 2/5 lượt,
 # ở 0,99-0,995 cũng 2/5 (ask_rate 2-7%); chỉ 0,999 cho FP 0 cả 5 lượt (ask 7-11%) -> giữ 0,999.
 ACTION_MIN_CONFIDENCE = float(get("ACTION_MIN_CONFIDENCE", "0.999"))
+# Ngưỡng chạy thẳng nhạc / khẩn cấp / nhắn tin không hỏi lại (1.01 = luôn hỏi như cũ).
+DIRECT_ACTION_MIN_CONFIDENCE = float(get("DIRECT_ACTION_MIN_CONFIDENCE", "0.8"))
 # Câu TTS đầu của làn A cắt ở ngần này từ để tiếng ra sớm (§9).
 FIRST_SENTENCE_MAX_WORDS = int(get("FIRST_SENTENCE_MAX_WORDS", "8"))
 
@@ -602,6 +604,9 @@ EARLY_CLASSIFY_SKIP_INFLIGHT = get("EARLY_CLASSIFY_SKIP_INFLIGHT", "1") != "0"
 # Kênh gọi/nhắn người liên hệ: "internet" (mặc định; AB + cầu âm thanh qua mạng, cần phiên WS + token riêng)
 # hoặc "sim" (SMS + cuộc gọi thường qua danh bạ điện thoại chủ kính, không cần token riêng).
 CONTACT_CHANNEL = get("CONTACT_CHANNEL", "internet").strip().lower()
+MSG_ANNOUNCE = get("MSG_ANNOUNCE", "name").strip().lower()
+NAV_AUTO_ALERT = get("NAV_AUTO_ALERT", "1") == "1"
+
 # Bộ phân loại intent (`pipeline/intent_classifier.py`): "auto" = Gemma rồi Clef
 # dự phòng, "gemma", "clef". Số đo so sánh nằm trong module đó.
 INTENT_BACKEND = get("INTENT_BACKEND", "auto")

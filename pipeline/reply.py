@@ -37,3 +37,4 @@ class Reply:
     awaits_action: bool = False
     # False: không phải một lần dùng (vd. "có"/"không" đứng một mình khi không có câu hỏi nào đang chờ).
     counted: bool = True
+    private_speech: bool = False  # SMS content is excluded from diagnostics

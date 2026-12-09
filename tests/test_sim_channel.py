@@ -122,14 +122,19 @@ def test_sim_errors_speak_short_sentences(srig, state, error, expected):
     _turn(srig, "nhắn cho em iu là con về", "message_send", until=lambda: _said(srig, expected))
 
 
-def test_sim_message_read_short_sentence(srig):
-    """(e) Đọc tin nhắn ở kênh SIM: câu ngắn, không hỏi AB."""
-    _turn(srig, "đọc tin nhắn", "message_read", until=lambda: _said(srig, phone_handlers.SIM_NO_READ), pushed=False)
-    assert not any(p.endswith("/messages/unread") for p, _ in srig.ab if "unread" in p and p != "/api/v1/service/messages/unread")
-
-
 def test_new_sentences_are_prebuilt():
     """(f) Câu mới có trong STATIC_SPEECH (dựng sẵn audio)."""
-    assert phone_handlers.SIM_NO_READ in phone_handlers.STATIC_SPEECH
+    assert phone_handlers._SMS_READ_ACK in phone_handlers.STATIC_SPEECH
     assert "Đã gửi." in phone_handlers.STATIC_SPEECH and "Đã gửi." in result_speech.STATIC_SPEECH
     assert result_speech._ERROR_SPEECH["SMS_SEND_FAILED"] in result_speech.STATIC_SPEECH
+
+
+def test_sim_channel_sends_emergency_through_the_phone(monkeypatch):
+    monkeypatch.setattr(config, "CONTACT_CHANNEL", "sim")
+    assert phone.handler_for("emergency_call") is phone_handlers.handle_emergency
+    assert phone.handler_for("message_send") is phone_handlers.handle_message_sms
+
+
+def test_internet_channel_keeps_the_call_chain(monkeypatch):
+    monkeypatch.setattr(config, "CONTACT_CHANNEL", "internet")
+    assert phone.handler_for("emergency_call") is phone_handlers.handle_emergency_call

@@ -365,6 +365,24 @@ async def receive_action_result(request: Request) -> dict:
     return {"status": "ok", "data": {"request_id": request_id, "matched": matched}}
 
 
+@app.post("/internal/device-events")
+async def receive_device_event(request: Request) -> dict:
+    from live import device_session, phone_events
+
+    _require_callback_auth(request)
+    try:
+        event = await request.json()
+    except ValueError:
+        event = None
+    if not phone_events.valid(event):
+        raise HTTPException(status_code=422, detail="Invalid phone event")
+    session = device_session.session_for(event["device_id"])
+    matched = session is not None and session.per_device
+    if matched:
+        session.receive_phone_event(event)
+    return {"status": "ok", "data": {"matched": matched}}
+
+
 @app.post("/internal/calls")
 async def receive_call_event(request: Request) -> JSONResponse:
     """Callback cuộc gọi của AB (`call_answered|call_rejected|call_ended|call_missed|call_incoming|
@@ -411,6 +429,7 @@ def _stream_audio(
     debug_name: str | None = None,
     debug_wrap: Callable[[bytes], bytes] | None = None,
     preroll_seconds: float | None = None,
+    private_speech: Callable[[], bool] | None = None,
 ) -> Iterator[bytes]:
     """Đọc các mảnh text thành từng mảnh audio, vừa gửi vừa gom lại để ghi debug.
 
@@ -456,6 +475,8 @@ def _stream_audio(
         except StopIteration:
             break
         except Exception:  # noqa: BLE001
+            if private_speech is not None and private_speech():
+                raise RuntimeError("SMS audio synthesis failed") from None
             if first_chunk_at is None and not prelude:
                 # Chưa gửi byte nào -> để lỗi nổi lên cho endpoint đổi thành
                 # câu báo lỗi. Nuốt ở đây thì MCU nhận HTTP 200 rỗng và người
@@ -515,7 +536,7 @@ def _stream_audio(
     # Ghi ra file MỞ ĐƯỢC BẰNG PLAYER, không phải nguyên xi thứ đã gửi: luồng
     # gửi đi cố tình không mang header (PCM trần) hoặc mang header độ dài giả
     # (`0xFFFFFFFF` cho ADPCM đang stream). `debug_wrap` bọc lại header thật.
-    if payload and debug_name is not None:
+    if payload and debug_name is not None and not (private_speech is not None and private_speech()):
         _save_debug_audio(
             debug_name, debug_wrap(payload) if debug_wrap is not None else payload
         )
@@ -709,6 +730,7 @@ async def process(
                     turn_done.append(time.monotonic())
                     reply = result.reply
                     outer_reply.usage_attempt = reply.usage_attempt  # chốt `playback` khi giao xong
+                    outer_reply.private_speech = reply.private_speech
                     arm.set(reply.on_audio_start)
                     # Kính cũ không có clip cue trong flash: cue đổi thành câu nói.
                     for cue in reply.cues:
@@ -889,7 +911,7 @@ async def _reply_audio(
         return _stream_audio(
             text, idx, released, processing or (time.monotonic() - released),
             encode=plan.encode, byte_rate=plan.byte_rate, prelude=plan.prelude,
-            preroll_seconds=preroll, **debug,
+            preroll_seconds=preroll, private_speech=lambda: reply.private_speech, **debug,
         )
 
     audio_stream = stream(pieces)
@@ -897,6 +919,8 @@ async def _reply_audio(
         first = await run_in_threadpool(next, audio_stream, b"")
         body: Iterator[bytes] = _first_then(first, audio_stream)
     except Exception:  # noqa: BLE001
+        if reply.private_speech:
+            raise
         logger.exception("v2 turn: lỗi trước byte audio đầu")
         body = stream([_ERROR_MESSAGE])
     return headers, body

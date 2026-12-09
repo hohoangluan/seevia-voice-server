@@ -51,6 +51,18 @@ _FIND_VISUAL = (
 )
 _EXPLICIT_FIND = re.compile(_FIND_VISUAL + r"\b")
 
+_CURRENT_LOCATION = re.compile(
+    r"(?:(?:cho (?:tôi|mình|em) biết|bạn có biết) )?"
+    r"(?:(?:(?:tôi|mình|em|ta|chúng ta) )?(?:hiện )?đang ở (?:đâu|chỗ nào)"
+    r"|(?:đây|chỗ này) là (?:đâu|chỗ nào))"
+    r"(?: vậy| thế| nhỉ| ạ)*"
+)
+
+
+def is_location_question(text: str) -> bool:
+    return _CURRENT_LOCATION.fullmatch(" ".join(text.lower().split()).rstrip("?!.,…")) is not None
+
+
 # Nhận câu hỏi về cách dùng kính, giữ các câu nhờ làm việc ngay như "gọi cho mẹ được không".
 _FEATURE_WORDS = re.compile(
     r"\b(?:tính năng|chức năng|chế độ|cảnh báo|gọi|cấp cứu|sos|nhắn|tin nhắn|"
@@ -243,6 +255,7 @@ class EarlyIntent:
             not classifier.available()
             or len(text.split()) < config.EARLY_CLASSIFY_MIN_WORDS
             or is_feature_question(text)
+            or is_location_question(text)
             or now - self._stable_since < config.EARLY_CLASSIFY_STABLE_S
             or text in self._classified
             or self._calls >= config.EARLY_CLASSIFY_MAX_CALLS
@@ -267,6 +280,9 @@ class EarlyIntent:
         started = time.monotonic()
         if not text.strip():
             return Decision("", source="no_speech")
+
+        if is_location_question(text):
+            return Decision("chat", source="keyword-location")
 
         rule = keyword_rule(text)
         if rule is not None and rule[0] == "chat":

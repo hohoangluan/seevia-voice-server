@@ -224,9 +224,14 @@ def decide(probs: np.ndarray, classes: list[str], state: dict | None = None, wor
     return None
 
 
+_WHERE_AM_I = re.compile(r"đang ở (?:đâu|chỗ nào)|(?:đây|chỗ này) là (?:đâu|chỗ nào)")
+
+
 def suggest(text: str, state: dict | None = None) -> Suggestion | None:
     """Câu nghe được (đã `chat`) -> gợi ý, hoặc None nếu nên để nguyên (trả lời như chat)."""
     if not config.HEARFIX_ENABLED or not (text or "").strip():
+        return None
+    if _WHERE_AM_I.search(text.lower()):  # câu hỏi thật, trả lời bằng vị trí điện thoại
         return None
     m = model()
     if m is None:

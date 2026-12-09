@@ -1,6 +1,6 @@
 """Luồng chung cho 9 action điều khiển điện thoại qua VisionCare Host."""
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 import logging
 import threading
 import time
@@ -199,6 +199,8 @@ def note_result(operation: str, data: dict | None) -> None:
         mark_active(started)
         logger.info("Bắt đầu: %s", started)
     ended = _ENDS.get(operation)
+    if operation == "navigation_stop":
+        forget("navigation_id")
     if ended and ended in _active():
         mark_inactive(ended)
         logger.info("Kết thúc: %s", ended)
@@ -256,6 +258,8 @@ def run_action(
     failure: str,
     result_timeout: float | None = None,
     progress: Sequence[str] = _DEFAULT_PROGRESS,
+    render_result: Callable[[dict | None], Iterator[str]] | None = None,
+    on_terminal: Callable[[dict], None] | None = None,
 ) -> Iterator[str]:
     """Gửi lệnh, đọc câu xác nhận ngay, rồi đọc kết quả thật từ điện thoại.
 
@@ -266,6 +270,12 @@ def run_action(
     không, và một quãng im lặng 30 giây thì không phân biệt được với hỏng hệ
     thống.
     """
+    def result_lines(data: dict | None) -> Iterator[str]:
+        if render_result is None:
+            yield speak_result(operation, data)
+        else:
+            yield from render_result(data)
+
     started = time.monotonic()
     generated_request_id = str(uuid.uuid4())
     request_payload = {**payload, "request_id": generated_request_id}
@@ -282,6 +292,8 @@ def run_action(
         # Callback tới từ luồng của app server: phải cập nhật đúng kính đã gọi.
         with device_ctx.use(device, per_device):
             note_result(operation, data)
+            if on_terminal is not None:
+                on_terminal(data)
         usage_turn.phone_result(attempt, data)
         if capture is not None:
             capture.resolve(speak_result(operation, data), str(data.get("request_state") or "failed"))
@@ -320,6 +332,8 @@ def run_action(
     if not request_id:
         conversation.note_action("NO_REQUEST_ID")
         usage_turn.action_done(attempt, "technical_error", "NO_REQUEST_ID")  # không theo dõi được kết quả
+        if render_result is not None:
+            yield failure
         return
 
     # Một GET tức thời là recovery probe cho backend cũ/test; critical path sau
@@ -334,7 +348,7 @@ def run_action(
     remaining = config.VISIONCARE_FAST_ACTION_SECONDS - (time.monotonic() - started)
     final = action_callbacks.wait(request_id, remaining)
     if final is not None:
-        yield speak_result(operation, final)
+        yield from result_lines(final)
         return
 
     # Không hủy action ở mốc SLO. Polling chỉ còn là recovery nền nếu callback
@@ -364,4 +378,4 @@ def run_action(
     if final is None:
         conversation.note_action("RESULT_TIMEOUT", speak_result(operation, None), provisional=True)
         usage_turn.phone_result(attempt, None)  # hết ngân sách: kết quả muộn (nếu có) không đổi lượt đã chốt
-    yield speak_result(operation, final)
+    yield from result_lines(final)

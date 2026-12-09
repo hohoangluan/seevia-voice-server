@@ -7,8 +7,8 @@ from datetime import UTC, datetime
 
 import config
 from models import vlm
-from pipeline import conversation, device_ctx
-from services import visioncare_client
+from pipeline import conversation, device_ctx, intent_early
+from services import poi, visioncare_client
 
 logger = logging.getLogger("blind_assist")
 
@@ -96,19 +96,17 @@ _SEARCH_UNAVAILABLE_INSTRUCTION = (
 
 # Vị trí đã lấy và mốc thời gian lấy, do thread nền ghi vào.
 #
-# Đường xử lý request chỉ ĐỌC cache này, không bao giờ tự đi lấy: lấy vị trí là
-# một vòng gọi xuống điện thoại có poll, trần 12s, và đặt nó trên đường người
-# dùng chờ là bắt họ đứng im ngần ấy giây trước khi nghe được chữ nào.
-_LOCATION_CACHE: tuple[str | None, float] = (None, 0.0)
+# Chat thông thường chỉ đọc vị trí đã có. Câu hỏi vị trí trực tiếp có thể xin
+# bản định vị từ chính điện thoại của kính nếu cache thiếu hoặc đã quá hạn.
+_LOCATION_CACHE: dict[str, tuple[str, float, float, float, str | None]] = {}
 _LOCATION_LOCK = threading.Lock()
 _REFRESHER_STARTED = False
 
 
 def reset_location_cache() -> None:
     """Quên vị trí đã lấy (dùng trong test và khi đổi thiết bị)."""
-    global _LOCATION_CACHE
     with _LOCATION_LOCK:
-        _LOCATION_CACHE = (None, 0.0)
+        _LOCATION_CACHE.clear()
 
 
 def to_vn_time_str(captured_at: str | None) -> str:
@@ -149,7 +147,6 @@ def refresh_location_once() -> bool:
     Tách khỏi vòng lặp để test gọi được thẳng, và để `app.py` lấy lượt đầu ngay
     lúc khởi động thay vì đợi hết một nhịp.
     """
-    global _LOCATION_CACHE
     try:
         result = visioncare_client.get_device_location()
     except Exception:  # noqa: BLE001 - thread nền chết lặng còn tệ hơn
@@ -195,7 +192,7 @@ def refresh_location_once() -> bool:
         "Chỉ nhắc tới vị trí khi câu hỏi thật sự cần; đừng thêm thông tin thừa.\n"
     )
     with _LOCATION_LOCK:
-        _LOCATION_CACHE = (text, time.monotonic())
+        _LOCATION_CACHE[device_ctx.current.get()] = (text, time.monotonic(), result["lat"], result["lng"], address)
     return True
 
 
@@ -306,10 +303,38 @@ def _location_text() -> str:
     bạn đang ở đâu" còn hơn nó đoán một thành phố, và hơn hẳn việc bắt người
     dùng đứng chờ hết vòng poll xuống điện thoại.
     """
-    cached, cached_at = _LOCATION_CACHE
-    if cached and time.monotonic() - cached_at < config.CHAT_LOCATION_TTL_SECONDS:
-        return cached
-    return ""
+    fix = _recent_fix()
+    return fix[0] if fix else ""
+
+
+def _recent_fix():
+    with _LOCATION_LOCK:
+        fix = _LOCATION_CACHE.get(device_ctx.current.get())
+    if fix is not None and time.monotonic() - fix[1] < config.CHAT_LOCATION_TTL_SECONDS:
+        return fix
+    return None
+
+
+_WHERE_FRESH_SECONDS = 30
+
+
+def where_am_i() -> str:
+    fix, stale = _recent_fix(), False
+    if fix is None or time.monotonic() - fix[1] > _WHERE_FRESH_SECONDS:
+        # Đang đi bộ thì vị trí vài phút trước là sai chỗ: hỏi lại điện thoại.
+        if refresh_location_once():
+            fix = _recent_fix()
+        else:
+            stale = fix is not None
+    if fix is None:
+        return "Chưa lấy được vị trí hiện tại của bạn."
+    _, _, lat, lng, address = fix
+    lead = "Lần định vị trước, bạn ở" if stale else "Bạn đang ở"
+    name = poi.nearby_name(lat, lng)
+    if name:
+        suffix = f", {address}" if address else ""
+        return f"{lead} gần {name}{suffix}."
+    return f"{lead} {address or f'tọa độ {lat}, {lng}'}."
 
 
 def _search_instruction(search: bool, search_failed: bool) -> str:
@@ -371,6 +396,8 @@ def handle(image: bytes, command_text: str, params: dict | None = None) -> Itera
     chính model quyết lúc sinh chữ. Giữ tham số lại để không phải sửa `router`
     và các handler khác cho khớp chữ ký.
     """
+    if intent_early.is_location_question(command_text):
+        return iter((where_am_i(),))
     if not config.CHAT_ALWAYS_SEARCH:
         # `search_failed=True`, không phải prompt trần. Tắt tra cứu bằng cấu hình
         # và tra cứu hỏng vì 429 là CÙNG MỘT tình huống với model: nó không có

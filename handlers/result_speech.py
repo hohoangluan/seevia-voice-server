@@ -7,6 +7,9 @@ hai đều ra cùng một câu "đã gửi yêu cầu".
 """
 
 _TIMEOUT_MESSAGE = "Điện thoại chưa trả lời. Bạn thử nói lại nhé."
+SMS_READ_FAILURE = "Chưa đọc được tin nhắn. Bạn thử lại nhé."
+_SMS_READ_UPDATE = "Điện thoại cần cập nhật ứng dụng để đọc tin nhắn."
+_SMS_READ_FETCHED = "Đã lấy tin nhắn."
 
 # Mã lỗi nghiệp vụ -> câu nói. Mã không có ở đây rơi về câu chung của từng
 # action, nên thiếu một mã mới không làm người dùng nghe mã lỗi thô.
@@ -16,6 +19,7 @@ _ERROR_SPEECH = {
     "CONTACT_NOT_FOUND": "Không tìm thấy người này trong danh bạ.",
     "MULTIPLE_CONTACTS_FOUND": "Có nhiều người trùng tên. Bạn nói rõ cả họ và tên nhé.",
     "CONTACT_PERMISSION_DENIED": "Chưa đọc được danh bạ vì ứng dụng chưa có quyền.",
+    "SMS_READ_PERMISSION_DENIED": "Điện thoại chưa cấp quyền đọc tin nhắn.",
     "SMS_SEND_FAILED": "Chưa gửi được tin nhắn. Bạn thử lại nhé.",
     "CALL_PERMISSION_DENIED": "Chưa gọi được vì ứng dụng chưa có quyền gọi điện.",
     "SMS_PERMISSION_DENIED": "Chưa nhắn được vì ứng dụng chưa có quyền gửi tin nhắn.",
@@ -53,6 +57,7 @@ _ERROR_SPEECH = {
 _GENERIC_FAILURE = {
     "contact_call": "Chưa gọi được. Bạn thử nói lại nhé.",
     "contact_sms": "Chưa gửi được tin nhắn. Bạn thử lại nhé.",
+    "sms_read": SMS_READ_FAILURE,
     "emergency_call": "Chưa gọi khẩn cấp được. Bạn thử nói lại ngay nhé.",
     "music_play": "Đã mở ứng dụng nhạc nhưng chưa phát được. Bạn thử nói lại tên bài nhé.",
     "music_stop": "Chưa dừng được nhạc. Bạn thử lại nhé.",
@@ -81,7 +86,7 @@ _NAV_SENT = "Đã gửi chỉ đường đi bộ sang Google Maps trên điện 
 _NAV_STOPPED = "Đã dừng chỉ đường. Google Maps trên điện thoại có thể vẫn đang chạy."
 _MUSIC_STOPPED = "Đã dừng phát nhạc."
 _VOLUME_CHANGED = "Đã thay đổi âm lượng."
-_RIDE_CANCELLED = "Đã hủy chuyến xe."
+_RIDE_CANCELLED = "Đã bỏ đặt xe. Đặt trong Grab thì huỷ ở đó."
 _DONE = "Đã thực hiện xong."
 _SMS_SENT = "Đã gửi."
 # Action thất bại mà cả mã lỗi lẫn tên action đều không có câu riêng.
@@ -110,6 +115,7 @@ STATIC_SPEECH: tuple[str, ...] = (
     _RIDE_REQUESTED,
     _DONE,
     _SMS_SENT,
+    _SMS_READ_UPDATE,
     _UNSPECIFIED_FAILURE,
     *_ERROR_SPEECH.values(),
     *_GENERIC_FAILURE.values(),
@@ -122,6 +128,9 @@ def _success_speech(operation: str, result: dict) -> str:
 
     if operation == "contact_sms":
         return _SMS_SENT
+
+    if operation == "sms_read":
+        return _SMS_READ_FETCHED
 
     if operation == "emergency_call":
         sms = "đã gửi tin nhắn vị trí" if result.get("sms_sent") else "chưa gửi được tin nhắn vị trí"
@@ -184,6 +193,8 @@ def speak_result(operation: str, data: dict | None) -> str:
 
     error = data.get("error") or {}
     code = error.get("code", "")
+    if operation == "sms_read" and code == "UNSUPPORTED_ACTION":
+        return _SMS_READ_UPDATE
     if code in _ERROR_SPEECH:
         return _ERROR_SPEECH[code]
     return _GENERIC_FAILURE.get(operation, _UNSPECIFIED_FAILURE)

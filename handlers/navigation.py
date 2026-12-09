@@ -1,6 +1,11 @@
+import asyncio
 from collections.abc import Iterator
+from concurrent.futures import CancelledError, Future
 
-from handlers.action_flow import forget, recall, run_action
+import config
+from handlers.action_flow import recall, run_action
+from handlers.result_speech import speak_result
+from pipeline import device_ctx
 
 _ASK_DESTINATION = "Bạn muốn đi đâu? Hãy nói tên địa điểm."
 
@@ -15,7 +20,12 @@ _STOP_FAILURE = "Chưa dừng được chỉ đường. Bạn thử lại nhé."
 _STOP_PROGRESS = ("Vẫn đang dừng chỉ đường, bạn chờ một chút.",)
 
 # Câu cố định của module này, để `pipeline/phrases.py` dựng sẵn audio.
+ALERT_ENABLED = "Đã bật cảnh báo vật cản."
+ALERT_UNAVAILABLE = "Chưa bật được cảnh báo vật cản."
+
 STATIC_SPEECH: tuple[str, ...] = (
+    ALERT_ENABLED,
+    ALERT_UNAVAILABLE,
     _ASK_DESTINATION,
     _START_ACK,
     _STILL_SENDING,
@@ -25,6 +35,49 @@ STATIC_SPEECH: tuple[str, ...] = (
     *_STOP_PROGRESS,
 )
 
+
+
+def _alert_result(operation: str):
+    """Reconcile the obstacle mode once, even if the spoken action was interrupted."""
+    if not config.NAV_AUTO_ALERT:
+        return {}
+    status: Future[Future | None] = Future()
+
+    def on_terminal(data: dict) -> None:
+        from live.device_session import session_for
+
+        result = data.get("result") or {}
+        wanted = "navigating" if operation == "navigation_start" else "stopped"
+        if data.get("request_state") != "succeeded" or result.get("navigation_state") != wanted:
+            status.set_result(None)
+            return
+        session = session_for(device_ctx.current.get())
+        if session is None:
+            status.set_result(None)
+            return
+        task = asyncio.run_coroutine_threadsafe(
+            session.navigation_alert(wanted, result.get("navigation_id")), session.event_loop,
+        )
+        status.set_result(task)
+
+    def render(data: dict | None) -> Iterator[str]:
+        yield speak_result(operation, data)
+        result = (data or {}).get("result") or {}
+        wanted = "navigating" if operation == "navigation_start" else "stopped"
+        if not data or data.get("request_state") != "succeeded" or result.get("navigation_state") != wanted:
+            return
+        task = None
+        try:
+            task = status.result(timeout=5)
+            line = ALERT_UNAVAILABLE if task is None else task.result(timeout=5)
+        except (TimeoutError, RuntimeError, CancelledError):
+            if task is not None:
+                task.cancel()
+            line = ALERT_UNAVAILABLE
+        if line and operation == "navigation_start":
+            yield line
+
+    return {"on_terminal": on_terminal, "render_result": render}
 
 def handle_start(image: bytes, command_text: str, params: dict | None = None) -> Iterator[str]:
     params = params or {}
@@ -47,6 +100,7 @@ def handle_start(image: bytes, command_text: str, params: dict | None = None) ->
             f"Vẫn đang tìm đường tới {destination}.",
             _STILL_SENDING,
         ),
+        **_alert_result("navigation_start"),
     )
 
 
@@ -67,5 +121,5 @@ def handle_stop(image: bytes, command_text: str, params: dict | None = None) -> 
         ack=_STOP_ACK,
         failure=_STOP_FAILURE,
         progress=_STOP_PROGRESS,
+        **_alert_result("navigation_stop"),
     )
-    forget("navigation_id")

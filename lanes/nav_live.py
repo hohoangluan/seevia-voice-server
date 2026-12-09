@@ -1,4 +1,4 @@
-"""Làn C — Navigation Realtime (§11): khung QVGA -> hazard model -> luật mức -> JSON.
+"""Làn C — Navigation Realtime (§11): JPEG -> hazard model -> luật mức -> JSON.
 
 Đường nóng nhất của hệ thống (mục tiêu khung -> bíp <= 300 ms), nên:
 - chỉ xử lý khung MỚI NHẤT (`_Mailbox`), khung cũ bị đè chứ không xếp hàng;
@@ -127,7 +127,6 @@ async def run(ws: WebSocket, session: LiveSession) -> None:
     receiver = asyncio.create_task(receive_frames(ws, box, session))
     clock = _HazardClock()
     talker = asyncio.create_task(_speak_outbox(ws, session, clock))
-    det = hazard.detector()
     debug = getattr(ws, "debug", None)  # chỉ có trên LiveSocket của phiên bật debug (demo)
     tracker, anti = hazard.make_tracker(), hazard.make_anti()
     meter = ego_motion.EgoMeter() if config.HAZARD_LOGIC == "predict" else None
@@ -137,10 +136,10 @@ async def run(ws: WebSocket, session: LiveSession) -> None:
         slots = _slots[loop] = asyncio.Semaphore(_FRAME_WORKERS)
     frames, total_ms = 0, 0.0
     try:
-        # Giữ "qvga": firmware đoán kiểu live theo cỡ khi `cam` không đi kèm reply (nav bật lại sau OCR) —
-        # "vga" bị coi là OCR, tự dừng sau 45 s / khi bấm nút => tắt cảnh báo âm thầm. Muốn VGA (model
-        # 11n 480: recall 0,373 -> 0,458) phải sửa firmware trước. Đo 08/12: docs/2026-12-08-ban-giao.md.
-        await ws.send_text(protocol.cam("qvga", 8, quality=15))
+        det = hazard.detector()
+        camera_size = config.HAZARD_CAM_SIZE
+        quality = 15 if camera_size == "qvga" else 12
+        await ws.send_text(protocol.cam(camera_size, config.HAZARD_CAM_FPS, quality, mode="nav"))
         while not box.closed and not session.closed.is_set():
             if not await box.ready(0.5):
                 continue
@@ -157,14 +156,15 @@ async def run(ws: WebSocket, session: LiveSession) -> None:
                 break
             if result.level >= _HIGH_LEVEL:
                 clock.mark()  # TRƯỚC khi gửi: audio outbox phải dừng ngay, hazard đi trước
-            # Mức dưới HAZARD_MIN_LEVEL coi như an toàn: không tới AntiAnnoy, không gửi kính.
-            sent = anti.step(result.level if result.level >= config.HAZARD_MIN_LEVEL else 0, result.urgent)
-            if sent:
-                await ws.send_text(protocol.hazard(result.level, result.dir, result.kind))
-                logger.info("hazard level=%d dir=%s kind=%s", result.level, result.dir, result.kind)
-                usage_sessions.alert_for(session.device, result.level)  # chỉ cảnh báo đã phát (sau chống làm phiền)
+            alert = anti.decide(result)
+            if alert is not None:
+                await ws.send_text(protocol.hazard(alert.level, alert.dir, alert.kind))
+                logger.info("hazard level=%d dir=%s kind=%s", alert.level, alert.dir, alert.kind)
+                usage_sessions.alert_for(session.device, alert.level)  # chỉ cảnh báo đã phát (sau chống làm phiền)
             if debug is not None and size[0]:  # SAU hazard, không chờ gửi; JPEG hỏng (0x0) thì bỏ khung
-                debug({**_det_frame(result, detections, size, bool(sent)), protocol.DEBUG_JPEG: frame})
+                if alert is not None:
+                    alert.levels = result.levels
+                debug({**_det_frame(alert or result, detections, size, alert is not None), protocol.DEBUG_JPEG: frame})
             frames += 1
             total_ms += (time.perf_counter() - started) * 1000
         # "Tắt cảnh báo": báo kính tắt camera live. Không xét `box.closed`: kính vẫn stream nên luồng nhận

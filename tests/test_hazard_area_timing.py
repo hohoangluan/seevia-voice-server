@@ -63,3 +63,58 @@ def test_legacy_anti_still_confirms_in_two_frames():
     anti = hazard.AntiAnnoy(clock=lambda: 10.0)
     assert not anti.step(2)
     assert anti.step(2)
+
+
+def _v2(monkeypatch):
+    monkeypatch.setattr(config, "HAZARD_LOGIC", "area")
+    monkeypatch.setattr(config, "HAZARD_AREA_V2", True)
+    return hazard.make_tracker(), hazard.make_anti()
+
+
+@pytest.mark.parametrize("kind,group", [("car", "vehicle"), ("bench", "static")])
+def test_v2_stationary_object_alerts_once_and_rearms_after_absence(monkeypatch, kind, group):
+    tracker, anti = _v2(monkeypatch)
+    obj = hazard.Detection(kind, group, 0.9, (0.25, 0.1, 0.75, 0.85))
+    results = [anti.decide(tracker.assess([obj], n / 8)) for n in range(240)]
+    assert [r.level for r in results if r] == [2]
+    assert anti.decide(tracker.assess([], 30)) is None
+    assert anti.decide(tracker.assess([obj], 30.5)) is None
+    assert anti.decide(tracker.assess([], 30.625)) is None
+    assert anti.decide(tracker.assess([obj], 32.625)) is None
+    assert anti.decide(tracker.assess([obj], 32.75)).level == 2
+
+
+def test_v2_stationary_winner_does_not_mask_second_track(monkeypatch):
+    tracker, anti = _v2(monkeypatch)
+    large = hazard.Detection("car", "vehicle", 0.95, (0.12, 0.0, 0.82, 0.7))
+    other = hazard.Detection("car", "vehicle", 0.9, (0.38, 0.75, 0.64, 1.0))
+    assert anti.decide(tracker.assess([large], 0)).level == 3
+    assert anti.decide(tracker.assess([large, other], 0.125)) is None
+    alert = anti.decide(tracker.assess([other, large], 0.25))
+    assert alert.level == 2
+
+
+@pytest.mark.parametrize("fps", [5, 8])
+@pytest.mark.parametrize("kind,group", [("motorbike", "vehicle"), ("person", "person")])
+def test_v2_closing_object_immediately_escalates(monkeypatch, fps, kind, group):
+    tracker, anti = _v2(monkeypatch)
+    start = hazard.Detection(kind, group, 0.9, (0.39, 0.32, 0.61, 0.84))
+    near = hazard.Detection(kind, group, 0.9, (0.36, 0.26, 0.64, 0.90))
+    assert anti.decide(tracker.assess([start], 0)) is None
+    assert anti.decide(tracker.assess([near], 1 / fps)).level == 3
+
+
+def test_v2_vehicle_score_floor_and_static_level(monkeypatch):
+    tracker, anti = _v2(monkeypatch)
+    low = hazard.Detection("car", "vehicle", 0.54, (0.05, 0, 0.95, 1))
+    bench = hazard.Detection("bench", "static", 0.99, low.box)
+    assert tracker.assess([low, bench], 0).levels == [0, 2]
+    assert anti.decide(tracker.assess([low, bench], 0.125)).kind == "bench"
+
+
+def test_v2_slow_growth_of_parked_car_beside_path_stays_below_alert(monkeypatch):
+    tracker, anti = _v2(monkeypatch)
+    for n in range(8):
+        width = 0.15 + n * 0.01
+        car = hazard.Detection("car", "vehicle", 0.9, (0.57, 0.15, 0.57 + width, 0.75))
+        assert anti.decide(tracker.assess([car], n / 8)) is None

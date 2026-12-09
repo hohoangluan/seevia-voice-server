@@ -540,8 +540,14 @@ OCR_CAPTURE_WAIT_S = float(get("OCR_CAPTURE_WAIT_S", "12"))
 # "auto" = PP-OCR det (ONNX, `TEXT_DET_MODEL_PATH`) nếu có file, không thì bộ dò hình thái OpenCV.
 TEXT_DETECTOR = get("TEXT_DETECTOR", "auto")
 
-# Hazard (§11). File ONNX YOLO; trống/thiếu file thì làn C không có detector.
-HAZARD_MODEL_PATH = get("HAZARD_MODEL_PATH", os.path.join(_ROOT, "models", "hazard", "yolo11n.onnx"))
+# Hazard (§11). Mỗi profile chọn trọng số và bộ nhãn tương ứng.
+HAZARD_MODEL_PROFILE = get("HAZARD_MODEL_PROFILE", "coco")
+_HAZARD_MODEL_FILES = {"coco": "yolo11n.onnx", "obstacle": "ft_11s_last_320.onnx"}
+if HAZARD_MODEL_PROFILE not in _HAZARD_MODEL_FILES:
+    raise ValueError("HAZARD_MODEL_PROFILE phải là coco hoặc obstacle")
+HAZARD_MODEL_PATH = get(
+    "HAZARD_MODEL_PATH", os.path.join(_ROOT, "models", "hazard", _HAZARD_MODEL_FILES[HAZARD_MODEL_PROFILE]),
+)
 HAZARD_IMGSZ = int(get("HAZARD_IMGSZ", "320"))
 HAZARD_MIN_SCORE = float(get("HAZARD_MIN_SCORE", "0.35"))
 HAZARD_NUM_THREADS = int(get("HAZARD_NUM_THREADS", "4"))
@@ -552,10 +558,18 @@ HAZARD_MIN_LEVEL = int(get("HAZARD_MIN_LEVEL", "2"))
 # Logic hazard: "area" = luật diện tích hộp (hành vi cũ, mặc định); "predict" = ước lượng khoảng cách +
 # dự đoán quỹ đạo, xếp mức theo thời gian tới hành lang (TTE). Chỉ bật bằng env.
 HAZARD_LOGIC = get("HAZARD_LOGIC", "area")
+# Luật area theo từng vật. Đặt 0 để quay về luật area cũ.
+HAZARD_AREA_V2 = get("HAZARD_AREA_V2", "0") == "1"
+HAZARD_VEHICLE_MIN_SCORE = float(get("HAZARD_VEHICLE_MIN_SCORE", "0.55"))
 # Luật area: khoảng nhìn lại diện tích và thời gian xác nhận cùng mức (ms).
 HAZARD_APPROACH_MS = float(get("HAZARD_APPROACH_MS", "125"))
 HAZARD_CONFIRM_MS = float(get("HAZARD_CONFIRM_MS", "130"))
-# Camera danh nghĩa của kính (QVGA 320x240): góc nhìn ngang và độ cao so với mặt đất.
+# VGA cho nav chỉ bật khi firmware đã phân biệt mode với size.
+HAZARD_CAM_SIZE = get("HAZARD_CAM_SIZE", "qvga")
+HAZARD_CAM_FPS = int(get("HAZARD_CAM_FPS", "8"))
+if HAZARD_CAM_SIZE not in ("qvga", "vga") or HAZARD_CAM_FPS not in (5, 8):
+    raise ValueError("HAZARD_CAM_SIZE phải là qvga hoặc vga, HAZARD_CAM_FPS phải là 5 hoặc 8")
+# Camera danh nghĩa của kính: góc nhìn ngang và độ cao so với mặt đất.
 HAZARD_CAM_HFOV_DEG = float(get("HAZARD_CAM_HFOV_DEG", "66.0"))
 HAZARD_CAM_HEIGHT_M = float(get("HAZARD_CAM_HEIGHT_M", "1.6"))
 # Hành lang nguy hiểm tính theo TÂM vật (khớp nhãn C1b): Z < DANGER_Z và |X| < LANE_HALF.

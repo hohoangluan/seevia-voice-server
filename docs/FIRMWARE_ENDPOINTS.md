@@ -165,7 +165,7 @@ Live chạy **trên chính socket này**, bật sau `reply_end` của lượt c�
 
 | Khung | Ý nghĩa |
 |---|---|
-| `{"t":"cam","size":"vga","fps":5,"quality":12}` | đặt camera (OCR: vga 5 fps; nav: `qvga` 8 fps, quality 15) rồi gửi `0x04` liên tục |
+| `{"t":"cam","size":"vga","fps":5,"quality":12,"mode":"ocr"}` | đặt camera (OCR: vga 5 fps; nav: `qvga` 8 fps, quality 15) rồi gửi `0x04` liên tục |
 | `{"t":"capture","size":"uxga"}` | chụp **một** ảnh theo `size`, gửi lại bằng `0x04` (quy tắc ở mục 6.1) |
 | `{"t":"cue","id":"look_left"}` | phát clip cue từ flash (OCR: hướng dẫn căn chữ) |
 | `{"t":"hazard","level":2,"dir":"left","kind":"car"}` | cảnh báo vật cản. `level` 1–3; `dir` `left`/`center`/`right`; `kind` là tên lớp vật: `person`, `bicycle`, `car`, `motorbike`, `bus`, `truck`, `dog`, `traffic_light`, `hydrant`, `stop_sign`, `parking_meter`, `bench`, `chair`, `plant`. Theo spec: phát `hazard_<level>`; mức >= 2 thêm `dir_*`, mức 3 thêm `stop_now` (clip có sẵn, mục 7). Server đã chống làm phiền; kính phát mọi khung nhận được. |
@@ -190,6 +190,12 @@ chỉ kết thúc khi `end` (người dùng nói/bấm dừng chỉ đường, `
 **OCR live thì bị lượt mới huỷ** (dừng gửi `0x04` khi bấm nút hoặc khi nhận `end`). OCR mở giữa lúc đang chỉ đường **tạm thay** nav
 (kính chỉ có một phiên live); OCR xong server tự dựng lại nav (kính nhận lại `cam` của nav).
 
+`cam.mode` nhận `nav` hoặc `ocr`. Firmware hỗ trợ trường này dùng `mode` để chọn vòng đời live và
+chính sách nút bấm, còn `size` chỉ dùng để đặt cỡ cảm biến. Khi server cũ thiếu `mode`, firmware
+giữ suy luận cũ từ trạng thái reply và kích thước. VH mặc định giữ `qvga`/8 fps/q15 cho nav để tương thích
+firmware hiện tại. Sau khi nạp firmware hiểu `mode`, có thể chọn `HAZARD_CAM_SIZE=vga` (q12),
+`HAZARD_CAM_FPS=5` hoặc `8`. OCR giữ VGA/5 fps/q12.
+
 Chuỗi mẫu:
 
 ```
@@ -203,7 +209,7 @@ server reply(t45, đọc lại "Đang gọi cho Nam.") ; 0x02... ; reply_end   .
 server {"t":"reply","turn":"result-9f1c...",...} ; 0x02... ; {"t":"reply_end","turn":"result-9f1c..."}   (server chủ động)
 
 -- OCR live --
-server reply(live:"ocr", cues:["ocr_start"]) ; reply_end ; {"t":"cam","size":"vga","fps":5,"quality":12}
+server reply(live:"ocr", cues:["ocr_start"]) ; reply_end ; {"t":"cam","size":"vga","fps":5,"quality":12,"mode":"ocr"}
 kính   0x04 <JPEG>...   server {"t":"cue","id":"look_left"} ... {"t":"capture","size":"uxga"}   kính 0x04 <UXGA>
 server 0x02... (đọc nội dung) ; {"t":"end"}
 
@@ -212,13 +218,13 @@ kính   {"t":"turn_start",...} ; 0x01 <JPEG UXGA buffer> ; 0x03 <ADPCM>... ; {"t
 server {"t":"reply","turn":"t50","cues":[],"live":null,"audio":{...}} ; 0x02... ("50 nghìn đồng.") ; {"t":"reply_end","turn":"t50"}
 
 -- đọc tiền — đọc lại (không chắc, ~50 %): một câu hướng dẫn rồi đọc lại đúng MỘT lần --
-server reply(live:"ocr", cues:[]) ; 0x02... ("Lùi ra xa một chút, để cả tờ tiền nằm giữa." | "Giữ yên tay." | "Đưa tờ tiền lại gần hơn một chút.") ; reply_end ; {"t":"cam","size":"vga","fps":5,"quality":12}
+server reply(live:"ocr", cues:[]) ; 0x02... ("Lùi ra xa một chút, để cả tờ tiền nằm giữa." | "Giữ yên tay." | "Đưa tờ tiền lại gần hơn một chút.") ; reply_end ; {"t":"cam","size":"vga","fps":5,"quality":12,"mode":"ocr"}
 kính   0x04 <VGA>...   (server bỏ khung trong MONEY_RETRY_SETTLE_S = 1,0 s đầu; lấy khung đầu tiên sau đó đủ nét, hết 3,0 s thì khung nét nhất; không có khung nào thì nói "vẫn chưa đọc chắc")
 server 0x02... ("50 nghìn đồng." | "Tôi vẫn chưa đọc chắc được tờ này.") ; {"t":"end"}
 (lượt mới/`turn_start`/socket đóng: huỷ như OCR live. Đang chỉ đường: live này tạm thay nav, xong server dựng lại nav. Không có WS (`/process`): chỉ nói câu hướng dẫn, không live.)
 
 -- nav --
-server reply(live:"nav", cues:["nav_alert_on"]) ; reply_end ; {"t":"cam","size":"qvga","fps":8,"quality":15}
+server reply(live:"nav", cues:["nav_alert_on"]) ; reply_end ; {"t":"cam","size":"qvga","fps":8,"quality":15,"mode":"nav"}
 kính   0x04 <JPEG>...   server {"t":"hazard","level":2,"dir":"left","kind":"car"}
 kính   (bấm nút hỏi giờ: turn_start mới, nav vẫn chạy, hazard vẫn tới)   server {"t":"end"} khi người dùng dừng
 ```
@@ -428,7 +434,7 @@ Cần **token riêng** của kính: báo tin/cuộc gọi đến chỉ tới đ�
 
 ### 17.2 Chỉ đường tự bật cảnh báo vật cản (`NAV_AUTO_ALERT=1`)
 
-"Chỉ đường đến …" thành công (điện thoại báo `navigation_state=navigating`) thì server tự bật live nav: kính nhận `{"t":"cam","size":"qvga","fps":8,"quality":15}` rồi
+"Chỉ đường đến …" thành công (điện thoại báo `navigation_state=navigating`) thì server tự bật live nav: kính nhận `{"t":"cam","size":"qvga","fps":8,"quality":15,"mode":"nav"}` rồi
 gửi khung `0x04` như cảnh báo vật cản thường (mục 6); câu "Đã bật cảnh báo vật cản." được đọc sau lời báo kết quả chỉ đường. "Dừng chỉ đường" (hoặc bấm nút không nói khi đang chỉ
 đường) thì server gửi `{"t":"end"}`. Hai khung này đến **không kèm lượt nói nào của kính**; firmware làm theo `cam`/`end` bất kể trạng thái. Google Maps không báo "đã tới nơi" về server nên cảnh báo chạy tới khi người dùng
 dừng chỉ đường.

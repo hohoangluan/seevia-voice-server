@@ -1,0 +1,22 @@
+{
+  "0": ["stop_sign", "static"],
+  "1": ["person", "person"],
+  "2": ["bicycle", "vehicle"],
+  "3": ["bus", "vehicle"],
+  "4": ["truck", "vehicle"],
+  "5": ["car", "vehicle"],
+  "6": ["motorbike", "vehicle"],
+  "7": ["reflective_cone", "static"],
+  "8": ["ashcan", "static"],
+  "9": ["warning_column", "static"],
+  "10": ["spherical_roadblock", "static"],
+  "11": ["pole", "static"],
+  "12": ["dog", "person"],
+  "13": ["tricycle", "vehicle"],
+  "14": ["fire_hydrant", "static"],
+  "15": ["chair", "static"],
+  "16": ["bench", "static"],
+  "17": ["plant", "static"],
+  "18": ["traffic_light", "static"],
+  "19": ["parking_meter", "static"]
+}

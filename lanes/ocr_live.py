@@ -323,7 +323,7 @@ async def _money_retry(ws: WebSocket, box: _Mailbox, session: LiveSession) -> bo
     dùng chỉnh tay, lấy khung đầu tiên đủ nét (độ nét >= MONEY_BLUR_HINT); hết MONEY_RETRY_TIMEOUT_S thì khung nét nhất
     đã thấy; không có khung nào thì nói "vẫn chưa đọc chắc". Không bao giờ đọc lần thứ hai (người khiếm thị không kẹt vòng lặp).
     Trả True khi đã nói được mệnh giá, False khi "vẫn chưa đọc chắc", None khi phiên đóng trước khi nói xong."""
-    await ws.send_text(protocol.cam("vga", 5))
+    await ws.send_text(protocol.cam("vga", 5, mode="ocr"))
     # Đồng hồ tính từ SAU khi gửi `cam` (gửi chậm không được ăn vào thời gian chỉnh tay / hạn đọc).
     started = time.monotonic()
     settle_end, deadline = started + config.MONEY_RETRY_SETTLE_S, started + config.MONEY_RETRY_TIMEOUT_S
@@ -519,7 +519,7 @@ async def run(ws: WebSocket, session: LiveSession) -> None:
         det = text_align.detector()
         started = time.monotonic()
         deadline = started + config.OCR_ALIGN_TIMEOUT_S
-        await ws.send_text(protocol.cam("vga", 5))
+        await ws.send_text(protocol.cam("vga", 5, mode="ocr"))
         recovery_deadline = time.monotonic() + _FRAME_RECOVERY_S
         capture_sent = False
         capture_started = 0.0

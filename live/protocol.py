@@ -1,6 +1,7 @@
 """Khung lệnh `WS /v2/live` (§5.3). Kính chỉ làm đúng lệnh vừa nhận."""
 
 import json
+from typing import Literal
 
 FRAME_JPEG = 0x01  # kính -> server: 0x01 + JPEG
 FRAME_AUDIO = 0x02  # server -> kính: 0x02 + khối ADPCM
@@ -9,8 +10,8 @@ FRAME_AUDIO = 0x02  # server -> kính: 0x02 + khối ADPCM
 DEBUG_JPEG = "_jpeg"
 
 
-def cam(size: str, fps: int, quality: int = 12) -> str:
-    return json.dumps({"t": "cam", "size": size, "fps": fps, "quality": quality})
+def cam(size: str, fps: int, quality: int = 12, *, mode: Literal["nav", "ocr"]) -> str:
+    return json.dumps({"t": "cam", "size": size, "fps": fps, "quality": quality, "mode": mode})
 
 
 def capture(size: str = "uxga") -> str:

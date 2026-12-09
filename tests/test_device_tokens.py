@@ -72,11 +72,12 @@ def test_token_of_other_device_rejected(per_device_tokens, world):  # noqa: F811
     from live.session import sessions
 
     live = sessions.create("dev-a", "nav")
-    with pytest.raises(WebSocketDisconnect) as exc:
-        with client.websocket_connect(f"/v2/live?token={live.token}",
-                                      headers={"x-device-token": TOK_B, "x-device-id": "dev-a"}):
-            pass
-    assert exc.value.code == 4401
+    for headers in ({"x-device-token": TOK_B, "x-device-id": "dev-a"}, {"x-device-token": TOK_B}):
+        with client.websocket_connect(f"/v2/live?token={live.token}", headers=headers) as ws:
+            with pytest.raises(WebSocketDisconnect) as exc:
+                ws.receive_text()
+            assert exc.value.code == 4401
+    assert sessions.claim(live.token, device="dev-a") is live
 
 
 def test_shared_token_off_rejects_shared(per_device_tokens, monkeypatch):

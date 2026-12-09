@@ -279,7 +279,7 @@ hàng gửi của kính, không phải server xử lý. `mức` rất thấp (rm
 | `POST /process` | **đường cũ**: multipart `audio` (+ `image` tuỳ chọn), trả audio stream, luôn 200 (lỗi cũng thành câu nói). Chạy chung pipeline v2 (`single_shot`: OCR đọc thẳng ảnh, chỉ đường chỉ gửi lộ trình về điện thoại, không có live). Hợp đồng chi tiết: `docs/HUONG_DAN_SERVER.md` | 401, 413 (trước khi parse), 429, 503 |
 | `POST /v2/image` | ảnh lượt (header `X-Turn-Id`, `X-Device-Id`), 204 | 401, 413, 429, 503 |
 | `POST /v2/turn` | audio ADPCM chunked, trả audio; header `X-Cue`, `X-Live`, `X-Live-Token`; kính khai `X-Cue-Version` | 401, 429, 503 |
-| `WS /v2/live` | live theo token một lần (`X-Live-Token`) cho kính dùng HTTP | sai/thiếu token: **bắt tay bị từ chối, HTTP 403** (server đóng trước `accept`, không có mã 4401; đo E2E 09/12) |
+| `WS /v2/live` | live theo token một lần (`X-Live-Token`) cho kính dùng HTTP | sai/thiếu token kính hoặc token phiên: **bắt tay thành công rồi đóng WS 4401** |
 | `GET /health` | kiểm sống, **không cần token** | |
 
 Các đường HTTP là dự phòng; không có kênh đẩy `result-*`, không có `played`.

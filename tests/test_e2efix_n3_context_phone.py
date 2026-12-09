@@ -250,20 +250,50 @@ def test_current_image_has_priority_over_past_description():
     assert "ảnh hiện tại" in content[-1]["text"].lower()
 
 
-def test_image_followup_uses_description_from_latest_image(glasses, monkeypatch):
+def test_image_followup_reuses_only_latest_image_in_same_conversation(glasses, monkeypatch):
+    import base64
+
+    from pipeline.image_buffer import image_buffer
+
+    device, submit, _ = glasses
+    seen = []
+
+    async def stream(messages, **kwargs):
+        image = messages[-1]["content"][0]["image_url"]["url"]
+        seen.append(base64.b64decode(image.split(",", 1)[1]))
+        yield "Có một hình vuông."
+
+    monkeypatch.setattr(llm, "stream_chat", stream)
+    monkeypatch.setattr(final_router.image_quality, "reject_reason", lambda *args: None)
+    monkeypatch.setattr(config, "IMAGE_WAIT_S", 0)
+
+    async def run():
+        image_buffer.put(device, str(pending_action.generation(device) + 1), b"anh-cu")
+        await submit("Mô tả cảnh.", "space")
+        follow, _ = await submit("Còn gì nữa không?", "chat")
+        assert follow.intent == "ask" and follow.lane == "A"
+        assert seen == [b"anh-cu", b"anh-cu"]
+        image_buffer.put(device, str(pending_action.generation(device) + 1), b"anh-moi")
+        await submit("Còn hình bên phải?", "ask")
+        await submit("Nó ở bên nào?", "ask")
+        assert seen[-2:] == [b"anh-moi", b"anh-moi"]
+        monkeypatch.setattr(config, "CHAT_HISTORY_TTL_SECONDS", 0)
+        expired, _ = await submit("Nó ở bên nào?", "ask")
+        assert expired.cues == ["no_image"]
+        assert len(seen) == 4
+
+    asyncio.run(run())
+
+
+def test_image_followup_can_use_description_from_older_text_only_history(glasses, monkeypatch):
     device, submit, _ = glasses
 
-    async def stream(messages):
-        history = " ".join(msg["content"] for msg in messages[1:])
-        if "Phòng học" in history:
-            yield "Có bàn học."
-        elif "Hình vuông" in history:
-            yield "Hình vuông ở bên trái."
-        else:
-            yield "Chưa rõ."
+    async def stream(messages, **kwargs):
+        assert messages[-2]["content"] == "Hình vuông ở bên trái."
+        assert isinstance(messages[-1]["content"], str)
+        yield "Hình vuông ở bên trái."
 
     book = conversation.ledger(device)
-    book.append(conversation.Turn(time.monotonic(), "space", "A", "Mô tả cảnh.", "Phòng học."))
     book.append(conversation.Turn(time.monotonic(), "find", "A", "Vật nào bên trái?", "Hình vuông ở bên trái."))
     monkeypatch.setattr(llm, "stream_chat", stream)
     _, spoken = asyncio.run(submit("Còn gì nữa không?", "space"))
@@ -274,7 +304,7 @@ def test_unanswered_turn_breaks_old_topic(glasses, monkeypatch):
     device, submit, _ = glasses
     prompts = []
 
-    async def stream(messages):
+    async def stream(messages, **kwargs):
         prompts.append(messages)
         yield "Tokyo nổi tiếng với tháp Tokyo."
 

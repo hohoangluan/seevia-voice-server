@@ -1,4 +1,4 @@
-"""Sổ hội thoại trong RAM, theo kính. Không lưu ảnh hay ghi nội dung ra log."""
+"""Sổ hội thoại trong RAM theo kính, giữ tối đa một ảnh vision gần nhất."""
 
 import contextvars
 import json
@@ -60,6 +60,7 @@ class Ledger:
         self._turns: deque[Turn] = deque()
         self._tokens = 0
         self._expiry: threading.Timer | None = None
+        self._image: tuple[float, bytes] | None = None
 
     def _retire(self) -> None:
         if self._expiry is not None:
@@ -67,11 +68,19 @@ class Ledger:
             self._expiry = None
         self._turns.clear()
         self._tokens = 0
+        self._image = None
         if _ledgers.get(self.device) is self:
             del _ledgers[self.device]
 
     def _remaining(self) -> float:
         return self._turns[-1].t + config.CHAT_HISTORY_TTL_SECONDS - time.monotonic()
+
+    def _image_remaining(self) -> float:
+        return self._image[0] + min(600, config.CHAT_HISTORY_TTL_SECONDS) - time.monotonic()
+
+    def _prune_image(self) -> None:
+        if self._image is not None and self._image_remaining() <= 0:
+            self._image = None
 
     def _expire(self) -> None:
         with _lock:
@@ -81,6 +90,9 @@ class Ledger:
             if remaining <= 0:
                 self._retire()
             else:
+                self._prune_image()
+                if self._image is not None:
+                    remaining = min(remaining, self._image_remaining())
                 self._schedule(remaining)
 
     def _schedule(self, delay: float) -> None:
@@ -100,15 +112,27 @@ class Ledger:
                 self._retire()
             return tuple(self._turns)
 
-    def append(self, turn: Turn) -> None:
+    def append(self, turn: Turn, *, image: tuple[float, bytes] | None = None) -> None:
         with _lock:
             if _ledgers.get(self.device) is not self:
                 return  # Phiên cũ hoặc sổ đã hết hạn trong lúc đợi kết quả.
             self._turns.append(turn)
             self._tokens += turn.tokens
             self._trim()
+            if image is not None:
+                self._image = image
+                self._prune_image()
             if self._expiry is None and self._turns:
-                self._schedule(self._remaining())
+                remaining = self._remaining()
+                if self._image is not None:
+                    remaining = min(remaining, self._image_remaining())
+                self._schedule(remaining)
+
+    def latest_image(self) -> bytes | None:
+        with _lock:
+            self.turns()
+            self._prune_image()
+            return self._image[1] if self._image is not None else None
 
     def replace(self, old: Turn, new: Turn) -> None:
         with _lock:
@@ -138,6 +162,12 @@ def reset(device: str) -> None:
             _ledgers[device]._retire()
 
 
+def forget_image(device: str) -> None:
+    with _lock:
+        if device in _ledgers:
+            _ledgers[device]._image = None
+
+
 def reset_all() -> None:
     with _lock:
         for item in list(_ledgers.values()):
@@ -160,6 +190,7 @@ class Capture:
         self._resolution: tuple[str, str, bool] | None = None
         self._params = ""
         self._status = ""
+        self.image: tuple[float, bytes] | None = None
         self._action = PhoneAction(book)
         self._question_actions: dict[str, PhoneAction] = {}
 
@@ -218,7 +249,8 @@ class Capture:
             if self._turn is not None:
                 return
             self._turn = self._make_turn(time.monotonic(), intent, lane, text.strip()[:4500])
-            self.book.append(self._turn)
+            self.book.append(self._turn, image=self.image if self._turn.status == "success" else None)
+            self.image = None
 
     def _make_turn(self, stamp: float, intent: str, lane: str, reply: str) -> Turn:
         text, status, spoken = self._resolution or ("", self._status, False)

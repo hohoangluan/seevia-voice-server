@@ -51,13 +51,14 @@ class SessionManager:
         for token in [t for t, s in self._pending.items() if now - s.created_at > config.LIVE_TOKEN_TTL_S]:
             del self._pending[token]
 
-    def claim(self, token: str) -> LiveSession | None:
+    def claim(self, token: str, *, device: str | None = None) -> LiveSession | None:
         """Dùng token đúng một lần; mở phiên mới thì đóng phiên cũ của kính đó."""
         with self._lock:
             self._prune()
-            session = self._pending.pop(token, None)
-            if session is None:
+            session = self._pending.get(token)
+            if session is None or (device is not None and session.device != device):
                 return None
+            del self._pending[token]
             old = self._active.get(session.device)
             if old is not None:
                 old.closed.set()

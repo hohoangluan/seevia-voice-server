@@ -37,6 +37,8 @@ _SUMMARIZE = prompts._COMMON + (
 )
 NO_TEXT = "Không thấy chữ nào đọc được."
 _NO_TEXT = NO_TEXT
+_NO_TEXT_EARLY_S = 4.0
+_NO_TEXT_MAX_FRAME_GAP_S = 1.0
 # Nói SAU câu trả lời khi có chữ số model đọc kém chắc (xác suất token < OCR_DIGIT_HEDGE_PROB).
 # Đo dev 2026-10-21 (SROIE + ViTextVQA, 424 câu có số): AUROC 0,82; τ 0,9 bắt ~1/3 số đọc sai, gắn
 # cảnh báo cho ~5 % câu — vẫn đọc số (không mất câu đúng), chỉ báo người mù nên kiểm lại.
@@ -56,7 +58,7 @@ CONF_TAIL = (
     "Ảnh không có con số nào thì không thêm dòng này."
 )
 _CONF_RE = re.compile(r"\[\[[^\d\]]*(\d{1,3})")
-STATIC_SPEECH: tuple[str, ...] = (EXIT_READ, EXIT_MONEY, READ_FAILED)
+STATIC_SPEECH: tuple[str, ...] = (EXIT_READ, EXIT_MONEY, READ_FAILED, NO_TEXT)
 _FRAME_RECOVERY_S = 2.0
 
 def last_text(device: str) -> str | None:
@@ -233,9 +235,11 @@ class _Mailbox:
     def __init__(self) -> None:
         self.frame: bytes | None = None
         self.received_at = 0.0  # lúc `put` khung đang giữ
+        self.stream_since = 0.0
         self.frame_w = 0        # bề rộng khung đang giữ (chỉ biết khi đang chờ ảnh `capture`)
         self.want_width = 0     # > 0: đang chờ ảnh nét rộng >= số này (xem `expect`)
         self.taken_at = 0.0     # lúc NHẬN của khung `take` vừa trả (khác lúc xử lý khi vòng lặp bận)
+        self.taken_stream_since = 0.0
         self.event = asyncio.Event()
         self.closed = False        # luồng nhận đã dừng (kính ngắt HOẶC phiên đóng)
         self.disconnected = False  # chỉ khi kính ngắt: khi đó không gửi gì nữa
@@ -250,7 +254,10 @@ class _Mailbox:
             return  # ảnh nét đang chờ lấy: khung live nhỏ không được đè
         self.frame = frame
         self.frame_w = width
-        self.received_at = time.monotonic()
+        now = time.monotonic()
+        if not self.received_at or now - self.received_at > _NO_TEXT_MAX_FRAME_GAP_S:
+            self.stream_since = now
+        self.received_at = now
         self.event.set()
 
     async def ready(self, timeout: float) -> bool:
@@ -265,6 +272,7 @@ class _Mailbox:
         self.event.clear()
         frame, self.frame, self.frame_w = self.frame, None, 0
         self.taken_at = self.received_at
+        self.taken_stream_since = self.stream_since
         return frame
 
     async def take(self, timeout: float) -> bytes | None:
@@ -454,11 +462,14 @@ async def _usable_image(*images: bytes | None) -> tuple[bytes | None, str | None
     return None, first_reason
 
 
-async def _finish_read(ws, box, session, image, reason, mode, attempt_id, outcome, *, announce_exit=False) -> None:
+async def _finish_read(ws, box, session, image, reason, mode, attempt_id, outcome, *,
+                       announce_exit=False, no_text_announced=False) -> None:
     try:
         if box.closed or session.closed.is_set():
             return
-        if reason is not None:
+        if no_text_announced:
+            outcome.update(status="failed", error_code="NO_TEXT")
+        elif reason is not None:
             outcome.update(status="rejected_image", error_code=image_quality.reason_code(reason), keeps_open=True)
             await speak_ws(ws, [reason])
         elif image is None:
@@ -515,6 +526,8 @@ async def run(ws: WebSocket, session: LiveSession) -> None:
         capture_deadline = 0.0
         hi_res: bytes | None = None
         seen_text = False       # đã có khung nào thấy chữ chưa (hết trần mà chưa thấy thì xin UXGA cũng vô ích)
+        blank_since = None
+        no_text_announced = False
         min_width = 1000        # khung rộng từ đây coi là ảnh `capture`; đặt lại theo cỡ thật khi xin chụp
         last_size = text_align.CAPTURE_SIZES[-1][0]
         while not box.closed and not session.closed.is_set():
@@ -547,6 +560,7 @@ async def run(ws: WebSocket, session: LiveSession) -> None:
                 continue
             decoded = await asyncio.to_thread(text_align.decode_gray, frame)
             if decoded is None:
+                blank_since = None
                 continue
             gray, native_w = decoded
             boxes = await asyncio.to_thread(det.detect, gray)
@@ -559,6 +573,17 @@ async def run(ws: WebSocket, session: LiveSession) -> None:
             if boxes:
                 seen_text = True
                 last_size = capture_size_for(boxes, gray.shape[1], gray.shape[0], native_w)
+            elif not seen_text and not no_text_announced and fallback_reason is None:
+                # Phản hồi sớm khi camera vẫn đều đặn gửi khung kiểm được.
+                # Một khung trống rồi mất tín hiệu không phải bằng chứng không có chữ.
+                at = box.taken_at
+                if blank_since is None or blank_since < box.taken_stream_since:
+                    blank_since = at
+                if at - blank_since >= _NO_TEXT_EARLY_S:
+                    no_text_announced = True
+                    logger.info("OCR live: %.1fs khung liên tục không thấy chữ", at - blank_since)
+                    await speak_ws(ws, [NO_TEXT])
+                    # Người dùng còn có thể hướng kính sang chữ trong thời gian căn khung còn lại.
             action = aligner.step_gray(gray, boxes)
             if debug is not None:
                 debug({"t": "ocr", "w": gray.shape[1], "h": gray.shape[0],
@@ -580,6 +605,10 @@ async def run(ws: WebSocket, session: LiveSession) -> None:
                 await ws.send_text(protocol.capture(last_size))
 
         box.expect(0)
+        if no_text_announced and not seen_text and hi_res is None and session.params.get("fallback_no_text"):
+            await _finish_read(ws, box, session, None, None, mode, attempt_id, outcome,
+                               announce_exit=True, no_text_announced=True)
+            return
         image = pick_image(hi_res, fallback, best_vga)
         if box.closed or session.closed.is_set():
             return

@@ -156,6 +156,7 @@ _STOP_WITHOUT_OBJECT = re.compile(r"(?:tắt|dừng|ngừng)(?: (?:lại|ngay))?
 _ALERT_CHOICE_OFF = re.compile(r"(?:tắt|tắc|tất|tát|tạt|tặc|ngắt|dừng|ngừng|thôi|không|đừng)(?: \w+){0,3}")
 _ALERT_CHOICE_ON = re.compile(r"(?:bật|bậc|bạt|bặt|bất|bắt|bịt|mất|mát|mật|một|mở|phát|luật|vật)(?: \w+){0,3}")
 _REPEAT_OCR = re.compile(r"^(?:(?:bạn|hãy|xin)\s+)?(?:nhắc|lặp|đọc) lại\b", re.IGNORECASE)
+_CONTINUE_SCENE = re.compile(r"(?:còn gì nữa(?: không)?|mô tả thêm|nói thêm)[.!?…]*", re.IGNORECASE)
 _OCR_INFERENCE = re.compile(
     r"^(?:(?:hãy|xin|giúp tôi) )?(?:nhân (?:đôi|ba|với|cho|\d)|cộng(?: thêm| với)?|"
     r"trừ(?: đi| bớt)?|chia (?:đôi|ba|cho)|tính|so sánh)\b"
@@ -262,6 +263,10 @@ async def _lane_a(ctx: TurnContext, d: Decision, text: str) -> Reply:
                 return Reply(speech=[reason], intent=d.intent, lane="A", outcome="rejected_image", keeps_open=True)
             if reason is None:
                 image = await asyncio.to_thread(entry.llm_jpeg)
+                if ctx.capture is not None:
+                    ctx.capture.image = (entry.arrived_at, image)
+        if image is None and use_prior and ctx.capture is not None:
+            image = ctx.capture.book.latest_image()
 
     if d.intent == "chat":
         # Thống kê tỷ lệ cần tra web: mẫu số = lượt chat đã tới bước quyết định này; chủ đề chỉ là nhãn.
@@ -363,6 +368,7 @@ async def _lane_b(ctx: TurnContext, d: Decision, text: str) -> Reply:
     if ctx.single_shot:  # không có WS để hướng dẫn căn khung: đọc thẳng ảnh đã có
         return Reply(speech=_sync(ctx, ocr_live.spoken(entry.jpeg, mode, ctx.device)),
                      intent="ocr", lane="B")
+    fallback_no_text = False
     if config.OCR_ACCEPT_BUFFER:
         task = ctx.prewarmer.assess_buffer()
         plan = await task if task is not None else text_align.ReadPlan("align")
@@ -373,7 +379,7 @@ async def _lane_b(ctx: TurnContext, d: Decision, text: str) -> Reply:
             return Reply(speech=_sync(ctx, ocr_live.spoken(entry.jpeg, mode, ctx.device)),
                          intent="ocr", lane="B")
         if plan.kind == "try":
-            reply = await _try_read(ctx, entry.jpeg, mode)
+            reply, fallback_no_text = await _try_read(ctx, entry.jpeg, mode)
             if reply is not None:
                 return reply
         if plan.kind == "capture" or blurry:
@@ -385,31 +391,33 @@ async def _lane_b(ctx: TurnContext, d: Decision, text: str) -> Reply:
             if blurry:
                 logger.info("làn B: ảnh lượt mờ (tỉ lệ %.1f < %.1f) -> chụp lại một lần", plan.blur, config.OCR_BLUR_RATIO)
             return Reply(live="ocr", live_token=session.token, intent="ocr", lane="B")
-    session = ctx.prewarmer.session("ocr", {"mode": mode, "fallback_jpeg": entry.jpeg})
+    session = ctx.prewarmer.session("ocr", {
+        "mode": mode, "fallback_jpeg": entry.jpeg, "fallback_no_text": fallback_no_text,
+    })
     return Reply(cues=["ocr_start"], live="ocr", live_token=session.token, intent="ocr", lane="B")
 
 
-async def _try_read(ctx: TurnContext, jpeg: bytes, mode: str) -> Reply | None:
+async def _try_read(ctx: TurnContext, jpeg: bytes, mode: str) -> tuple[Reply | None, bool]:
     """Bộ dò chữ không thấy hộp nào trên ảnh lượt nhưng nó bỏ sót ~6 % ảnh có chữ rõ (đo 2026-10-22): đọc thử luôn.
-    Mảnh đầu là "không có chữ" (hoặc lỗi) -> None để vào căn khung; ngược lại giữ mảnh đầu và nói tiếp như đọc thẳng."""
+    Khi vào căn khung, đánh dấu ảnh đã được model xác nhận không có chữ để khỏi gửi lại cùng ảnh."""
     agen = ocr_live.spoken(jpeg, mode, ctx.device)
     try:
         first = await agen.__anext__()
     except StopAsyncIteration:
-        return None
+        return None, False
     except Exception as exc:  # noqa: BLE001 - lỗi mạng/model: để căn khung live thử lại
         logger.warning("làn B: đọc thử lỗi %r -> căn khung", exc)
-        return None
+        return None, False
     if first.strip() == ocr_live.NO_TEXT:
         await agen.aclose()
-        return None
+        return None, True
 
     async def whole() -> AsyncIterator[str]:
         yield first
         async for piece in agen:
             yield piece
 
-    return Reply(speech=_sync(ctx, whole()), intent="ocr", lane="B")
+    return Reply(speech=_sync(ctx, whole()), intent="ocr", lane="B"), False
 
 
 async def _money(ctx: TurnContext, jpeg: bytes) -> Reply:
@@ -812,6 +820,11 @@ async def route(ctx: TurnContext, d: Decision, text: str) -> Reply:
         phone.set_pending_confirm(ctx.device, stop, {})
         logger.info("thiếu động từ khi việc đang chạy: hỏi lại %s", stop)
         return Reply(speech=[phone.ask_confirm(stop, {})], intent=stop, lane=Decision(stop).lane, reprompt=["confirm"])
+    if (d.intent == "chat" and not d.needs_web and conversation.is_followup(d.followup)
+            and _CONTINUE_SCENE.fullmatch(text.strip()) and ctx.capture is not None
+            and ctx.capture.book.latest_image() is not None
+            and conversation.context_for("ask", d.followup, ctx.context_turns)):
+        d = replace(d, intent="ask")
     if (d.intent == "chat" and not d.needs_web and d.source != "keyword-chat"
             and not (d.source in ("model", "model-cache") and d.confidence_known
                      and d.confidence >= 0.5 and hearfix.is_past_narrative(text))):

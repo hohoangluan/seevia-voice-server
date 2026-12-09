@@ -11,6 +11,7 @@ import io
 import json
 from types import SimpleNamespace
 
+import pytest
 from PIL import Image
 
 import config
@@ -319,6 +320,68 @@ def test_no_text_found_still_announces_exit(monkeypatch):
     _frames(box, _wide_jpeg())
     asyncio.run(ocr_live.run(box.ws, box.session))
     assert box.events == [ocr_live._NO_TEXT, EXIT_READ, "end"]
+
+
+def test_ocr_mailbox_preserves_camera_cadence_when_detector_skips_frames(monkeypatch):
+    arrivals = iter((10.0, 10.4, 10.8, 11.2, 13.0))
+    monkeypatch.setattr(ocr_live, "time", SimpleNamespace(monotonic=lambda: next(arrivals)))
+
+    async def run():
+        box = ocr_live._Mailbox()
+        box.put(b"first")
+        assert await box.take(0.1) == b"first"
+        for frame in (b"second", b"third", b"fourth"):
+            box.put(frame)
+        assert await box.take(0.1) == b"fourth"
+        assert box.taken_stream_since == 10.0
+        box.put(b"after-gap")
+        await box.take(0.1)
+        assert box.taken_stream_since == 13.0
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("late_text", [False, True])
+def test_live_ocr_warns_early_and_still_captures_late_text(monkeypatch, late_text):
+    import numpy as np
+
+    monkeypatch.setattr(config, "OCR_ALIGN_TIMEOUT_S", 0.9)
+    monkeypatch.setattr(config, "OCR_GOOD_FRAMES", 1)
+    monkeypatch.setattr(ocr_live, "_NO_TEXT_EARLY_S", 0.25, raising=False)
+    monkeypatch.setattr(ocr_live.image_quality, "lane_b_reject_reason", lambda *_: None)
+    blank, text, captured = b"blank", b"text", b"capture"
+    monkeypatch.setattr(ocr_live, "_jpeg_size", lambda frame: (1600, 1200) if frame == captured else (640, 480))
+    monkeypatch.setattr(ocr_live.text_align, "decode_gray", lambda frame: (np.zeros((480, 640)), 640))
+    calls = 0
+
+    def detect(_):
+        nonlocal calls
+        calls += 1
+        return [(150, 180, 490, 230)] if late_text and calls == 6 else []
+
+    monkeypatch.setattr(ocr_live.text_align, "detector", lambda: SimpleNamespace(detect=detect))
+    box = _Box(monkeypatch, fallback=blank)
+    box.session.params["fallback_no_text"] = True
+
+    async def run():
+        task = asyncio.create_task(ocr_live.run(box.ws, box.session))
+        try:
+            for index in range(8):
+                _frames(box, text if late_text and index == 5 else blank)
+                await asyncio.sleep(0.08)
+                if index == 4:
+                    assert box.events == [ocr_live.NO_TEXT]
+                if any(msg["t"] == "capture" for msg in box.texts):
+                    _frames(box, captured)
+                    break
+            await asyncio.wait_for(task, 0.8)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(run())
+    content = ["Nội dung."] if late_text else []
+    assert box.events == [ocr_live.NO_TEXT, *content, EXIT_READ, "end"]
 
 
 def test_alignment_ceiling_with_no_image_announces_exit(monkeypatch):

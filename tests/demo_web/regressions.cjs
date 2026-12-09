@@ -348,7 +348,7 @@ test("U2: kiểm cỡ crop và byte trước khi gửi capture, kể cả khi ch
   const b = boot("client");
   b.json({ t: "hello_ok", session: "s" });
   async function capture(size) {
-    await b.advance(b.run("performance.now() + CAPTURE_GAP_MS + 1"));
+    await b.advance(b.now.ms + b.run("CAPTURE_GAP_MS"));
     return b.run(`liveTx.capture("${size}")`);
   }
   const drawn = [];
@@ -366,7 +366,7 @@ test("U2: kiểm cỡ crop và byte trước khi gửi capture, kể cả khi ch
   assert.match(text(b, "capture-client"), /XGA.*1024×768.*camera đang tắt/i);
   b.run('media.cam = {}; $("video").videoWidth = 1920; $("video").videoHeight = 720');
   await capture("uxga");
-  assert.match(text(b, "capture-client"), /UXGA.*đã gửi 1600×1200.*960×720.*đã phóng lên/i);
+  assert.match(text(b, "capture-client"), /UXGA.*đã gửi 1600×1200.*camera chỉ có 960×720, đã phóng lên/i);
   assert.deepEqual(drawn, [[1600, 1200]]);
   assert.equal(b.sent.at(-1).type, 4);
   await capture("xga");

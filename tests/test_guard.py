@@ -17,10 +17,10 @@ HTTP_ENDPOINTS = ["/process", "/v2/image", "/v2/turn"]
 @pytest.mark.parametrize("path", HTTP_ENDPOINTS + ["/v2/live"])
 def test_missing_token_401(no_auto_token, path):
     if path == "/v2/live":
-        with pytest.raises(WebSocketDisconnect) as exc:
-            with client.websocket_connect("/v2/live?token=whatever"):
-                pass
-        assert exc.value.code == 4401
+        with client.websocket_connect("/v2/live?token=whatever") as ws:
+            with pytest.raises(WebSocketDisconnect) as exc:
+                ws.receive_text()
+            assert exc.value.code == 4401
         return
     response = client.post(path, content=b"x")
     assert response.status_code == 401

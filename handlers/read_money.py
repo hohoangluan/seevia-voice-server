@@ -87,15 +87,25 @@ ALT_TAIL = (
 _ONES = {"một": 1, "hai": 2, "năm": 5, "mười": 10, "hai mươi": 20, "năm mươi": 50, "một trăm": 100, "hai trăm": 200,
          "năm trăm": 500}
 _SPOKEN = re.compile(r"^(một trăm|hai trăm|năm trăm|hai mươi|năm mươi|một|hai|năm|mười|\d[\d.,]*)\s*(nghìn|ngàn|k)?\s*(đồng)?")
+_CONFIDENCE = re.compile(r"([0-9]{1,3}(?:[.,][0-9]+)?)\s*(%|/\s*(100|1))?")
 
 
-def parse_alt(text: str) -> tuple[str | None, int | None]:
+def _confidence_percent(text: str) -> float | None:
+    match = _CONFIDENCE.fullmatch(text.strip())
+    if match is None:
+        return None
+    value = float(match[1].replace(",", "."))
+    if match[3] == "1":
+        value *= 100
+    return value if 0 <= value <= 100 else None
+
+
+def parse_alt(text: str) -> tuple[str | None, float | None]:
     """(nhãn trong CHOICES hoặc None, độ chắc hoặc None) từ "<nhãn> | <độ chắc>". Model hay viết mệnh giá bằng chữ
     ("Hai trăm đồng") hoặc số có dấu chấm ("50.000 đồng") dù đã dặn: quy về số rồi về nhãn; không nhận ra -> None."""
     head, _, rest = unicodedata.normalize("NFC", text).strip().strip("\"'`*. ").lower().partition("|")
     head = head.strip().strip("\"'`*. ")
-    m = re.search(r"\d{1,3}", rest)
-    conf = int(m.group(0)) if m else None
+    conf = _confidence_percent(rest)
     if head in CHOICES:
         return head, conf
     if head.startswith(UNSURE_LABEL) or re.match(r"không (thấy|đọc|nhìn)( được)? rõ", head):

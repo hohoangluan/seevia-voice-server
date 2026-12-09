@@ -298,6 +298,21 @@ def test_live_rejects_unknown_token(world):
             ws.receive_text()
 
 
+@pytest.mark.parametrize("device_token,live_token", [(None, "valid"), ("wrong", "valid"), ("right", "wrong")])
+def test_live_rejects_after_websocket_upgrade(world, monkeypatch, no_auto_token, device_token, live_token):
+    from starlette.websockets import WebSocketDisconnect
+
+    monkeypatch.setattr(config, "VISIONCARE_DEVICE_CLIENT_TOKEN", "right")
+    session = sessions.create("aa:bb", "nav")
+    token = session.token if live_token == "valid" else live_token
+    headers = {"X-Device-Token": device_token} if device_token is not None else {}
+    with client.websocket_connect(f"/v2/live?token={token}", headers=headers) as ws:
+        with pytest.raises(WebSocketDisconnect) as closed:
+            ws.receive_text()
+        assert closed.value.code == 4401
+    assert sessions.claim(session.token) is session
+
+
 def test_nav_live_sends_hazard_for_close_vehicle(world, monkeypatch):
     class FakeYolo:
         def detect(self, bgr):

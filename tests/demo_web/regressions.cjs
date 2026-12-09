@@ -347,7 +347,10 @@ test("U9: quá cỡ và lỗi liên tiếp giải phóng nút, hiện thông bá
 test("U2: kiểm cỡ crop và byte trước khi gửi capture, kể cả khi chưa có cam", async () => {
   const b = boot("client");
   b.json({ t: "hello_ok", session: "s" });
-  function capture(size) { return b.run(`liveTx.capture("${size}")`); }
+  async function capture(size) {
+    await b.advance(b.run("performance.now() + CAPTURE_GAP_MS + 1"));
+    return b.run(`liveTx.capture("${size}")`);
+  }
   const drawn = [];
   let jpegBytes = 4096;
   const make = b.document.createElement;

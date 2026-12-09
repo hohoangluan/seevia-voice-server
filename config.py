@@ -599,10 +599,13 @@ TEXT_DET_MODEL_PATH = get(
 )
 # TTS: "auto" = CUDA (PyTorch) nếu có GPU, không thì ONNX/CPU. Số đo trong pipeline/tts.py.
 TTS_DEVICE = get("TTS_DEVICE", "auto")
-# Chọn FP16 cho LM VieNeu trên CUDA trước khi dựng scheduler.
-TTS_LM_FP16 = get("TTS_LM_FP16", "0") != "0"
+# FP16 cho LM + bộ giải mã VieNeu trên CUDA (mặc định bật từ 09/12). `dtype=auto` chọn BF16 giả lập trên 2080 Ti (Turing).
+# S7b, 30 câu, so với bản cũ BF16/FP32: 1 kính chunk đầu p50/p90 158/168 → 137/155 ms, tổng 3,00/6,32 → 2,48/5,10 s;
+# 6 kính chunk đầu 236/285 → 229/251 ms, tổng 3,31/7,00 → 3,08/6,14 s, RTF p90 0,949 → 1,020; WER nghe lại 5,60 → 4,78 %;
+# VRAM 2108 → 1646 MiB. Lùi: TTS_LM_FP16=0 TTS_CODEC_FP16=0.
+TTS_LM_FP16 = get("TTS_LM_FP16", "1") != "0"
 # MOSS dùng autocast cho bộ giải mã trên CUDA, giữ lượng tử hóa ở FP32.
-TTS_CODEC_FP16 = get("TTS_CODEC_FP16", "0") != "0"
+TTS_CODEC_FP16 = get("TTS_CODEC_FP16", "1") != "0"
 # Spec §7.2: bỏ lượt Clef trên partial nếu còn lượt đang chạy. 0 = vẫn gọi (thử nghiệm độ trễ).
 EARLY_CLASSIFY_SKIP_INFLIGHT = get("EARLY_CLASSIFY_SKIP_INFLIGHT", "1") != "0"
 MSG_ANNOUNCE = get("MSG_ANNOUNCE", "name").strip().lower()

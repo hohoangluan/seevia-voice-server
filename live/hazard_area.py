@@ -55,7 +55,9 @@ def _level(det: hazard.Detection, closing: bool, growing: bool) -> int:
     area = det.area
     if 0.3 <= det.cx <= 0.7:
         if det.group == "vehicle":
-            if ((closing or growing) and area > 0.06) or (area > 0.45 and det.score >= 0.85):
+            # Khi xe thấp bị cắt đáy ảnh, diện tích có thể giảm dù xe còn tiến.
+            clipped_near = det.box[3] >= 0.98 and det.box[2] - det.box[0] > 0.20
+            if ((closing or growing) and (area > 0.06 or clipped_near)) or (area > 0.45 and det.score >= 0.85):
                 return 3
             if area > 0.04:
                 return 2
@@ -66,7 +68,7 @@ def _level(det: hazard.Detection, closing: bool, growing: bool) -> int:
                 return 2
         elif closing and area > 0.35:
             return 3
-        elif area > 0.18 or (closing and area > 0.10):
+        elif area > 0.10:
             return 2
     elif det.group == "vehicle" and closing and area > 0.05:
         return 2
@@ -80,17 +82,13 @@ class AreaTracker:
     def assess(self, detections: list[hazard.Detection], t: float | None = None, ego=None) -> AreaFrame:
         now = time.monotonic() if t is None else t
         self._tracks = [tr for tr in self._tracks if 0 <= now - tr.seen < _FORGET_S]
-        eligible = [
-            (i, d) for i, d in enumerate(detections)
-            if d.group != "vehicle" or d.score >= config.HAZARD_VEHICLE_MIN_SCORE
-        ]
         matched = {
             di: self._tracks[ti]
-            for ti, di in match_iou(self._tracks, [d for _, d in eligible])
+            for ti, di in match_iou(self._tracks, detections)
         }
         result = AreaFrame(0, levels=[0] * len(detections), t=now)
-        for j, (i, det) in enumerate(eligible):
-            track = matched.get(j)
+        for i, det in enumerate(detections):
+            track = matched.get(i)
             if track is None:
                 track = _Track(det.group, det.box, now, hazard.direction(det.cx), since=now)
                 self._tracks.append(track)
@@ -116,7 +114,9 @@ class AreaTracker:
             if now - track.areas[0][0] >= 0.6 and len(track.areas) >= 4:
                 samples = [a for _, a in track.areas]
                 growing = statistics.median(samples[-2:]) > _GROWTH * statistics.median(samples[:2])
-            level = _level(det, closing, growing)
+            # Hộp điểm thấp vẫn cập nhật track, nhưng không tự sinh cảnh báo xe.
+            score_ok = det.group != "vehicle" or det.score >= config.HAZARD_VEHICLE_MIN_SCORE
+            level = _level(det, closing, growing) if score_ok else 0
             if (level, heading) != (track.level, track.direction):
                 track.since = now
             track.box, track.seen, track.direction, track.level = det.box, now, heading, level

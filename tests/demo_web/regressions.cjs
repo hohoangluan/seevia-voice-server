@@ -363,9 +363,9 @@ test("U2: kiểm cỡ crop và byte trước khi gửi capture, kể cả khi ch
   assert.match(text(b, "capture-client"), /XGA.*1024×768.*camera đang tắt/i);
   b.run('media.cam = {}; $("video").videoWidth = 1920; $("video").videoHeight = 720');
   await capture("uxga");
-  assert.match(text(b, "capture-client"), /UXGA.*960×720.*thiếu/i);
-  assert.deepEqual(drawn, []);
-  assert.equal(b.sent.some((f) => f.type === 4), false);
+  assert.match(text(b, "capture-client"), /UXGA.*đã gửi 1600×1200.*960×720.*đã phóng lên/i);
+  assert.deepEqual(drawn, [[1600, 1200]]);
+  assert.equal(b.sent.at(-1).type, 4);
   await capture("xga");
   assert.equal(b.sent.at(-1).type, 4);
   assert.match(text(b, "capture-client"), /XGA.*đã gửi.*960×720/i);
@@ -374,11 +374,11 @@ test("U2: kiểm cỡ crop và byte trước khi gửi capture, kể cả khi ch
   jpegBytes = 310 * 1024;
   await capture("uxga");
   assert.match(text(b, "capture-client"), /UXGA.*vượt.*290 KiB/i);
-  assert.equal(b.sent.filter((f) => f.type === 4).length, 1);
+  assert.equal(b.sent.filter((f) => f.type === 4).length, 2);
   jpegBytes = 4096;
   for (const size of ["xga", "sxga", "uxga"]) await capture(size);
   assert.deepEqual(drawn.slice(-3), [[1024, 768], [1280, 960], [1600, 1200]]);
-  assert.equal(b.sent.filter((f) => f.type === 4).length, 4);
+  assert.equal(b.sent.filter((f) => f.type === 4).length, 5);
 });
 
 test("U2: encode/đọc JPEG trễ sau end hoặc đổi socket không gửi tiếp", async () => {

@@ -472,7 +472,12 @@ async def _web_answer(d: Decision, text: str, history: list[dict] | None = None,
 
 async def _lane_b(ctx: TurnContext, d: Decision, text: str) -> Reply:
     if d.intent == "find":
-        # Chưa có object detector: một lần, Gemma đọc ảnh buffer.
+        from lanes import find_live
+
+        if not ctx.single_shot and find_live.available():
+            ctx.cancel_speculation()
+            session = ctx.prewarmer.session("ocr", {"find_text": text})
+            return Reply(live="ocr", live_token=session.token, intent="find", lane="B")
         return await _lane_a(ctx, d, text)
     if d.intent == "ocr" and conversation.is_followup(d.followup):
         last = conversation.last_ocr(ctx.context_turns)

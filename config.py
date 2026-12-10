@@ -477,6 +477,7 @@ DECISION_API_KEY = get("DECISION_API_KEY", "") or get("AI_STUDIO_API_KEY", "")
 DECISION_URL = get("DECISION_URL", "https://generativelanguage.googleapis.com/v1beta/decisions")
 
 # SerpAPI cho làn A. Trống key (hoặc tra hỏng) thì Gemma nói thẳng là chưa tra được.
+ASK_WEB_TOOL = get("ASK_WEB_TOOL", "0") in ("1", "true", "yes")
 SERPAPI_API_KEY = get("SERPAPI_API_KEY", "")
 # Trần cứng: quá hạn là bỏ, không để làn A kẹt cả lượt.
 SEARCH_TIMEOUT_S = float(get("SEARCH_TIMEOUT_S", "4.0"))

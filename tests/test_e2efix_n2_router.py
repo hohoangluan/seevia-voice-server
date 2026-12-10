@@ -221,13 +221,13 @@ def test_n26_ocr_repeat_still_reads_the_result(ctx):
 
 def test_n23_n25_decision_prompt_distinguishes_features_and_polite_commands():
     question = clef._questions()["intent"]
-    assert "câu hỏi về tính năng" in question["criteria"]["chat"]
+    assert "cách dùng" in question["criteria"]["ask"]
     assert "Gọi cho mẹ được không" in question["instructions"]
-    assert "Kính có đọc được tin nhắn không" in question["criteria"]["message_read"]
+    assert "Mẹ có nhắn gì không" in clef._questions()["contact_action"]["criteria"]["message_read"]
 
 
 def test_n27_clef_log_includes_followup(monkeypatch, caplog):
-    body = {"answers": {"intent": {"choice": "chat", "confidence": 0.99}, "followup": {"noul": 0.87}}}
+    body = {"answers": {"intent": {"choice": "ask", "confidence": 0.99}, "followup": {"noul": 0.87}}}
     response = Mock()
     response.json.return_value = body
     monkeypatch.setattr(clef, "available", lambda: True)

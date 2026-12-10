@@ -65,7 +65,7 @@ def test_missing_or_invalid_followup_preserves_intent(monkeypatch):
 
         def json(self):
             return {"answers": {
-                "intent": {"choice": "chat", "confidence": 0.9},
+                "intent": {"choice": "ask", "confidence": 0.9},
                 **extra,
             }}
 
@@ -86,3 +86,36 @@ def test_missing_or_invalid_followup_preserves_intent(monkeypatch):
         result = asyncio.run(client.classify("hỏi thử"))
         assert result.intent == "chat"
         assert result.followup == expected
+
+
+def test_grouped_answers_reach_existing_intents(monkeypatch):
+    monkeypatch.setattr(config, "ASK_WEB_TOOL", False)
+    assert set(client.LABELS) == {"ask", "read", "go", "contact", "music", "find"}
+    cases = [
+        ("ask", {"needs_image": {"noul": 1}}, {}, "ask", "read"),
+        ("read", {"ocr_mode": {"choice": "money"}}, {}, "money", "read"),
+        ("read", {"ocr_mode": {"choice": "reread"}}, {}, "ocr", "reread"),
+        ("go", {"go_action": {"choice": "question"}}, {}, "hazard", "read"),
+        ("go", {"go_action": {"choice": "start"}, "has_destination": {"noul": 1}}, {}, "nav_start", "read"),
+        ("go", {"go_action": {"choice": "start"}, "has_destination": {"noul": 0}}, {}, "alert_on", "read"),
+        ("go", {"go_action": {"choice": "stop"}}, {"navigating": True}, "nav_stop", "read"),
+        ("go", {"go_action": {"choice": "stop"}}, {"alerting": True}, "alert_off", "read"),
+        ("contact", {"contact_action": {"choice": "message_send", "confidence": 0.8}}, {}, "message_send", "read"),
+        ("contact", {}, {}, "chat", "read"),
+        ("music", {"music_action": {"choice": "volume", "confidence": 0.7}}, {}, "music_volume", "read"),
+        ("find", {}, {}, "find", "read"),
+    ]
+    for root, aux, device, intent, mode in cases:
+        answers = {"intent": {"choice": root, "confidence": 0.95}, **aux}
+        result = client.decode(answers, device)
+        assert (result.intent, result.ocr_mode) == (intent, mode)
+        if root in ("contact", "music") and aux:
+            assert result.confidence == next(iter(aux.values()))["confidence"]
+
+
+def test_web_question_only_in_decision_in_legacy_mode(monkeypatch):
+    answers = {"intent": {"choice": "ask", "confidence": 0.9}, "needs_web": {"noul": 1}}
+    for enabled in (False, True):
+        monkeypatch.setattr(config, "ASK_WEB_TOOL", enabled)
+        assert ("needs_web" in client._questions()) is not enabled
+        assert client.decode(answers).needs_web is not enabled

@@ -26,7 +26,7 @@ import time
 import config
 from models import clef, llm
 from services import llm_usage
-from models.clef import LABELS, ClefResult
+from models.clef.client import INTERNAL_LABELS as LABELS, ClefResult
 
 logger = logging.getLogger("blind_assist")
 
@@ -91,8 +91,7 @@ def _context(device: dict | None) -> str:
     hint = f"Câu tắt/dừng trống không ở đây = {stops[0]}.\n" if len(stops) == 1 else ""
     return (
         f"\nBối cảnh thiết bị: đang phát nhạc={on('music_playing')}, đang chỉ đường="
-        f"{on('navigating')}, đang bật cảnh báo vật cản={on('alerting')}, chuyến xe chờ "
-        f"xác nhận={on('ride_quote_pending')}.\n{hint}"
+        f"{on('navigating')}, đang bật cảnh báo vật cản={on('alerting')}.\n{hint}"
     )
 
 

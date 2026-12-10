@@ -1,11 +1,4 @@
-"""Clef (`@cf/cloudflare/clef-flash`): intent cuối + `ocr_mode` + `needs_web` trong MỘT lượt.
-
-Clef trả xác suất cho tối đa 64 câu hỏi trong cùng một request và không sinh
-token nào, nên hỏi thêm `ocr_mode`/`needs_web` không tốn thêm độ trễ — gộp vào
-đây thay vì gọi Gemma thêm một lượt để hỏi "có cần tra mạng không".
-
-Schema: `data/clef/*.schema.json`, cách gọi: `docs/LLM_PROVIDER.md`.
-"""
+"""Gemini Decision hoặc Clef: sáu nhãn gốc và câu hỏi phụ trong một request."""
 
 import asyncio
 import json
@@ -22,8 +15,8 @@ from pipeline import conversation
 
 logger = logging.getLogger("blind_assist")
 
-# Nhãn của Final Router (§8). `alert_on`/`alert_off` là "bật/tắt cảnh báo" làn C.
-LABELS: dict[str, str] = {
+# Nhãn nội bộ cho đường Gemma dự phòng.
+INTERNAL_LABELS: dict[str, str] = {
     "chat": "hỏi đáp, trò chuyện, hỏi giờ, thời tiết, tin tức, hỏi mình đang ở đâu, "
             "hỏi một nơi nào đó Ở ĐÂU/chỗ nào (chỉ hỏi vị trí, không nhờ dẫn), "
             "câu hỏi về tính năng của kính: kính có làm được gì, cách dùng hoặc điều gì xảy ra nếu dùng, "
@@ -45,8 +38,6 @@ LABELS: dict[str, str] = {
     "message_read": "yêu cầu đọc/nghe tin nhắn mới, hoặc hỏi có ai nhắn gì không. "
                     "'Kính có đọc được tin nhắn không?' hỏi khả năng của kính, là chat",
     "emergency_call": "gọi cấp cứu, khẩn cấp, SOS, cứu tôi",
-    "ride_quote": "đặt xe, gọi Grab đi đâu đó",
-    "ride_confirm": "xác nhận hoặc huỷ chuyến xe vừa báo giá",
     "music_play": "phát nhạc, mở bài hát, nghe nhạc",
     "music_stop": "tắt nhạc, dừng nhạc",
     "music_volume": "tăng/giảm/chỉnh âm lượng",
@@ -55,8 +46,44 @@ LABELS: dict[str, str] = {
            "(hỏi một vật NẰM Ở ĐÂU, hướng nào là find)",
 }
 
+LABELS = {
+    "ask": "hỏi đáp, trò chuyện, hỏi về thứ camera thấy hoặc tả cảnh. Hỏi kính làm được gì/cách dùng "
+           "hoặc chỉ hỏi ‘X ở đâu’ mà không nhờ dẫn: ask. Yêu cầu đặt xe và câu ngoài các nhóm khác cũng là ask.",
+    "read": "nhờ đọc chữ, đọc lại, tóm tắt văn bản hoặc hỏi mệnh giá tờ tiền đang cầm. "
+            "Hỏi một chi tiết nhận diện như màu của nhãn là ask.",
+    "go": "bắt đầu/dừng dẫn đường đi bộ hoặc cảnh báo vật cản liên tục, hoặc hỏi đường trước mặt có đi được không.",
+    "contact": "ra lệnh gọi điện, gửi/đọc tin nhắn hoặc kêu cứu ngay. ‘Nhắn cho mẹ là con về muộn’ "
+               "là contact, ‘Hôm qua tôi nhắn cho mẹ’ và ‘Kính có nhắn được không?’ là ask.",
+    "music": "phát/dừng nhạc, chỉnh âm lượng. Chỉ hỏi về một bài hát hoặc ca sĩ là ask.",
+    "find": "tìm vị trí đồ vật ở ngay quanh người đeo, ví dụ ‘Tìm giúp cái thẻ xe’. "
+            "Hỏi về một địa điểm bên ngoài như ‘Siêu thị ở đâu’ là ask.",
+}
+
+_GO_ACTIONS = {
+    "start": "nhờ dẫn đường đi bộ hoặc bật cảnh báo liên tục ngay, ví dụ ‘Dẫn tôi tới bưu điện’ "
+             "hay ‘Bật cảnh báo vật cản’.",
+    "stop": "dừng chỉ đường hay tắt cảnh báo, ví dụ ‘Thôi đừng báo chướng ngại nữa’.",
+    "question": "hỏi một lần về lối ngay trước mặt, ví dụ ‘Đi thẳng được không?’ hoặc ‘Có vật cản không?’",
+}
+_CONTACT_ACTIONS = {
+    "call": "gọi điện cho một người, ví dụ ‘Gọi cho mẹ được không?’",
+    "message_send": "gửi lời nhắn ngay. Nội dung tin có thể là câu hỏi, ví dụ ‘Nhắn mẹ là mẹ ăn chưa?’",
+    "message_read": "nghe tin mới hoặc kiểm tra có ai nhắn gì, ví dụ ‘Mẹ có nhắn gì không?’",
+    "emergency": "kêu cứu hoặc yêu cầu gọi khẩn cấp ngay, ví dụ ‘Cứu tôi’, ‘Gọi SOS’.",
+}
+_MUSIC_ACTIONS = {
+    "play": "mở nhạc hay một bài hát, ví dụ ‘Mở bài Hạ trắng’.",
+    "stop": "dừng hay tắt nhạc, ví dụ ‘Thôi đừng phát nữa’.",
+    "volume": "tăng/giảm/chỉnh âm lượng, ví dụ ‘Nghe nhỏ quá’ hay ‘Cho âm lượng 50 phần trăm’.",
+}
+_CONTACT_INTENTS = {
+    "call": "contact_call", "message_send": "message_send",
+    "message_read": "message_read", "emergency": "emergency_call",
+}
+
 _OCR_MODES = {
-    "read": "đọc to nguyên văn chữ",
+    "read": "đọc to nguyên văn chữ, ví dụ ‘Đọc giúp tôi trang sách này’.",
+    "money": "nhận dạng mệnh giá tờ tiền đang cầm, ví dụ ‘Tờ này bao nhiêu tiền?’.",
     "summarize": "tóm tắt nội dung văn bản",
     "reread": "đọc lại nội dung vừa đọc lần trước, không cần chụp mới",
     "raw": "đọc nguyên văn, giữ ngôn ngữ gốc, không dịch",
@@ -135,7 +162,6 @@ def _state(text: str, device: dict | None, recent: Sequence[conversation.Turn] =
             "đang_phát_nhạc": bool(device.get("music_playing")),
             "đang_chỉ_đường": bool(device.get("navigating")),
             "đang_bật_cảnh_báo_vật_cản": bool(device.get("alerting")),
-            "chuyến_xe_chờ_xác_nhận": bool(device.get("ride_quote_pending")),
         },
     }
 
@@ -153,22 +179,42 @@ def _state(text: str, device: dict | None, recent: Sequence[conversation.Turn] =
 
 
 def _questions() -> dict:
-    return {
+    questions = {
         "intent": {
             "type": "choice",
             "instructions": (
                 "Người khiếm thị đeo kính hỗ trợ vừa nói câu này. Họ muốn hỏi đáp hay nhờ làm một việc? "
-                "Hỏi khả năng, cách dùng, ý nghĩa hay tình huống giả định về tính năng của kính: chat. "
-                "Yêu cầu lịch sự làm việc cụ thể ngay vẫn là lệnh, ví dụ 'Gọi cho mẹ được không?' là contact_call, "
-                "'Bật cảnh báo giúp tôi được không?' là alert_on. Nội dung gửi trong lệnh nhắn tin có thể là một câu hỏi. "
-                "Câu tắt/dừng nói trống không thì dựa vào bối cảnh thiết bị."
+                "Hỏi cách dùng, khả năng hay tình huống giả định về kính: ask. Lời nhờ lịch sự "
+                "làm một việc ngay vẫn là lệnh, ví dụ ‘Gọi cho mẹ được không?’ là contact. "
+                "Câu tắt/dừng trống không dựa vào bối cảnh thiết bị: nếu đang phát nhạc thì music, "
+                "nếu đang chỉ đường hoặc cảnh báo thì go. Yêu cầu chở bằng xe/Grab là ask."
             ),
             "criteria": LABELS,
         },
+        "needs_image": {
+            "type": "noul",
+            "instructions": "Với ask, có cần nhìn ảnh camera hiện tại hoặc ảnh vừa hỏi không? Có với "
+                            "‘Xung quanh có gì?’, ‘Cái này màu gì?’, ‘Còn bên trái?’. Không với câu chat, "
+                            "hỏi địa điểm từ xa, hỏi chức năng kính hoặc suy luận từ chữ đã đọc.",
+        },
         "ocr_mode": {
             "type": "choice",
-            "instructions": "Nếu là yêu cầu về chữ/văn bản: muốn đọc, tóm tắt hay đọc lại?",
+            "instructions": "Với read, muốn đọc kiểu nào, hay đang hỏi mệnh giá tiền?",
             "criteria": _OCR_MODES,
+        },
+        "go_action": {"type": "choice", "instructions": "Với go, muốn làm gì?", "criteria": _GO_ACTIONS},
+        "has_destination": {
+            "type": "noul",
+            "instructions": "Với go start, có yêu cầu đi tới một điểm đến cụ thể hoặc điểm đã nhắc như "
+                            "‘Dẫn tôi tới đó’ không? ‘Đi tới chợ’ có; ‘Bật cảnh báo để đi bộ’ và "
+                            "‘Bật chế độ di chuyển an toàn’ không.",
+        },
+        "contact_action": {
+            "type": "choice", "instructions": "Với contact, muốn liên lạc theo cách nào?",
+            "criteria": _CONTACT_ACTIONS,
+        },
+        "music_action": {
+            "type": "choice", "instructions": "Với music, muốn làm gì?", "criteria": _MUSIC_ACTIONS,
         },
         "followup": {
             "type": "noul",
@@ -180,17 +226,17 @@ def _questions() -> dict:
                 "Chỉ xét câu hiện tại và các lượt được liệt kê, không có lượt trước thì trả không."
             ),
         },
-        "needs_web": {
-            "type": "noul",
-            "instructions": (
-                "Trả lời câu này có cần tra cứu thông tin MỚI trên mạng không "
-                "(thời tiết, tin tức, giá cả, tỉ số, giờ mở cửa, sự kiện)?"
-            ),
-        },
     }
+    if not config.ASK_WEB_TOOL:
+        questions["needs_web"] = {
+            "type": "noul",
+            "instructions": "Trả lời câu hỏi chữ này có cần tra thông tin MỚI trên mạng không "
+                            "(thời tiết, tin tức, giá cả, tỉ số, giờ mở cửa, sự kiện)?",
+        }
+    return questions
 
 
-def _followup(answer: object) -> float | None:
+def _noul(answer: object) -> float | None:
     if not isinstance(answer, dict):
         return None
     try:
@@ -198,6 +244,54 @@ def _followup(answer: object) -> float | None:
     except (ValueError, TypeError):
         return None
     return score if 0 <= score <= 1 else None
+
+
+def _choice(answers: dict, key: str) -> dict:
+    answer = answers.get(key)
+    return answer if isinstance(answer, dict) else {}
+
+
+def decode(answers: dict, device: dict | None = None, seconds: float = 0.0) -> ClefResult | None:
+    root = _choice(answers, "intent")
+    label = root.get("choice")
+    if label not in LABELS:
+        return None
+    confidence = float(root.get("confidence", 0.0))
+    intent, mode = "chat", "read"
+    if label == "ask" and (_noul(answers.get("needs_image")) or 0.0) >= 0.5:
+        intent = "ask"
+    elif label == "read":
+        pick = _choice(answers, "ocr_mode").get("choice")
+        intent, mode = ("money", "read") if pick == "money" else ("ocr", pick if pick in _OCR_MODES else "read")
+    elif label == "go":
+        action = _choice(answers, "go_action").get("choice")
+        if action == "start":
+            has_destination = (_noul(answers.get("has_destination")) or 0.0) >= 0.5
+            intent = "nav_start" if has_destination else "alert_on"
+        elif action == "stop":
+            intent = "nav_stop" if (device or {}).get("navigating") else "alert_off"
+        elif action == "question":
+            intent = "hazard"
+    elif label in ("contact", "music"):
+        key = f"{label}_action"
+        action = _choice(answers, key)
+        pick = action.get("choice")
+        if label == "contact":
+            intent = _CONTACT_INTENTS.get(pick, "chat")
+        elif pick in _MUSIC_ACTIONS:
+            intent = f"music_{pick}"
+        confidence = min(confidence, float(action.get("confidence", 0.0)))
+    elif label == "find":
+        intent = "find"
+    return ClefResult(
+        intent=intent,
+        confidence=confidence,
+        ocr_mode=mode,
+        needs_web=(intent == "chat" and not config.ASK_WEB_TOOL
+                   and (_noul(answers.get("needs_web")) or 0.0) >= 0.5),
+        seconds=seconds,
+        followup=_noul(answers.get("followup")),
+    )
 
 
 async def classify(text: str, device: dict | None = None) -> ClefResult | None:
@@ -212,18 +306,7 @@ async def classify(text: str, device: dict | None = None) -> ClefResult | None:
             timeout=config.CLEF_TIMEOUT_S,
         )
         resp.raise_for_status()
-        answers = _answers(resp.json())
-        intent = answers["intent"]
-        mode = answers.get("ocr_mode") or {}
-        web = answers.get("needs_web") or {}
-        result = ClefResult(
-            intent=intent["choice"],
-            confidence=float(intent.get("confidence", 0.0)),
-            ocr_mode=mode.get("choice", "read"),
-            needs_web=float(web.get("noul", 0.0)) >= 0.5,
-            seconds=time.monotonic() - started,
-            followup=_followup(answers.get("followup")),
-        )
+        result = decode(_answers(resp.json()), device, time.monotonic() - started)
     except asyncio.CancelledError:
         raise
     except httpx.HTTPStatusError as exc:
@@ -232,7 +315,7 @@ async def classify(text: str, device: dict | None = None) -> ClefResult | None:
     except Exception as exc:  # noqa: BLE001 - Clef lỗi thì router tự xử
         logger.warning("Clef lỗi %s sau %.2fs", type(exc).__name__, time.monotonic() - started)
         return None
-    if result.intent not in LABELS:
+    if result is None:
         return None
     logger.info(
         "Clef -> %s (conf=%.2f mode=%s web=%s followup=%s) %.2fs",

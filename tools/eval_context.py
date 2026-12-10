@@ -24,13 +24,14 @@ def normalized(text: str) -> str:
 
 
 async def evaluate(row: dict, answers: dict, baseline: bool, turns) -> dict:
-    decision = answers["intent"]
-    label = decision["choice"]
-    mode = (answers.get("ocr_mode") or {}).get("choice", "read")
+    decoded = client.decode(answers)
+    if decoded is None:
+        return {"decided": False}
+    label, mode = decoded.intent, decoded.ocr_mode
     rule = intent_early.keyword_rule(row["query"])
     if label in ("ask", "ocr") and rule and rule[0] == "ocr":
         label, mode = rule
-    result = intent_early.Decision(label, mode, backend="clef", confidence=decision.get("confidence", 0))
+    result = intent_early.Decision(label, mode, backend="clef", confidence=decoded.confidence)
 
     ctx = final_router.TurnContext(device_ctx.current.get(), row["id"], None, asyncio.get_running_loop())
     ctx.single_shot = True
@@ -44,7 +45,7 @@ async def evaluate(row: dict, answers: dict, baseline: bool, turns) -> dict:
         from pipeline import conversation
 
         ctx.context_turns = turns
-        result.followup = client._followup(answers.get("followup"))
+        result.followup = decoded.followup
         if result.lane == "D" and conversation.is_followup(result.followup):
             ctx.phone_context = conversation.context_for(result.intent, result.followup, turns)
 
@@ -142,6 +143,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--baseline", action="store_true")
     parser.add_argument("--gold", type=Path, default=Path("data/context/followup_gold.jsonl"))
-    parser.add_argument("--rpm", type=int, choices=range(1, 41), default=36, metavar="1–40")
+    parser.add_argument("--rpm", type=int, choices=range(1, 21), default=20, metavar="1–20")
     logging.disable(logging.CRITICAL)
     asyncio.run(run(parser.parse_args()))

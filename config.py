@@ -449,7 +449,9 @@ WS_MAX_FRAME_BYTES = DEVICE_MAX_IMAGE_BYTES + 65536
 LIVE_MAX_FRAME_BYTES = int(get("LIVE_MAX_FRAME_BYTES", "300000"))
 DEVICE_TURNS_PER_MIN = float(get("DEVICE_TURNS_PER_MIN", "30"))
 DEVICE_IMAGES_PER_MIN = float(get("DEVICE_IMAGES_PER_MIN", "40"))
-LIVE_MAX_FPS = float(get("LIVE_MAX_FPS", "15"))
+# Trần chống dội khung live. Phải CAO hơn fps xin kính (nav 15 fps): khung tới lệch nhịp vài chục ms do WiFi sẽ bị bỏ
+# nếu trần = đúng fps (khoảng cách < 1/15 s). 20 = chịu lệch ~17 ms mỗi khung.
+LIVE_MAX_FPS = float(get("LIVE_MAX_FPS", "20"))
 CLEF_MODEL = get("CLEF_MODEL", "clef-flash")
 CLEF_MODEL_ID = get("CLEF_MODEL_ID", "@cf/cloudflare/clef-flash")
 CLEF_TIMEOUT_S = float(get("CLEF_TIMEOUT_S", "1"))
@@ -585,9 +587,11 @@ HAZARD_APPROACH_MS = float(get("HAZARD_APPROACH_MS", "125"))
 HAZARD_CONFIRM_MS = float(get("HAZARD_CONFIRM_MS", "130"))
 # VGA cho nav chỉ bật khi firmware đã phân biệt mode với size.
 HAZARD_CAM_SIZE = get("HAZARD_CAM_SIZE", "qvga")
-HAZARD_CAM_FPS = int(get("HAZARD_CAM_FPS", "8"))
-if HAZARD_CAM_SIZE not in ("qvga", "vga") or HAZARD_CAM_FPS not in (5, 8):
-    raise ValueError("HAZARD_CAM_SIZE phải là qvga hoặc vga, HAZARD_CAM_FPS phải là 5 hoặc 8")
+# 15 fps từ 10/12 (firmware trần LIVE_MAX_FPS=15). Bàn luật v2 (`HAZARD_BENCH_FPS`, split fps, 50 seed): 8 -> 15 fps báo
+# oan ca an toàn 2 -> 0/600; mức 3 kịp ≤300 ms tổng 477 -> 473/500 (xe máy chập chờn 41 -> 44, người chập chờn 41 -> 37).
+HAZARD_CAM_FPS = int(get("HAZARD_CAM_FPS", "15"))
+if HAZARD_CAM_SIZE not in ("qvga", "vga") or HAZARD_CAM_FPS not in (5, 8, 10, 12, 15):
+    raise ValueError("HAZARD_CAM_SIZE phải là qvga hoặc vga, HAZARD_CAM_FPS phải là 5, 8, 10, 12 hoặc 15")
 # Camera danh nghĩa của kính: góc nhìn ngang và độ cao so với mặt đất.
 HAZARD_CAM_HFOV_DEG = float(get("HAZARD_CAM_HFOV_DEG", "66.0"))
 HAZARD_CAM_HEIGHT_M = float(get("HAZARD_CAM_HEIGHT_M", "1.6"))

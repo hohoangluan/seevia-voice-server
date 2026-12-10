@@ -449,9 +449,9 @@ WS_MAX_FRAME_BYTES = DEVICE_MAX_IMAGE_BYTES + 65536
 LIVE_MAX_FRAME_BYTES = int(get("LIVE_MAX_FRAME_BYTES", "300000"))
 DEVICE_TURNS_PER_MIN = float(get("DEVICE_TURNS_PER_MIN", "30"))
 DEVICE_IMAGES_PER_MIN = float(get("DEVICE_IMAGES_PER_MIN", "40"))
-# Trần chống dội khung live. Phải CAO hơn fps xin kính (nav 15 fps): khung tới lệch nhịp vài chục ms do WiFi sẽ bị bỏ
-# nếu trần = đúng fps (khoảng cách < 1/15 s). 20 = chịu lệch ~17 ms mỗi khung.
-LIVE_MAX_FPS = float(get("LIVE_MAX_FPS", "20"))
+# Trần chống dội khung live (thiết bị lỗi gửi ồ ạt), KHÔNG phải nhịp xử lý: làn live chỉ giữ khung mới nhất (`_Mailbox`)
+# nên khung dư bị đè, không xếp hàng. Trần cũ 15 = đúng fps xin kính làm rơi khung lệch nhịp WiFi (< 1/15 s). 0 = tắt.
+LIVE_MAX_FPS = float(get("LIVE_MAX_FPS", "60"))
 CLEF_MODEL = get("CLEF_MODEL", "clef-flash")
 CLEF_MODEL_ID = get("CLEF_MODEL_ID", "@cf/cloudflare/clef-flash")
 CLEF_TIMEOUT_S = float(get("CLEF_TIMEOUT_S", "1"))

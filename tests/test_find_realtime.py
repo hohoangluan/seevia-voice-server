@@ -1,0 +1,181 @@
+"""Luật chỉ hướng và hợp đồng WebSocket tìm đồ với detector giả."""
+
+import asyncio
+import queue
+import threading
+from types import SimpleNamespace
+
+import pytest
+
+import config
+from lanes import find_live, ocr_live
+from live.find_detector import Box
+from live.session import sessions
+from models import clef, llm
+from pipeline import final_router
+from pipeline.intent_early import Decision
+from tests.test_v2_api import world  # noqa: F401
+from tests.test_v2_session import _hello, _recv_until_end, _send_turn, _sync, client
+
+
+def _box(x=0.5, scale=0.2, score=0.8):
+    return Box(x - scale / 2, 0.5 - scale / 2, x + scale / 2, 0.5 + scale / 2, score)
+
+
+def _settle(guide, seconds, boxes):
+    for frame in range(3):
+        guide.observe(boxes, seconds + frame * 0.08)
+    return guide.announcement(seconds + 0.16)
+
+
+def test_direction_growth_center_and_completion():
+    guide = find_live.Guidance()
+    assert _settle(guide, 0, [_box(x=0.33)]) == "left"
+    assert _settle(guide, 0.3, [_box(x=0.33)]) is None
+    assert _settle(guide, 1.6, [_box(x=0.67)]) == "right"
+    assert _settle(guide, 3.2, [_box()]) == "center"
+    assert _settle(guide, 3.6, [_box(scale=0.25)]) is None  # chưa đến nhịp nói tiếp
+    assert _settle(guide, 4.0, [_box(scale=0.25)]) is None
+    assert _settle(guide, 4.4, [_box(scale=0.28)]) is None
+    assert _settle(guide, 4.8, [_box(scale=0.28)]) == "closer"
+    assert _settle(guide, 5.2, [_box(scale=0.36)]) is None
+    assert _settle(guide, 5.6, [_box(scale=0.44)]) is None
+    assert _settle(guide, 6.0, [_box(scale=0.44)]) is None
+    assert _settle(guide, 6.4, [_box(scale=0.44)]) == "near"
+
+
+def test_ambiguous_and_missing_frames_do_not_guess_direction():
+    guide = find_live.Guidance()
+    assert _settle(guide, 0, [_box(0.3), _box(0.7)]) == "scan_left"
+    assert _settle(guide, 1.6, []) is None
+    assert _settle(guide, 2, [_box(0.3)]) == "left"
+    guide.observe([], 2.3)
+    guide.observe([_box(0.3)], 2.38)
+    assert guide.announcement(4) is None
+    assert _settle(guide, 4.2, []) == "scan_right"
+
+
+def test_isolated_large_box_and_old_track_cannot_finish():
+    guide = find_live.Guidance()
+    for t in (0.0, 1.0, 2.0):
+        guide.observe([_box(scale=0.5)], t)
+        assert guide.announcement(t) is None
+    guide.observe([], 2.1)
+    assert guide.announcement(2.1) is None
+
+
+def test_vietnamese_targets_preserve_distinguishing_words(monkeypatch):
+    prompts = []
+
+    async def complete(messages, **kwargs):
+        prompts.extend(messages)
+        return '```json\n{"target": "red spectacles case"}\n```'
+
+    monkeypatch.setattr(llm, "complete", complete)
+    assert asyncio.run(find_live.target_prompt("Tìm chìa khoá")) == "key"
+    assert asyncio.run(find_live.target_prompt("Điện thoại tôi đâu?")) == "cell phone"
+    assert prompts == []
+    assert asyncio.run(find_live.target_prompt("Tìm hộp kính màu đỏ")) == "red spectacles case"
+    assert "hộp kính màu đỏ" in str(prompts)
+
+
+@pytest.mark.parametrize(("single_shot", "ready"), [(True, True), (False, False)])
+def test_find_preserves_one_shot_without_live(single_shot, ready, monkeypatch):
+    async def old_find(ctx, decision, text):
+        return text
+
+    monkeypatch.setattr(find_live, "available", lambda: ready)
+    monkeypatch.setattr(final_router, "_lane_a", old_find)
+    ctx = SimpleNamespace(single_shot=single_shot)
+    assert asyncio.run(final_router._lane_b(ctx, Decision("find"), "Tìm cái cốc")) == "Tìm cái cốc"
+
+
+@pytest.fixture
+def live_find(world, monkeypatch):
+    recognizer, labels, _ = world
+    recognizer.text = "TÌM CHÌA KHOÁ"
+    labels["tìm chìa khoá"] = clef.ClefResult("find", 0.98)
+    monkeypatch.setattr(find_live, "available", lambda: True)
+    monkeypatch.setattr(config, "LIVE_MAX_FPS", 0)
+    spoken = []
+
+    async def speak(ws, phrases):
+        spoken.extend(phrases)
+        await ws.send_bytes(b"\x02audio")
+
+    monkeypatch.setattr(ocr_live, "speak_ws", speak)
+    return recognizer, labels, spoken
+
+
+def _start(ws):
+    _hello(ws, device="find-live-test")
+    assert ws.receive_json()["t"] == "hello_ok"
+    _send_turn(ws, "find")  # command alone suffices, even without a still image
+    reply, _, _ = _recv_until_end(ws, "find")
+    assert reply["live"] == "ocr"
+    assert ws.receive_json() == {"t": "cam", "size": "vga", "fps": 12, "quality": 12, "mode": "ocr"}
+
+
+def test_websocket_find_near_then_end(live_find, monkeypatch):
+    _, _, spoken = live_find
+    calls = queue.Queue()
+
+    def detect(jpeg, target, received_at):
+        calls.put((jpeg, target))
+        return [_box(scale=0.5)]
+
+    monkeypatch.setattr(find_live, "detect", detect)
+    with client.websocket_connect("/v2/session") as ws:
+        _start(ws)
+        for i in range(3):
+            jpeg = bytes([i])
+            ws.send_bytes(b"\x04" + jpeg)
+            assert calls.get(timeout=2) == (jpeg, "key")
+        assert ws.receive_bytes() == b"\x02audio"
+        assert ws.receive_json()["t"] == "end"
+        _sync(ws)
+        assert sessions.active("find-live-test") is None
+    assert spoken == ["Ngay trước mặt, đưa tay ra."]
+
+
+def test_websocket_find_timeout_without_frames(live_find, monkeypatch):
+    monkeypatch.setattr(find_live, "timeout_s", lambda: 0.15)
+    with client.websocket_connect("/v2/session") as ws:
+        _start(ws)
+        assert ws.receive_bytes() == b"\x02audio"
+        assert ws.receive_json()["t"] == "end"
+        _sync(ws)
+        assert sessions.active("find-live-test") is None
+    assert live_find[2] == ["Hết thời gian tìm đồ."]
+
+
+@pytest.mark.parametrize("stop", ("cancel", "turn_start"))
+def test_websocket_cancel_while_detector_running(live_find, monkeypatch, stop):
+    recognizer, labels, spoken = live_find
+    entered, release = threading.Event(), threading.Event()
+
+    def detect(*args):
+        entered.set()
+        release.wait(2)
+        return [_box(scale=0.5)]
+
+    monkeypatch.setattr(find_live, "detect", detect)
+    try:
+        with client.websocket_connect("/v2/session") as ws:
+            _start(ws)
+            ws.send_bytes(b"\x04frame")
+            assert entered.wait(2)
+            if stop == "turn_start":
+                recognizer.text = "DỪNG"
+                labels["dừng"] = clef.ClefResult("chat", 0.98)
+                _send_turn(ws, "stop")
+                assert ws.receive_json()["t"] == "end"
+                assert _recv_until_end(ws, "stop")[0].get("live") is None
+            else:
+                ws.send_json({"t": "cancel"})
+                assert ws.receive_json()["t"] == "end"
+            _sync(ws)
+            assert sessions.active("find-live-test") is None
+    finally:
+        release.set()
+    assert spoken == []

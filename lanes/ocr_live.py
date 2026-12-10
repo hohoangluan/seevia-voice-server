@@ -500,6 +500,11 @@ async def _finish_read(ws, box, session, image, reason, mode, attempt_id, outcom
 
 
 async def run(ws: WebSocket, session: LiveSession) -> None:
+    if "find_text" in session.params:
+        from lanes import find_live
+
+        await find_live.run(ws, session, session.params["find_text"])
+        return
     mode = session.params.get("mode", "read")
     box = _Mailbox()
     receiver = asyncio.create_task(receive_frames(ws, box, session))

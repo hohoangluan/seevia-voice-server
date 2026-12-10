@@ -194,6 +194,7 @@ def test_n24_hearfix_still_rescues_a_command_with_a_time_reference(ctx, monkeypa
     ("Cái đầu rẻ hơn bao nhiêu?", "money", "read", "Món đầu 20 nghìn, món sau 30 nghìn."),
 ])
 def test_n26_inference_after_ocr_uses_history_without_an_image(ctx, monkeypatch, text, intent, mode, prior):
+    monkeypatch.setattr(final_router.config, "ASK_WEB_TOOL", False)  # canh đường tra mạng cũ (needs_web)
     ctx.context_turns = (conversation.Turn(0, "ocr", "B", "Đọc bảng", "Đã đọc.", prior),)
     answer = Mock(return_value=())
     monkeypatch.setattr(final_router.general, "answer", answer)

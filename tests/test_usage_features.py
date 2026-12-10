@@ -189,6 +189,7 @@ def test_web_topic(text, topic):
 
 
 def test_chat_needs_web_rate_inputs(monkeypatch, events):
+    monkeypatch.setattr(config, "ASK_WEB_TOOL", False)  # canh đường tra mạng cũ (needs_web)
     async def fake_answer(intent, text, image=None, search=None, search_failed=False, *, history=None):
         yield "Trả lời.\n"
 

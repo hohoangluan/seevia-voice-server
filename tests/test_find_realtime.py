@@ -9,6 +9,7 @@ import pytest
 
 import config
 from lanes import find_live, ocr_live
+from live import find_grounding
 from live.find_detector import Box
 from live.session import sessions
 from models import clef, llm
@@ -62,6 +63,33 @@ def test_isolated_large_box_and_old_track_cannot_finish():
         assert guide.announcement(t) is None
     guide.observe([], 2.1)
     assert guide.announcement(2.1) is None
+
+
+def test_grounding_recovery_tracks_fresh_box_and_drops_lost_object(monkeypatch, tmp_path):
+    import cv2
+    import numpy as np
+
+    image = np.zeros((180, 240), dtype=np.uint8)
+    image[60:120, 80:160] = np.random.default_rng(7).integers(0, 256, size=(60, 80), dtype=np.uint8)
+    moved = cv2.warpAffine(image, np.float32([[1, 0, 7], [0, 1, 2]]), (240, 180))
+    original = Box(80 / 240, 60 / 180, 160 / 240, 120 / 180, 0.85)
+    monkeypatch.setattr(find_grounding, "_probe", lambda *args: [original])
+
+    def jpeg(frame):
+        return cv2.imencode(".jpg", frame)[1].tobytes()
+
+    async def check():
+        recovery = find_grounding.Recovery(tmp_path, "metal key")
+        try:
+            assert await recovery.update(jpeg(image), 1.0) == []
+            await recovery.task
+            shifted = await recovery.update(jpeg(moved), 1.08)
+            assert shifted and shifted[0].center_x == pytest.approx(original.center_x + 7 / 240, abs=0.01)
+            assert await recovery.update(jpeg(np.zeros_like(image)), 1.16) == []
+        finally:
+            await recovery.reset()
+
+    asyncio.run(check())
 
 
 def test_vietnamese_targets_preserve_distinguishing_words(monkeypatch):

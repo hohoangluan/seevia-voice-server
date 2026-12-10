@@ -28,6 +28,13 @@ class Box:
         return overlap / union if union > 0 else 0.0
 
 
+def unambiguous_box(boxes: list[Box]) -> Box | None:
+    best = max(boxes, key=lambda box: box.score, default=None)
+    if best and any(best.score - box.score < 0.10 and best.iou(box) < 0.25 for box in boxes):
+        return None
+    return best
+
+
 class Detector:
     """Một model dùng lại cho nhiều prompt. Bên gọi tuần tự hoá set_classes + predict."""
 

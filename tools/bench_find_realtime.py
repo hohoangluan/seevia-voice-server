@@ -14,10 +14,11 @@ import time
 from PIL import Image, ImageOps
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from live.find_detector import Box, Detector
+from live.find_detector import Box, Detector, unambiguous_box
 
 LABELS = ("bottle", "cup", "bowl", "spoon", "fork", "chair", "book", "clock", "cell phone", "scissors")
 THRESHOLDS = (0.20, 0.25, 0.30, 0.35, 0.40, 0.45, 0.50)
+HYBRID_CONFIDENCE = 0.45
 
 
 def cases(annotations, image_dir, per_class):
@@ -65,6 +66,14 @@ def camera_frame(path, boxes, size):
     return buffer.getvalue(), truth
 
 
+def classify(top, truth):
+    if top is None:
+        return "miss" if truth else "correct_rejection"
+    if not truth:
+        return "false_positive"
+    return "correct" if any(top.iou(box) >= 0.5 for box in truth) else "wrong_box"
+
+
 def main():
     import numpy as np
     import torch
@@ -74,6 +83,7 @@ def main():
     parser.add_argument("--images", required=True, type=Path)
     parser.add_argument("--weights", required=True, type=Path)
     parser.add_argument("--text-weights", type=Path, help="MobileCLIP cho YOLOE, bỏ trống để đo YOLO-World")
+    parser.add_argument("--grounding-dir", type=Path, help="Đo thêm tìm lại bằng Grounding DINO khi YOLOE không thấy")
     parser.add_argument("--camera-width", type=int, choices=(320, 640), default=640)
     parser.add_argument("--inference-size", type=int, default=640)
     parser.add_argument("--per-class", type=int, default=12)
@@ -87,6 +97,12 @@ def main():
     detector = Detector(args.weights, args.text_weights, size=args.inference_size)
     detector.detect(rows[0][2], rows[0][0], THRESHOLDS[0])
     cold_ms = (time.perf_counter() - started) * 1000
+    grounder, ground_ms, hybrid, primary = None, [], collections.Counter(), collections.Counter()
+    if args.grounding_dir is not None:
+        from live.find_grounding import Grounder
+
+        grounder = Grounder(args.grounding_dir)
+        grounder.detect(rows[0][2], rows[0][0])
     results = []
     for label, name, jpeg, truth in rows:
         detector.set_target(label)
@@ -94,9 +110,20 @@ def main():
         found = detector.detect(jpeg, label, THRESHOLDS[0])
         elapsed = (time.perf_counter() - started) * 1000
         top = max(found, key=lambda box: box.score, default=None)
-        results.append({"label": label, "image": name, "present": bool(truth), "ms": elapsed,
-                        "score": top.score if top else 0.0,
-                        "iou": max((top.iou(box) for box in truth), default=0.0) if top else 0.0})
+        row = {"label": label, "image": name, "present": bool(truth), "ms": elapsed,
+               "score": top.score if top else 0.0,
+               "iou": max((top.iou(box) for box in truth), default=0.0) if top else 0.0}
+        if grounder is not None:
+            accepted = [box for box in found if box.score >= HYBRID_CONFIDENCE]
+            best = unambiguous_box(accepted)
+            primary[classify(best, truth)] += 1
+            if not accepted:
+                started = time.perf_counter()
+                best = unambiguous_box(grounder.detect(jpeg, label))
+                ground_ms.append((time.perf_counter() - started) * 1000)
+            row["hybrid"] = classify(best, truth)
+            hybrid[row["hybrid"]] += 1
+        results.append(row)
     stats = {}
     for threshold in THRESHOLDS:
         counts = collections.Counter()
@@ -117,6 +144,10 @@ def main():
                "inference_size": args.inference_size, "cold_ms": cold_ms, "p50_ms": p50, "p90_ms": p90,
                "torch_peak_reserved_mib": torch.cuda.max_memory_reserved() / 2**20,
                "process_sample_mib": gpu_mib, "count": len(results), "thresholds": stats}
+    if ground_ms:
+        g50, g90 = np.percentile(ground_ms, [50, 90])
+        summary["grounding"] = {"calls": len(ground_ms), "p50_ms": g50, "p90_ms": g90,
+                                "primary": dict(primary), "hybrid": dict(hybrid)}
     args.output.write_text(json.dumps({**summary, "frames": results}, indent=2) + "\n")
     print(json.dumps(summary, indent=2))
 

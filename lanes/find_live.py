@@ -15,8 +15,8 @@ from starlette.websockets import WebSocketDisconnect
 
 import config
 from lanes import ocr_live
-from live import protocol
-from live.find_detector import Box, Detector
+from live import find_grounding, protocol
+from live.find_detector import Box, Detector, unambiguous_box
 from live.session import sessions
 from models import llm
 from pipeline import usage_turn
@@ -127,10 +127,7 @@ class Guidance:
             if match is None or self.box.iou(match) < 0.25:
                 return None
             return match
-        best = max(boxes, key=lambda box: box.score, default=None)
-        if best and any(best.score - box.score < 0.10 and best.iou(box) < 0.25 for box in boxes):
-            return None
-        return best
+        return unambiguous_box(boxes)
 
     def observe(self, boxes: list[Box], now: float) -> None:
         if self.last_frame is not None and now - self.last_frame > _TRACK_GAP_S:
@@ -179,6 +176,17 @@ async def _guide(ws, box, session, command: str, guidance: Guidance) -> tuple[st
     target = await target_prompt(command)
     if target is None:
         return "uncertain", "FIND_NO_TARGET", _NO_TARGET
+    folder = find_grounding.model_folder()
+    recovery = find_grounding.Recovery(folder, target) if folder else None
+    try:
+        return await _follow(ws, box, session, target, guidance, recovery)
+    finally:
+        if recovery is not None:
+            await recovery.reset()
+
+
+async def _follow(ws, box, session, target: str, guidance: Guidance,
+                  recovery: find_grounding.Recovery | None) -> tuple[str, str | None, str]:
     while not box.closed and not session.closed.is_set():
         frame = await box.take(0.2)
         if frame is None or box.closed or session.closed.is_set():
@@ -189,6 +197,11 @@ async def _guide(ws, box, session, command: str, guidance: Guidance) -> tuple[st
         except Exception as exc:
             logger.warning("Bộ dò tìm đồ gặp lỗi %s", type(exc).__name__)
             return "technical_error", "FIND_ERROR", _UNAVAILABLE
+        if recovery is not None:
+            if detected:
+                await recovery.reset()
+            elif guidance.misses >= _STABLE_FRAMES or recovery.track is not None or recovery.task is not None:
+                detected = await recovery.update(frame, captured)
         if box.closed or session.closed.is_set() or time.monotonic() - captured > _MAX_FRAME_AGE_S:
             continue
         guidance.observe(detected, captured)

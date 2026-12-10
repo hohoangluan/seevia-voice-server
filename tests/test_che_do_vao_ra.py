@@ -125,7 +125,7 @@ def test_alert_off_while_paused_never_turns_alert_back_on(monkeypatch):
         await w.start_ocr()
         await w.settle()
         assert w.session._nav_suspended
-        ctx = SimpleNamespace(device=DEV, single_shot=False)
+        ctx = SimpleNamespace(device=DEV, single_shot=False, device_state={})
         reply = await final_router._lane_c(ctx, Decision("alert_off"), "tắt cảnh báo")
         assert list(reply.speech) == [final_router.SAFE_MODE_OFF]
         assert not w.session._nav_suspended
@@ -147,7 +147,7 @@ def test_new_turn_that_turns_alert_off_cancels_the_resume(monkeypatch):
         await w.session._cancel_work("lượt mới", keep_nav=True)
         await w.settle()
         assert w.said == [PAUSED] and sessions.active(DEV) is None  # chưa dựng lại: chờ lượt
-        ctx = SimpleNamespace(device=DEV, single_shot=False)
+        ctx = SimpleNamespace(device=DEV, single_shot=False, device_state={})
         await final_router._lane_c(ctx, Decision("alert_off"), "tắt cảnh báo")
         w.session._turn_idle.set()
         await w.settle()
@@ -176,7 +176,7 @@ def test_new_turn_that_is_not_alert_off_resumes_after_it_finishes(monkeypatch):
 
 def test_alert_off_with_no_session_is_harmless(monkeypatch):
     monkeypatch.setattr(device_session, "_registry", {})
-    ctx = SimpleNamespace(device="khong-co-phien", single_shot=False)
+    ctx = SimpleNamespace(device="khong-co-phien", single_shot=False, device_state={})
     reply = asyncio.run(final_router._lane_c(ctx, Decision("alert_off"), "tắt cảnh báo"))
     assert list(reply.speech) == [final_router.SAFE_MODE_OFF]
 

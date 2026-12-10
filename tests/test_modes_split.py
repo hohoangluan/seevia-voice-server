@@ -1,5 +1,5 @@
 import pytest
-"""Tách dẫn đường (điện thoại, Google Maps) khỏi cảnh báo vật cản (live nav qua WS)."""
+"""Dẫn đường và cảnh báo vật cản dùng các làn riêng và dừng cùng nhau khi có lệnh nói."""
 
 import json
 import time
@@ -77,7 +77,7 @@ def test_nav_start_without_destination_asks_then_confirms_without_live(world):  
     assert calls["actions"] == [("nav_start", {"destination": "Chợ bến thành"})]
 
 
-def test_nav_stop_keeps_obstacle_mode(world):  # noqa: F811
+def test_nav_stop_closes_obstacle_mode(world):  # noqa: F811
     rec, labels, calls = world
     session = sessions.claim(sessions.create(DEV, "nav").token)  # live nav đang chạy
     rec.text = "DỪNG CHỈ ĐƯỜNG"
@@ -85,7 +85,7 @@ def test_nav_stop_keeps_obstacle_mode(world):  # noqa: F811
     _turn("n3")
     _wait_actions(calls)
     assert [n for n, _ in calls["actions"]] == ["nav_stop"]
-    assert sessions.active(DEV) is session  # live nav còn nguyên
+    assert session.closed.is_set() and sessions.active(DEV) is None
 
 
 def test_alert_on_off_still_drive_live_nav(world):  # noqa: F811

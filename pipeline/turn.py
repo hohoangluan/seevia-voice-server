@@ -55,8 +55,8 @@ def _bypass(device: str, device_state: dict) -> Reply | None:
 
     Chỉ áp cho lượt KHÔNG có lời (no_speech). Lượt có lời đi qua bộ phân loại như thường — nó đã biết
     `music_playing`/`navigating` — nên "tăng âm lượng" lúc đang nghe nhạc là music_volume chứ không phải
-    dừng nhạc, và câu hỏi chat lúc đang dẫn đường không tắt chỉ đường. Dẫn đường (điện thoại) và cảnh báo
-    vật cản (live nav) là hai chế độ độc lập: dừng chỉ đường KHÔNG đóng live nav, muốn tắt thì nói "tắt cảnh báo".
+    dừng nhạc, và câu hỏi chat lúc đang dẫn đường không tắt chỉ đường. Nút bấm dừng việc đang chạy theo
+    thứ tự ở dưới. Lệnh nói dừng đi đường đóng cả dẫn đường lẫn cảnh báo qua router.
     """
     from lanes.phone import speech
 

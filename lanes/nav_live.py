@@ -166,6 +166,8 @@ async def run(ws: WebSocket, session: LiveSession) -> None:
                     _FRAME_POOL, ctx.run, process_frame, det, tracker, frame, box.taken_at, meter)
             if box.closed or session.closed.is_set():
                 break
+            if size[0]:
+                session.latest_nav_frame = (box.taken_at, frame)
             if result.level >= _HIGH_LEVEL:
                 clock.mark()  # TRƯỚC khi gửi: audio outbox phải dừng ngay, hazard đi trước
             alert = anti.decide(result)

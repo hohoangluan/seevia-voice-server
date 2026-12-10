@@ -103,6 +103,7 @@ class ClefResult:
     # làn; cổng làn D (`final_router._trusted`) coi như CHƯA đủ tin cậy -> hỏi lại.
     confidence_known: bool = True
     followup: float | None = None
+    go_action: str | None = None
 
 
 _client = net.LoopClient(
@@ -258,6 +259,7 @@ def decode(answers: dict, device: dict | None = None, seconds: float = 0.0) -> C
         return None
     confidence = float(root.get("confidence", 0.0))
     intent, mode = "chat", "read"
+    go_action = None
     if label == "ask" and (_noul(answers.get("needs_image")) or 0.0) >= 0.5:
         intent = "ask"
     elif label == "read":
@@ -265,6 +267,7 @@ def decode(answers: dict, device: dict | None = None, seconds: float = 0.0) -> C
         intent, mode = ("money", "read") if pick == "money" else ("ocr", pick if pick in _OCR_MODES else "read")
     elif label == "go":
         action = _choice(answers, "go_action").get("choice")
+        go_action = action if action in _GO_ACTIONS else None
         if action == "start":
             has_destination = (_noul(answers.get("has_destination")) or 0.0) >= 0.5
             intent = "nav_start" if has_destination else "alert_on"
@@ -291,6 +294,7 @@ def decode(answers: dict, device: dict | None = None, seconds: float = 0.0) -> C
                    and (_noul(answers.get("needs_web")) or 0.0) >= 0.5),
         seconds=seconds,
         followup=_noul(answers.get("followup")),
+        go_action=go_action,
     )
 
 

@@ -301,21 +301,24 @@ def _normalize_label(text: str, choices: list[str]) -> str | None:
 
 def stream_chat(
     messages: list[dict], max_tokens: int | None = None, on_logprobs=None, *,
-    complete_gemini: bool = False, **extra,
+    complete_gemini: bool = False, on_tool_calls=None, **extra,
 ) -> AsyncIterator[str]:
     """Sinh text theo mảnh (SSE). Chuyển đường chỉ khi CHƯA nhận được mảnh nào.
 
     `on_logprobs(items)`: nhận `logprobs.content` của từng mảnh (bật logprobs trong request) — dùng
-    để biết model chắc đến đâu ở các chữ số vừa đọc (lanes/ocr_live.py)."""
+    để biết model chắc đến đâu ở các chữ số vừa đọc (lanes/ocr_live.py).
+    `on_tool_calls(calls)`: nhận lời gọi tool đã ghép xong khi model chọn gọi tool.
+    """
     # Hàm thường bọc generator: mục đích + sổ token lấy LÚC GỌI (speculation tạo stream trong lượt, chỗ
     # gọi bọc `with llm_usage.purpose(...)` quanh dòng tạo), không phải lúc mảnh đầu được đọc.
     return _stream_chat(messages, max_tokens, on_logprobs, llm_usage.current_purpose("answer"),
-                        llm_usage.current_ledger(), extra, complete_gemini=complete_gemini)
+                        llm_usage.current_ledger(), extra, complete_gemini=complete_gemini,
+                        on_tool_calls=on_tool_calls)
 
 
 async def _stream_chat(
     messages: list[dict], max_tokens: int | None, on_logprobs, purpose: str, ledger, extra: dict,
-    *, complete_gemini: bool = False,
+    *, complete_gemini: bool = False, on_tool_calls=None,
 ) -> AsyncIterator[str]:
     """Stream theo `_plan(mục đích)`: nhánh hỏng TRƯỚC chữ đầu thì thử nhánh kia; đã ra chữ rồi mà đứt thì lỗi."""
     if on_logprobs is not None:
@@ -324,19 +327,26 @@ async def _stream_chat(
     failures: list[str] = []
     for i, branch in enumerate(plan):
         produced = [False]
+        branch_extra = extra
+        if on_tool_calls is not None and not branch.tools:
+            branch_extra = {key: value for key, value in extra.items() if key not in ("tools", "tool_choice")}
         # aclosing: lượt bị cắt (aclose ở ngoài) đóng nhánh con NGAY — httpx đóng, llm_call `cancelled` ghi liền.
         try:
             # 9router AG/Gemini có thể rơi mảnh SSE dù báo finish_reason=stop.
             # Làn A cần câu đầy đủ để đọc, nên dùng phản hồi nguyên khối trên đường này.
             if complete_gemini and branch.is_alt and branch.model.startswith("ag/gemini-"):
-                choice = await _complete_once(branch, messages, max_tokens, purpose, ledger, extra)
-                content = choice["message"].get("content")
+                choice = await _complete_once(branch, messages, max_tokens, purpose, ledger, branch_extra)
+                message = choice["message"]
+                if on_tool_calls is not None and message.get("tool_calls"):
+                    on_tool_calls(message["tool_calls"])
+                    return
+                content = message.get("content")
                 if not isinstance(content, str) or not content.strip():
                     raise LLMError(f"{branch.model} trả lời rỗng")
                 yield content.rstrip() + "\n"
                 return
             async with contextlib.aclosing(_stream_once(branch, messages, max_tokens, on_logprobs, purpose, ledger,
-                                                        extra, produced)) as stream:
+                                                        branch_extra, produced, on_tool_calls)) as stream:
                 async for delta in stream:
                     yield delta
             return
@@ -351,7 +361,7 @@ async def _stream_chat(
 
 async def _stream_once(
     branch: _Branch, messages: list[dict], max_tokens: int | None, on_logprobs, purpose: str, ledger,
-    extra: dict, produced: list[bool],
+    extra: dict, produced: list[bool], on_tool_calls=None,
 ) -> AsyncIterator[str]:
     """Một nhánh: chuyển đường trong nhánh chỉ khi CHƯA ra mảnh nào; ghi một `llm_call`."""
     body = _body_for(branch, messages, max_tokens or config.LLM_MAX_TOKENS, True, **extra)
@@ -364,6 +374,7 @@ async def _stream_once(
         for base in order:
             used = base
             started = time.monotonic()
+            tools = {}
             try:
                 async with _track_async(), branch.get_client().stream(
                     "POST", f"{base}/chat/completions", json=body, headers=branch.headers(),
@@ -385,9 +396,17 @@ async def _stream_once(
                             tokens = llm_usage.normalize_openai(obj["usage"]) or tokens
                         try:
                             choice = obj["choices"][0]
-                            delta = choice.get("delta", {}).get("content")
+                            message = choice.get("delta", {})
+                            delta = message.get("content")
                         except (KeyError, IndexError, TypeError, AttributeError):
                             continue
+                        if on_tool_calls is not None:
+                            for part in message.get("tool_calls") or ():
+                                key = part.get("index", 0)
+                                function = part.get("function") or {}
+                                call = tools.setdefault(key, {"name": "", "arguments": ""})
+                                call["name"] += function.get("name") or ""
+                                call["arguments"] += function.get("arguments") or ""
                         if on_logprobs is not None and (choice.get("logprobs") or {}).get("content"):
                             on_logprobs(choice["logprobs"]["content"])
                         if delta:
@@ -397,6 +416,8 @@ async def _stream_once(
                             produced[0] = True
                             out_chars += len(delta)
                             yield delta
+                if tools:
+                    on_tool_calls([{"function": function} for function in tools.values()])
                 status = "ok"
                 return
             except asyncio.CancelledError:

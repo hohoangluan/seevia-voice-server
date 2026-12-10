@@ -37,6 +37,7 @@ class LiveSession:
     closed: threading.Event = field(default_factory=threading.Event)
     # Hàng đợi audio đẩy vào phiên từ ngoài (vd. kết quả làn D khi đang dẫn đường).
     outbox: queue.Queue = field(default_factory=queue.Queue)
+    latest_nav_frame: tuple[float, bytes] | None = None
 
 
 class SessionManager:

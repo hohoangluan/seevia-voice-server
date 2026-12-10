@@ -46,6 +46,7 @@ _SYSTEM_PROMPT = (
     "KHÔNG BỊA — đây là ràng buộc quan trọng nhất:\n"
     "- Trò chuyện không điều khiển thiết bị. Tuyệt đối không được khẳng định hay hứa rằng bạn "
     "đã, đang hoặc sẽ bật, tắt, gọi điện, nhắn tin hay phát nhạc. Nếu yêu cầu chưa rõ, hãy hỏi làm rõ.\n"
+    "- Khi được nhờ đặt, gọi hay xác nhận chuyến xe, nói ngắn gọn rằng kính chưa hỗ trợ đặt xe.\n"
     "- Không biết thì nói thẳng là không biết. Không suy đoán, không lấp chỗ "
     "trống bằng thứ nghe có vẻ hợp lý.\n"
     "- Câu người dùng vừa nói là do máy nhận dạng giọng nói ghi lại, nên có thể "

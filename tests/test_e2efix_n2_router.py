@@ -348,3 +348,65 @@ def test_e2e09_short_reference_requires_visual_context_for_ask(ctx, lanes, prior
         ctx.context_turns = (conversation.Turn(0, "ask", "A", "Quả này là gì?", "Một quả táo."),)
     reply = asyncio.run(final_router.route(ctx, label("ask"), "Táo ấy"))
     assert (reply.intent, reply.lane) == ("ask" if prior_image else "chat", "A")
+
+
+@pytest.mark.parametrize("frame_age", [0.0, 2.0, None])
+def test_hazard_question_uses_only_fresh_live_frame(ctx, monkeypatch, frame_age):
+    import time
+    from live.session import sessions
+
+    active = sessions.claim(sessions.create(ctx.device, "nav").token)
+    if frame_age is not None:
+        active.latest_nav_frame = (time.monotonic() - frame_age, b"live")
+    ctx.device_state["alerting"] = True
+    ctx.image.return_value = SimpleNamespace(
+        jpeg=b"turn", arrived_at=time.monotonic(), llm_jpeg=lambda: b"turn",
+    )
+    monkeypatch.setattr(final_router.image_quality, "reject_reason", lambda *_: None)
+    monkeypatch.setattr(final_router, "_sync", lambda _ctx, stream: stream)
+    used_images = []
+
+    async def fake_answer(intent, text, image, **kwargs):
+        assert intent == "hazard"
+        used_images.append(image)
+        yield "Có ghế ở phía trước."
+
+    monkeypatch.setattr(final_router.general, "answer", fake_answer)
+
+    async def run():
+        command = clef.decode({
+            "intent": {"choice": "go", "confidence": 0.95},
+            "go_action": {"choice": "question"},
+        }, ctx.device_state)
+        reply = await final_router.route(ctx, label(command.intent, go_action=command.go_action),
+                                         "Đi thẳng được không?")
+        assert (reply.intent, reply.lane, reply.live) == ("hazard", "A", None)
+        assert [p async for p in reply.speech] == ["Có ghế ở phía trước."]
+
+    try:
+        asyncio.run(run())
+        assert used_images == [b"live" if frame_age == 0 else b"turn"]
+        assert ctx.image.await_count == (0 if frame_age == 0 else 1)
+        assert sessions.active(ctx.device) is active
+    finally:
+        sessions.release(active)
+
+
+def test_go_stop_closes_manual_obstacle_mode_and_stops_route(ctx, monkeypatch):
+    from live.session import sessions
+
+    active = sessions.claim(sessions.create(ctx.device, "nav").token)
+    ctx.device_state.update(navigating=True, alerting=True)
+    spoken = Mock(return_value=iter(["Đã dừng chỉ đường."]))
+    monkeypatch.setattr(final_router.phone, "speech", spoken)
+    result = asyncio.run(final_router.route(ctx, label("nav_stop", go_action="stop"), "Tắt cảnh báo vật cản."))
+    assert result.intent == "nav_stop"
+    assert active.closed.is_set()
+    spoken.assert_called_once_with("nav_stop", "Tắt cảnh báo vật cản.", {})
+    assert list(result.speech) == [final_router.SAFE_MODE_OFF, "Đã dừng chỉ đường."]
+
+
+def test_go_start_without_destination_uses_obstacle_mode(ctx):
+    result = asyncio.run(final_router.route(ctx, label("alert_on", go_action="start"),
+                                            "Bật chế độ di chuyển an toàn."))
+    assert result.intent == "alert_on" and result.live == "nav"

@@ -17,7 +17,7 @@ Bảy điểm dưới đây là chỗ kính gửi/nhận khác với tài liệu
 3. **Ảnh `capture` (mục 6.1):** trả đúng một JPEG có bề rộng **≥ 90 % cỡ xin** bằng khung `0x04`, trong vòng ~12 s. Từ 09/12 server nhận ảnh
    này kể cả khi nó tới sát một khung live (trước đó bị bỏ và kính phải chờ 12 s). Vẫn nên ngừng gửi khung live lúc đang chụp.
 4. **Kính phải làm theo `cam` / `hazard` / `end` bất cứ lúc nào, kể cả khi không có lượt nói trước đó** (mục 17.2): khi có tuyến đi bộ, server tự bật
-   cảnh báo vật cản (`cam qvga 8 fps`) và tự tắt (`end`) khi dừng chỉ đường.
+   cảnh báo vật cản (`cam qvga 15 fps`) và tự tắt (`end`) khi dừng chỉ đường.
 5. **Gọi và nhắn qua SIM điện thoại** (mục 17.1). Kính dùng lượt thoại thường và nhận kết quả bằng `reply result-*`.
 6. **Khung `reply` có thể đến không do bấm nút** (`result-*`, `result-phone-*`): không được coi là trả lời cho lượt gần nhất, không được dừng
    audio đang phát của câu khác (server đã xếp hàng, mục 4.2).
@@ -165,7 +165,7 @@ Live chạy **trên chính socket này**, bật sau `reply_end` của lượt c�
 
 | Khung | Ý nghĩa |
 |---|---|
-| `{"t":"cam","size":"vga","fps":5,"quality":12,"mode":"ocr"}` | đặt camera (OCR: vga 5 fps; nav: `qvga` 8 fps, quality 15) rồi gửi `0x04` liên tục |
+| `{"t":"cam","size":"vga","fps":5,"quality":12,"mode":"ocr"}` | đặt camera (OCR: vga 5 fps; nav: `qvga` 15 fps, quality 15) rồi gửi `0x04` liên tục |
 | `{"t":"capture","size":"uxga"}` | chụp **một** ảnh theo `size`, gửi lại bằng `0x04` (quy tắc ở mục 6.1) |
 | `{"t":"cue","id":"look_left"}` | phát clip cue từ flash (OCR: hướng dẫn căn chữ) |
 | `{"t":"hazard","level":2,"dir":"left","kind":"car"}` | cảnh báo vật cản. `level` 1–3; `dir` `left`/`center`/`right`; `kind` là tên lớp vật: `person`, `bicycle`, `car`, `motorbike`, `bus`, `truck`, `dog`, `traffic_light`, `hydrant`, `stop_sign`, `parking_meter`, `bench`, `chair`, `plant`. Theo spec: phát `hazard_<level>`; mức >= 2 thêm `dir_*`, mức 3 thêm `stop_now` (clip có sẵn, mục 7). Server đã chống làm phiền; kính phát mọi khung nhận được. |
@@ -194,9 +194,9 @@ chỉ kết thúc khi `end` (người dùng nói/bấm dừng chỉ đường, `
 
 `cam.mode` nhận `nav` hoặc `ocr`. Firmware hỗ trợ trường này dùng `mode` để chọn vòng đời live và
 chính sách nút bấm, còn `size` chỉ dùng để đặt cỡ cảm biến. Khi server cũ thiếu `mode`, firmware
-giữ suy luận cũ từ trạng thái reply và kích thước. VH mặc định giữ `qvga`/8 fps/q15 cho nav để tương thích
+giữ suy luận cũ từ trạng thái reply và kích thước. VH mặc định giữ `qvga`/15 fps/q15 cho nav để tương thích
 firmware hiện tại. Sau khi nạp firmware hiểu `mode`, có thể chọn `HAZARD_CAM_SIZE=vga` (q12),
-`HAZARD_CAM_FPS=5` hoặc `8`. OCR giữ VGA/5 fps/q12.
+`HAZARD_CAM_FPS` theo cấu hình. OCR giữ VGA/5 fps/q12.
 
 Chuỗi mẫu:
 
@@ -226,7 +226,7 @@ server 0x02... ("50 nghìn đồng." | "Tôi vẫn chưa đọc chắc được 
 (lượt mới/`turn_start`/socket đóng: huỷ như OCR live. Đang chỉ đường: live này tạm thay nav, xong server dựng lại nav. Không có WS (`/process`): chỉ nói câu hướng dẫn, không live.)
 
 -- nav --
-server reply(live:"nav", cues:[], audio) ; 0x02... ("Đã bật chế độ di chuyển an toàn.") ; reply_end ; {"t":"cam","size":"qvga","fps":8,"quality":15,"mode":"nav"}
+server reply(live:"nav", cues:[], audio) ; 0x02... ("Đã bật chế độ di chuyển an toàn.") ; reply_end ; {"t":"cam","size":"qvga","fps":15,"quality":15,"mode":"nav"}
 kính   0x04 <JPEG>...   server {"t":"hazard","level":2,"dir":"left","kind":"car"}
 kính   (bấm nút hỏi giờ: turn_start mới, nav vẫn chạy, hazard vẫn tới)   server {"t":"end"} khi người dùng dừng
 ```
@@ -452,12 +452,14 @@ Cần **token riêng** của kính: báo tin/cuộc gọi đến chỉ tới đ�
 
 Kính dùng `/v2/session` với token riêng. Khi nghe "Chỉ đường đến …", VH yêu cầu
 điện thoại gửi GPS trong nền và tìm điểm đến trong dữ liệu OSM cục bộ.
-Sau khi có tuyến đi bộ, kính nhận `{"t":"cam","size":"qvga","fps":8,"quality":15,"mode":"nav"}`
+Sau khi có tuyến đi bộ, kính nhận `{"t":"cam","size":"qvga","fps":15,"quality":15,"mode":"nav"}`
 và nghe "Đã bật chế độ di chuyển an toàn." nếu VH vừa bật chế độ.
 Các câu chỉ hướng đi qua audio `0x02` và nhường hàng đợi cho cảnh báo vật cản.
-"Dừng dẫn đường", bấm nút không nói, tới nơi hoặc mất GPS đều kết thúc dẫn đường.
-VH gửi `{"t":"end"}` khi tắt camera do phiên dẫn đường tự bật. Nếu người dùng đã
-bật cảnh báo riêng, camera vẫn chạy. Kính xử lý `cam` và `end` ngay cả lúc rảnh.
+Câu hỏi “Phía trước có vật cản không?” trả lời bằng audio của lượt, với `reply.live: null`. VH dùng ảnh
+nav mới nhất còn hạn một giây hoặc ảnh của lượt hỏi.
+Lệnh nói dừng dẫn đường hoặc tắt cảnh báo dừng cả hai chế độ. VH gửi `{"t":"end"}` nếu camera cảnh báo
+đang chạy. Khi đến nơi hoặc mất GPS, VH chỉ tắt cảnh báo do dẫn đường tự bật. Kính xử lý `cam` và `end`
+ngay cả lúc rảnh.
 
 ### 17.3 Đọc tin nhắn và báo tin/cuộc gọi đến
 

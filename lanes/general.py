@@ -12,7 +12,7 @@ import time
 from collections.abc import AsyncIterator
 
 import config
-from handlers import ask_image, chat, describe_hazard, describe_space, find_object, read_money
+from handlers import ask_image, chat, describe_hazard, find_object, read_money
 from lanes import chat_guard, repeat_guard
 from models import llm
 
@@ -31,6 +31,22 @@ _SEARCH_BLOCK = (
     "thay đổi theo ngày; không có thì nói thẳng là chưa tra được):\n{results}\n\n"
 )
 
+WEB_SEARCH_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "web_search",
+        "description": (
+            "Tra Google cho thông tin mới hoặc địa điểm cụ thể: thời tiết, tin tức, giá, tỉ số, giờ mở cửa. "
+            "Chỉ gọi khi cần kết quả mạng để trả lời. Khi gọi thì chỉ gửi lời gọi tool. "
+            "Câu hỏi kiến thức chung, tính toán và trò chuyện trả lời trực tiếp."
+        ),
+        "parameters": {
+            "type": "object", "properties": {"query": {"type": "string", "description": "Cụm từ tra cứu"}},
+            "required": ["query"],
+        },
+    },
+}
+
 _CHAT_REFERENCE = re.compile(
     r"\b(?:ở đó|chỗ đó|nơi đó|thành phố đó|nước đó|người đó|chị ấy|anh ấy|"
     r"cái đó|việc đó|bài đó|câu đó|số đó|ảnh đó|vừa rồi|ban nãy|lúc nãy|còn gì nữa|kể tiếp)\b",
@@ -39,9 +55,7 @@ _CHAT_REFERENCE = re.compile(
 
 
 def _vision_task(intent: str, text: str) -> str:
-    if intent == "space":
-        return describe_space._PROMPT
-    if intent == "ask":
+    if intent in ("space", "ask"):
         return ask_image._PROMPT
     if intent == "hazard":
         return describe_hazard._PROMPT
@@ -154,7 +168,7 @@ async def _stop_on_loop(chunks: AsyncIterator[str]) -> AsyncIterator[str]:
 
 async def answer(intent: str, text: str, image: bytes | None = None,
                  search: list[dict] | None = None, search_failed: bool = False, *,
-                 history: list[dict] | None = None) -> AsyncIterator[str]:
+                 history: list[dict] | None = None, on_tool_calls=None) -> AsyncIterator[str]:
     started = time.monotonic()
     if intent == "chat" and not search:
         local = chat.clock_answer(text)
@@ -163,9 +177,12 @@ async def answer(intent: str, text: str, image: bytes | None = None,
             yield local + "\n"
             return
     size = 0
-    stream = _stop_on_loop(
-        llm.stream_chat(messages(intent, text, image, search, search_failed, history=history), complete_gemini=True)
-    )
+    tools = {} if on_tool_calls is None else {
+        "tools": [WEB_SEARCH_TOOL], "tool_choice": "auto", "on_tool_calls": on_tool_calls,
+    }
+    stream = _stop_on_loop(llm.stream_chat(
+        messages(intent, text, image, search, search_failed, history=history), complete_gemini=True, **tools,
+    ))
     if intent == "chat":
         stream = chat_guard.safe_sentences(stream)
     async for piece in short_first_sentence(stream):

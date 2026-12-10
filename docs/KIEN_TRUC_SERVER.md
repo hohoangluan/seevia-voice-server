@@ -114,8 +114,6 @@ Khai báo trong `actions.py`, tất cả đều `POST`, trả **202** + `request
 
 | Đường dẫn | operation | Timeout |
 |---|---|---|
-| `/api/v1/service/ride/quote` | `ride_quote` | 60s |
-| `/api/v1/service/ride/confirm` | `ride_confirm` | 90s |
 | `/api/v1/service/music/play` | `music_play` | 45s |
 | `/api/v1/service/music/stop` | `music_stop` | 30s |
 | `/api/v1/service/music/volume` | `music_volume` | 30s |

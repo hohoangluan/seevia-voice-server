@@ -38,13 +38,12 @@ import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from tools.convert_intent_gold import convert
-
 ROOT = Path(__file__).resolve().parents[2]  # VH
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from models.clef.client import LABELS  # noqa: E402
+from models.clef.client import INTERNAL_LABELS as LABELS  # noqa: E402
+from tools.convert_intent_gold import convert  # noqa: E402
 from tools.intent_gold import sol  # noqa: E402
 
 DATA = ROOT / "data" / "intent"
@@ -53,7 +52,7 @@ TEST_RATIO = 0.4
 REVIEW_CAP = 20
 
 # Nhãn thuộc làn D (Phone Action) = HANDLERS trong `lanes/phone.py`. Sai ở đây là
-# sai hành động thật (gọi nhầm người, đặt nhầm xe), nên review ưu tiên các nhãn này.
+# sai hành động thật (gọi nhầm người, dẫn sai điểm đến), nên review ưu tiên các nhãn này.
 LANE_D = frozenset({
     "contact_call", "emergency_call", "nav_start", "nav_stop",
     "music_play", "music_stop", "music_volume", "message_send", "message_read",

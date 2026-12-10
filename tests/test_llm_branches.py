@@ -567,3 +567,76 @@ def test_aistudio_alt_preset():
         env=env, capture_output=True, text=True, check=True, cwd=os.path.dirname(os.path.dirname(__file__)),
     ).stdout.split()
     assert out == ["https://generativelanguage.googleapis.com/v1beta/openai", "gemini-3.1-flash-lite", "True"]
+
+
+def test_answer_tool_on_9router_gemini_full_response(monkeypatch, alt):
+    from lanes import general
+    from models import search
+    from pipeline.final_router import _tool_web_answer
+    from pipeline.intent_early import Decision
+
+    monkeypatch.setattr(client.config, "LLM_ROUTE", "answer=alt")
+    monkeypatch.setattr(client.config, "LLM_ALT_MODEL", "ag/gemini-3.1-flash-lite")
+    monkeypatch.setattr(client.config, "LLM_FALLBACK", False)
+    monkeypatch.setattr(client.config, "SEARCH_FILLER", False)
+    monkeypatch.setattr(search, "available", lambda: True)
+    requests, queries = [], []
+
+    async def fake_search(query):
+        queries.append(query)
+        return [{"title": "Kết quả", "snippet": "Bảo tàng mở đến 17 giờ."}]
+
+    def handler(request):
+        body = json.loads(request.content)
+        requests.append(body)
+        assert _is_alt(request) and body["stream"] is False
+        if "tools" not in body:
+            assert "Bảo tàng mở đến 17 giờ" in body["messages"][-1]["content"]
+            message = {"content": "Bảo tàng mở đến mười bảy giờ."}
+        elif "bảo tàng" in body["messages"][-1]["content"].lower():
+            assert body["tools"] == [general.WEB_SEARCH_TOOL] and body["tool_choice"] == "auto"
+            message = {"content": None, "tool_calls": [{"id": "t1", "type": "function", "function": {
+                "name": "web_search", "arguments": '{"query":"giờ mở cửa bảo tàng"}',
+            }}]}
+        else:
+            message = {"content": "Hai cộng hai bằng bốn."}
+        return httpx.Response(200, json={"choices": [{"message": message}]})
+
+    _mock(monkeypatch, handler)
+    monkeypatch.setattr(search, "search", fake_search)
+
+    async def answer(text):
+        return "".join([p async for p in _tool_web_answer(Decision("chat"), text, [])])
+
+    assert "bằng bốn" in asyncio.run(answer("Hai cộng hai bằng bao nhiêu?"))
+    assert queries == [] and len(requests) == 1
+    assert "mười bảy giờ" in asyncio.run(answer("Hôm nay bảo tàng mở tới mấy giờ?"))
+    assert queries == ["giờ mở cửa bảo tàng"] and len(requests) == 3
+
+
+def test_stream_chat_assembles_tool_fragments(monkeypatch, alt):
+    from lanes.general import WEB_SEARCH_TOOL
+
+    monkeypatch.setattr(client.config, "LLM_ROUTE", "answer=alt")
+
+    def handler(request):
+        assert json.loads(request.content)["stream"] is True
+        return httpx.Response(200, content=_sse(
+            {"choices": [{"delta": {"tool_calls": [{"index": 0, "function": {
+                "name": "web_search", "arguments": '{"query":',
+            }}]}}]},
+            {"choices": [{"delta": {"tool_calls": [{"index": 0, "function": {
+                "arguments": '"giá vàng"}',
+            }}]}}]},
+            {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]},
+        ))
+
+    _mock(monkeypatch, handler)
+    tools = []
+
+    async def run():
+        return [p async for p in client.stream_chat([client.user_message("Giá vàng?")],
+                                                     on_tool_calls=tools.extend, tools=[WEB_SEARCH_TOOL])]
+
+    assert asyncio.run(run()) == []
+    assert tools == [{"function": {"name": "web_search", "arguments": '{"query":"giá vàng"}'}}]

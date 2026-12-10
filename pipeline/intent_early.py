@@ -102,9 +102,9 @@ def is_feature_question(text: str) -> bool:
 
 
 _RIDE_REQUEST = re.compile(
-    r"^(?:(?:hãy|xin|làm ơn|bạn có thể|kính ơi|giúp tôi|tôi muốn|tôi cần)\s+)*"
+    r"^(?:(?:hãy|xin|làm ơn|bạn có thể|kính ơi|giúp tôi|tôi muốn|tôi cần|cần)\s+)*"
     r"(?:(?:đặt|gọi|kêu|hủy|huỷ|xác nhận đặt)\s+(?:(?:một|chiếc|cuốc|chuyến)\s+)*"
-    r"(?:xe|grab|taxi)|đặt chuyến (?:đi|tới|đến))\b",
+    r"(?:xe(?!\s+(?:cấp cứu|cứu thương)\b)|grab|taxi)|đặt chuyến (?:đi|tới|đến))\b",
     re.IGNORECASE,
 )
 
@@ -118,7 +118,7 @@ _RULES: tuple[tuple[re.Pattern, str, str], ...] = tuple(
     (re.compile(rf"(?<!\w)(?:{pattern})(?!\w)"), intent, mode)
     for pattern, intent, mode in (
         (_NON_COMMAND, "chat", ""),
-        (r"cấp cứu|khẩn cấp|cứu tôi|cứu với|sos", "emergency_call", ""),
+        (r"cấp cứu|gọi xe cứu thương|khẩn cấp|cứu tôi|cứu với|sos", "emergency_call", ""),
         # STT hay nghe "tắt" thành "tắc/tất/tát" (cùng âm không dấu thanh): vẫn là tắt, không phải bật.
         (r"(?:tắt|tắc|tất|tát|ngắt|huỷ|hủy|dừng|ngừng|thôi)(?: chức năng)? cảnh báo|ngừng nhắc vật cản|"
          r"đừng (?:báo|nhắc) (?:vật cản|chướng ngại)", "alert_off", ""),
@@ -214,6 +214,7 @@ class Decision:
     # False: Gemma không trả logprobs nên `confidence` là giả định (xem ClefResult.confidence_known).
     confidence_known: bool = True
     followup: float | None = None
+    go_action: str | None = None
 
     @property
     def lane(self) -> str:
@@ -328,6 +329,7 @@ class EarlyIntent:
                 backend=getattr(result, "source", "") or "",
                 confidence_known=getattr(result, "confidence_known", True),
                 followup=getattr(result, "followup", None),
+                go_action=getattr(result, "go_action", None),
             )
 
         if rule is not None:

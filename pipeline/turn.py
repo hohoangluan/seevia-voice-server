@@ -24,7 +24,7 @@ from pipeline import conversation, device_ctx, final_router, metrics, pending_ac
 from pipeline.final_router import Speculation, TurnContext
 from pipeline.intent_early import Decision
 from pipeline.image_buffer import image_buffer
-from pipeline.intent_early import EarlyIntent, LANE, is_location_question, keyword_rule
+from pipeline.intent_early import EarlyIntent, LANE, is_location_question, is_ride_request, keyword_rule
 from pipeline.prewarm import Prewarmer
 from pipeline.reply import Reply
 from pipeline.stt_stream import StreamingTranscriber
@@ -144,12 +144,14 @@ async def _decide(ctx: TurnContext, early: EarlyIntent, text: str) -> Decision:
 def _speculate(ctx: TurnContext, early: EarlyIntent, text: str) -> None:
     """Sau bản ghi cuối, trong lúc chờ Clef: chạy trước phần KHÔNG có tác dụng phụ."""
     if ((ctx.sim_ringing and ctx.sim_ringing() and phone.ringing_intent(text))
-            or is_location_question(text) or clock_answer(text)):
+            or is_location_question(text) or is_ride_request(text) or clock_answer(text)):
         return
     guess = early.guess or keyword_rule(text)
     if not config.SPECULATIVE_FINAL or guess is None:
         return
     intent, mode = guess
+    if (intent == "chat" and config.ASK_WEB_TOOL) or (intent == "hazard" and ctx.device_state.get("alerting")):
+        return  # lượt thật mới có tool tra cứu hoặc ảnh mới nhất của phiên nav
     loop = asyncio.get_running_loop()
     if LANE.get(intent) == "A" and not (intent == "ocr" and mode == "reread"):
         image = None

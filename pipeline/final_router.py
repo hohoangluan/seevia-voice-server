@@ -7,10 +7,13 @@ Với `/process` thì `ctx.single_shot = True`: không có WebSocket nào để 
 
 import asyncio
 import contextlib
+import json
 import logging
 import re
+import time
 from collections.abc import AsyncIterator, Callable
 from dataclasses import replace
+from itertools import chain
 from urllib.parse import quote
 
 import config
@@ -141,6 +144,7 @@ _BARE_FEATURE = {
 }
 _BARE_NOISE = re.compile(r"[^\w\s]|\b(?:xin|làm ơn|hãy|đi|nhé|nha|ạ|giúp tôi|cho tôi|giùm tôi)\b")
 _ALERTS = {"alert_on", "alert_off"}
+_NAV_FRAME_MAX_AGE_S = 1.0
 _ALERT_OBJECT = r"(?:(?:vat|bat|bac) can|vat (?:chan|cam)|chuong ngai(?: vat)?)"
 _ALERT_NAME = r"(?:(?:chuc nang|che do) )?canh? (?:bao|mau)"
 _BARE_ALERT = re.compile(rf"(?:(?:mat|bat) )?{_ALERT_NAME}(?: {_ALERT_OBJECT})?")
@@ -269,9 +273,14 @@ async def _route_alert(ctx: TurnContext, d: Decision, text: str) -> Reply | None
         return None
     ctx.cancel_speculation()
     phone.clear_pending(ctx.device)
-    if starts_on and not conflict:
+    model_start = d.go_action == "start" and d.intent == "alert_on" and not starts_off and not negation
+    if (starts_on or model_start) and not conflict:
         return await _lane_c(ctx, Decision("alert_on"), text)
     if not conflict:
+        if d.go_action == "stop" and d.intent == "alert_off":
+            if alerting or ctx.device_state.get("navigating"):
+                return await _lane_c(ctx, d, text)
+            return Reply(speech=[ALERT_ALREADY_OFF], intent="alert_off", lane="C")
         # Không có động từ rõ ("Mất cảnh báo": STT hay nghe "Bật" thành "Mất") thì hỏi lại, đừng khẳng định chiều nào.
         if not alerting and (starts_off or (d.intent == "alert_off" and negation)):
             # Result callbacks can start the obstacle mode after this turn sampled device state.
@@ -311,9 +320,20 @@ async def _lane_a(ctx: TurnContext, d: Decision, text: str) -> Reply:
 
     history = conversation.context_for(d.intent, d.followup, ctx.context_turns)
     image = None
-    if d.intent in general.VISION_INTENTS:
+    live = sessions.active(ctx.device) if d.intent == "hazard" else None
+    frame = live.latest_nav_frame if live is not None and live.mode == "nav" else None
+    if frame is not None:
+        arrived, jpeg = frame
+        if time.monotonic() - arrived <= _NAV_FRAME_MAX_AGE_S:
+            reason = await asyncio.to_thread(image_quality.reject_reason, d.intent, jpeg)
+            if reason is None:
+                image = jpeg
+                if ctx.capture is not None:
+                    ctx.capture.image = (arrived, image)
+    used_live = image is not None
+    if image is None and d.intent in general.VISION_INTENTS:
         entry = await ctx.image()
-        use_prior = conversation.is_followup(d.followup) and bool(history)
+        use_prior = d.intent != "hazard" and conversation.is_followup(d.followup) and bool(history)
         if entry is None and not use_prior:
             return Reply(cues=["no_image"], intent=d.intent, lane="A")
         if entry is not None:
@@ -331,17 +351,18 @@ async def _lane_a(ctx: TurnContext, d: Decision, text: str) -> Reply:
     if d.intent == "chat":
         # Thống kê tỷ lệ cần tra web: mẫu số = lượt chat đã tới bước quyết định này; chủ đề chỉ là nhãn.
         usage.signal("needs_web_decided")
-        if d.needs_web:
+        if d.needs_web and not config.ASK_WEB_TOOL:
             usage.signal("needs_web", intent_early.web_topic(text))
-    if d.intent == "chat" and d.needs_web:
+    if d.intent == "chat" and (config.ASK_WEB_TOOL or d.needs_web):
         # Câu chạy trước (speculation) sinh khi chưa có kết quả tra -> không dùng.
         if ctx.spec_answer is not None:
             ctx.spec_answer.cancel()
             ctx.spec_answer = None
-        return Reply(speech=_sync(ctx, _web_answer(d, text, history)), intent=d.intent, lane="A")
+        generated = (_tool_web_answer(d, text, history) if config.ASK_WEB_TOOL else _web_answer(d, text, history))
+        return Reply(speech=_sync(ctx, generated), intent=d.intent, lane="A")
 
     spec = ctx.spec_answer
-    if spec is not None and spec.key == (d.intent, text) and ctx.spec_history == history:
+    if spec is not None and not used_live and spec.key == (d.intent, text) and ctx.spec_history == history:
         ctx.spec_answer = None
         logger.info("làn A: dùng câu trả lời đã sinh song song với Clef")
         return Reply(speech=_sync(ctx, _judged(d.intent, spec.replay())), intent=d.intent, lane="A")
@@ -388,7 +409,37 @@ _NEEDS_PLACE = re.compile(r"\b(?:thời tiết|trời (?:có )?(?:mưa|nắng)|n
 _PLACE_WAIT_S = 4.0
 
 
-async def _web_answer(d: Decision, text: str, history: list[dict] | None = None) -> AsyncIterator[str]:
+async def _tool_web_answer(d: Decision, text: str, history: list[dict]) -> AsyncIterator[str]:
+    calls = []
+    async with contextlib.aclosing(general.answer(d.intent, text, history=history, on_tool_calls=calls.extend)) as stream:
+        async for piece in stream:
+            yield piece
+    if not calls:
+        return
+    query = ""
+    for call in calls:
+        try:
+            function = call["function"]
+            if function["name"] != "web_search":
+                continue
+            raw = json.loads(function["arguments"])["query"]
+            if isinstance(raw, str):
+                query = " ".join(raw.split())[:300]
+                if query:
+                    break
+        except (KeyError, TypeError, ValueError):
+            continue
+    if not query:
+        async for piece in general.answer(d.intent, text, search_failed=True, history=history):
+            yield piece
+        return
+    usage.signal("needs_web", intent_early.web_topic(text))
+    async for piece in _web_answer(d, text, history, query=query):
+        yield piece
+
+
+async def _web_answer(d: Decision, text: str, history: list[dict] | None = None, *,
+                      query: str | None = None) -> AsyncIterator[str]:
     """Câu cần tra web: câu đệm phát NGAY, tra (trần `SEARCH_TIMEOUT_S`) chạy dưới câu đệm.
 
     Không khoá hoặc tra hỏng -> `search_failed`: Gemma nói thẳng là chưa tra được.
@@ -398,8 +449,8 @@ async def _web_answer(d: Decision, text: str, history: list[dict] | None = None)
     else:
         if config.SEARCH_FILLER:
             yield FILLER_SEARCHING + "\n"
-        query = text
-        if _NEEDS_PLACE.search(text):
+        query = query or text
+        if _NEEDS_PLACE.search(query) or _NEEDS_PLACE.search(text):
             # Thời tiết/quanh đây mà chưa có vị trí: hỏi điện thoại (chạy dưới câu đệm), rồi ghép địa chỉ vào câu tra.
             # Kính thật 09/12: tra "Thời tiết hôm nay thế nào" không địa điểm -> trả lời từ chối dài 10 s.
             if not chat.place_hint():
@@ -409,7 +460,7 @@ async def _web_answer(d: Decision, text: str, history: list[dict] | None = None)
                                            _PLACE_WAIT_S + 0.5)
             place = chat.place_hint()
             if place:
-                query = f"{text} {place}"
+                query = f"{query} {place}"
         task = asyncio.ensure_future(search.search(query))
         try:
             results = await task
@@ -645,15 +696,20 @@ def _fire_after_readback(ctx: TurnContext, intent: str, text: str, params: dict,
     return line, arm
 
 
-def alert_off_now(device: str) -> Reply:
-    """Tắt cảnh báo vật cản ngay (lời nói "tắt cảnh báo" hoặc bấm không nói khi đang bật)."""
+def _stop_obstacle_mode(device: str) -> bool:
     usage_sessions.close_kind(device, "alert_mode", "user_off")
-    sessions.close_device(device, "nav")
+    closed = sessions.close_device(device, "nav")
     from live import device_session  # nhập muộn: device_session nhập pipeline
 
     held = device_session.session_for(device)
     if held is not None:
         held.drop_suspended_nav()  # nav đang bị OCR tạm dừng: người dùng đã tắt, đừng bật lại
+    return closed
+
+
+def alert_off_now(device: str) -> Reply:
+    """Tắt cảnh báo vật cản khi bấm mà không nói."""
+    _stop_obstacle_mode(device)
     return Reply(speech=[SAFE_MODE_OFF], intent="alert_off", lane="C")
 
 
@@ -661,6 +717,8 @@ async def _lane_c(ctx: TurnContext, d: Decision, text: str, params: dict | None 
     if ctx.single_shot and d.intent == "alert_on":
         return Reply(speech=[NO_LIVE_MESSAGE], intent=d.intent, lane="C")
     if d.intent == "alert_off":
+        if ctx.device_state.get("navigating"):
+            return await _lane_d(ctx, replace(d, intent="nav_stop"), text, params={})
         return alert_off_now(ctx.device)
     # Làn C chỉ còn cảnh báo vật cản; dẫn đường (nav_start/nav_stop) là hành động điện thoại ở làn D.
     session = ctx.prewarmer.session("nav")  # alert_on
@@ -798,8 +856,12 @@ async def _lane_d(ctx: TurnContext, d: Decision, text: str, params: dict | None 
         return Reply(speech=[phone.body_question(params[slot])], intent=intent, lane="D", params=params,
                      reprompt=["missing_body"])
     if intent not in phone.CONFIRM_INTENTS:
-        # music_stop / music_volume: không nguy hiểm, chạy ngay như cũ.
-        return Reply(speech=phone.speech(intent, text, params), intent=intent, lane="D", params=params,
+        spoken = phone.speech(intent, text, params)
+        if intent == "nav_stop":
+            closed = _stop_obstacle_mode(ctx.device)
+            if closed or ctx.device_state.get("alerting"):
+                spoken = chain([SAFE_MODE_OFF], spoken)
+        return Reply(speech=spoken, intent=intent, lane="D", params=params,
                      private_speech=intent == "message_read")
     harmless = intent in _HARMLESS_INTENTS and not _STARTS_NEGATED.search(text)
     if not (known_contact or harmless or _trusted(d) or _direct(d, text)):
@@ -885,6 +947,10 @@ async def route(ctx: TurnContext, d: Decision, text: str) -> Reply:
     if intent_early.is_feature_question(text):
         phone.clear_pending(ctx.device)
         return await _lane_a(ctx, replace(d, intent="chat", needs_web=False), text)
+
+    if d.intent == "hazard":
+        phone.clear_pending(ctx.device)
+        return await _lane_a(ctx, d, text)
 
     if d.intent in ("chat", "music_play") and _NO_MORE_MUSIC.fullmatch(text.lower().strip(" .!?")):
         ctx.cancel_speculation()

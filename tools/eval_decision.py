@@ -23,7 +23,7 @@ def percentiles(values: list[float]) -> dict:
 
 
 class DecisionMeter:
-    def __init__(self, limit: int, rpm: int = 36):
+    def __init__(self, limit: int, rpm: int = 20):
         self.limit = limit
         self.interval = 60 / rpm
         self.next_at = 0.0

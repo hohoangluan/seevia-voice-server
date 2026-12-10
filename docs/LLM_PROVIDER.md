@@ -17,11 +17,23 @@ Header xác thực: `Authorization: Bearer <LLM_API_KEY>`.
 - Thinking (UIT): `extra_body={"chat_template_kwargs": {"enable_thinking": True}}`. Phần suy nghĩ nằm trong `content` trước câu trả lời, nên lấy khối JSON cuối cùng rồi mới validate.
 - Gặp 429 hoặc lỗi mạng thì chờ rồi thử lại; không tắt retry của client.
 
-## Clef
+## Gemini Decision và Clef
+
+VH gửi sáu nhãn gốc `ask`, `read`, `go`, `contact`, `music`, `find` cùng các câu hỏi phụ trong một request.
+`models/clef/client.py` ánh xạ kết quả về intent nội bộ trước khi định tuyến. Gemini Decision
+(`CLEF_PROVIDER=google`) dùng `input` là chuỗi JSON của cùng state và trả `answers` ở gốc. Clef
+(`CLEF_PROVIDER=cloudflare`) dùng object `state` và trả `result.answers`.
+
+Với `ASK_WEB_TOOL=0` (mặc định), Decision chấm `needs_web` để VH chọn lượt tra SerpAPI.
+Với `ASK_WEB_TOOL=1`, yêu cầu hỏi đáp bằng chữ có tool `web_search(query)` tự chọn. Model gọi tool thì VH
+tra SerpAPI rồi gửi kết quả vào lời nhắc trả lời. Model trả chữ ngay thì dùng luồng trả lời thông thường.
+Bàn đo thử đường này chạy qua làn A bằng `python -m tools.bench_ask_web_tool` trên bản 9router riêng.
+
+### Clef trên Cloudflare
 
 Cloudflare Workers AI, model `@cf/cloudflare/clef-flash`. Phân loại lượt gõ trước khi đến model lớn. Timeout 1 giây (đo p50 0,55 s, chậm nhất 1,3 s); quá hạn hoặc thiếu key thì Clef không quyết định gì.
 
-### Cách gọi Clef (schema đầy đủ)
+#### Cách gọi Clef (schema đầy đủ)
 
 Clef **không sinh văn bản**: nhận một `state` kèm tối đa 64 câu hỏi có kiểu, trả xác suất cho từng câu trong một lượt (`output_tokens` luôn 0). JSON Schema gốc của Cloudflare lưu ở `data/clef/clef-flash-input.schema.json` và `data/clef/clef-flash-output.schema.json`; nguồn: <https://developers.cloudflare.com/workers-ai/models/clef-flash/>.
 

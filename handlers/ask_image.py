@@ -2,26 +2,16 @@ from collections.abc import Iterator
 
 from models import vlm
 
-# Hỏi MỘT điều cụ thể về thứ camera đang thấy: "cái này là gì", "áo màu gì",
-# "hạn sử dụng ngày nào", "màn hình đang báo gì".
-#
-# Tách khỏi `describe_space` vì đo trên VizWiz-VQA (300 câu, 2026-10-20) và chấm
-# tay 50 câu (2026-10-21): đi qua prompt mô tả không gian thì câu nào cũng mở
-# bằng loại phòng rồi bố cục (trung vị 34 từ ~ 10 giây đọc), câu hỏi chỉ được
-# trả lời ở cuối hoặc không được trả lời; prompt đó còn cấm đọc chữ nên "số thẻ
-# là bao nhiêu" bị đẩy sang "hãy hỏi riêng". Trước đó bộ phân loại không có
-# nhãn cho loại câu này: 21 % câu hỏi về ảnh rơi vào `chat` (không gửi ảnh),
-# 28 % vào `ocr` (đọc cả trang, bỏ qua câu hỏi).
 _PROMPT = (
-    "Bạn đang TRẢ LỜI CÂU HỎI CHO NGƯỜI MÙ. Họ không tự nhìn được ảnh, chỉ NGHE "
-    "câu trả lời đọc thành tiếng một lần, không xem lại được. Họ vừa hỏi MỘT câu "
-    "về thứ camera trên kính đang thấy (thường là vật họ đang cầm hoặc màn hình "
-    "trước mặt). Việc của bạn là trả lời đúng câu đó, như một người sáng mắt "
-    "đứng cạnh trả lời nhanh.\n"
+    "Bạn trả lời người khiếm thị bằng tiếng Việt dựa vào thứ camera trên kính thấy. "
+    "Nếu họ hỏi một chi tiết, trả lời thẳng chi tiết đó như người đứng cạnh. "
+    "Nếu họ hỏi chung ‘Xung quanh có gì?’ hoặc nhờ tả cảnh, mở đầu bằng loại không gian "
+    "nhìn thấy được, rồi nói bố cục theo hướng trái, phải, giữa và các mốc nhận biết "
+    "như biển tên đọc rõ. Ảnh cận cảnh thì tả vật đang thấy. "
+    "Tả cảnh trong 2 đến 3 câu, tối đa 40 từ. Bỏ qua quần áo người lạ và chữ dài trên giấy.\n"
     "\n"
     "Cách trả lời:\n"
-    "- Câu đầu tiên CHÍNH LÀ câu trả lời. Thường một câu là đủ, tối đa hai câu, "
-    "dưới 25 từ.\n"
+    "- Với câu hỏi chi tiết, câu đầu tiên là câu trả lời. Thường một câu là đủ, tối đa hai câu dưới 25 từ.\n"
     # Chấm tay: "Đây là hộp bánh mì que Ý" được khen; tả cả mặt bàn, bàn tay,
     # căn phòng thì bị chê thừa ở gần như mọi câu.
     "- Hỏi \"cái này là gì\": nói tên vật, kèm hãng, loại hoặc vị nếu đọc được "
@@ -54,4 +44,4 @@ _PROMPT = (
 
 
 def handle(image: bytes, command_text: str) -> Iterator[str]:
-    return vlm.generate_stream(_PROMPT, image=image)
+    return vlm.generate_stream(f'{_PROMPT}\n\nNgười dùng nói: "{command_text}"', image=image)

@@ -153,12 +153,21 @@ class _Branch:
 
     @property
     def logprobs(self) -> bool:
-        return config.LLM_ALT_LOGPROBS if self.is_alt else True
+        return config.LLM_ALT_LOGPROBS if self.is_alt else config.LLM_LOGPROBS
 
     @property
     def structured(self) -> bool:
-        """Ép tập nhãn bằng `structured_outputs` của vLLM (chỉ Gemma)."""
-        return not self.is_alt
+        """Ép tập nhãn bằng `structured_outputs` của vLLM (Gemma UIT; Cloudflare lờ khoá này)."""
+        return not self.is_alt and config.LLM_STRUCTURED
+
+    @property
+    def schema(self) -> bool:
+        return config.LLM_ALT_SCHEMA if self.is_alt else config.LLM_SCHEMA
+
+    @property
+    def tools(self) -> bool:
+        """Trích tham số bằng tool calling: nhánh phụ luôn có; nhánh chính khi `LLM_TOOLS` (Cloudflare)."""
+        return self.is_alt or config.LLM_TOOLS
 
     def get_client(self) -> httpx.AsyncClient:
         return (_alt_client if self.is_alt else _client).get()
@@ -251,27 +260,31 @@ def _with_tail(messages: list[dict], tail: str) -> list[dict]:
 
 def _body_for(branch: _Branch, messages: list[dict], max_tokens: int, stream: bool, alt_tail: str | None = None,
               **extra) -> dict:
-    """Body cho nhánh. Gemma: `_body` nguyên vẹn (`alt_tail` bỏ qua). Nhánh phụ: bỏ khoá chỉ vLLM hiểu, bỏ
-    logprobs/schema khi đường không hỗ trợ (9router: gửi cũng bị lờ, chỉ thêm rủi ro lỗi); tập nhãn của
-    `structured_outputs.choice` thành câu dặn (hoặc `alt_tail` riêng của nơi gọi, vd. đọc tiền kèm độ chắc)."""
-    if not branch.is_alt:
+    """Body cho nhánh. Gemma vLLM: `_body` nguyên vẹn (`alt_tail` bỏ qua). Nhánh không ép được nhãn (nhánh phụ,
+    Gemma Cloudflare): tập nhãn của `structured_outputs.choice` thành câu dặn; bỏ logprobs/schema khi đường không
+    hỗ trợ. Nhánh phụ còn bỏ mọi khoá chỉ vLLM hiểu và dùng `alt_tail` riêng của nơi gọi (vd. đọc tiền kèm độ chắc).
+    Cloudflare giữ `chat_template_kwargs` (thiếu nó Gemma 4 nghĩ hết ~300 token trước chữ đầu)."""
+    if branch.structured:
         return _body(messages, max_tokens, stream, **extra)
     choices = (extra.get("structured_outputs") or {}).get("choice")
-    tail = alt_tail if alt_tail is not None else (
+    own_tail = alt_tail if branch.is_alt else None
+    tail = own_tail if own_tail is not None else (
         _ALT_CHOICE_TAIL.format(labels=", ".join(choices)) if choices else None)
     if tail:
         messages = _with_tail(messages, tail)
         max_tokens = max(max_tokens, _ALT_TAIL_MIN_TOKENS)
     body = _body(messages, max_tokens, stream, **extra)
     body["model"] = branch.model
-    for key in _VLLM_ONLY:
-        body.pop(key, None)
-    if not config.LLM_ALT_LOGPROBS:
+    body.pop("structured_outputs", None)
+    if branch.is_alt:
+        for key in _VLLM_ONLY:
+            body.pop(key, None)
+    if not branch.logprobs:
         body.pop("logprobs", None)
         body.pop("top_logprobs", None)
-    if not config.LLM_ALT_SCHEMA:
+    if not branch.schema:
         body.pop("response_format", None)
-    if config.LLM_ALT_SERVICE_TIER:
+    if branch.is_alt and config.LLM_ALT_SERVICE_TIER:
         body["service_tier"] = config.LLM_ALT_SERVICE_TIER
     return body
 
@@ -408,7 +421,9 @@ async def _stream_once(
 async def complete_raw(messages: list[dict], max_tokens: int | None = None, **extra) -> dict:
     """Như `complete` nhưng trả nguyên `choices[0]` (có `logprobs` nếu yêu cầu và nhánh hỗ trợ)."""
     choice, branch = await _complete_with_branch(messages, max_tokens, **extra)
-    return {**choice, "_branch": branch.name} if branch.is_alt else choice
+    if branch.is_alt:
+        return {**choice, "_branch": branch.name}
+    return choice if branch.structured else {**choice, "_unstructured": True}
 
 
 async def _complete_with_branch(messages: list[dict], max_tokens: int | None = None, **extra) -> tuple[dict, _Branch]:
@@ -483,7 +498,7 @@ async def complete_tool(messages: list[dict], tool: dict, max_tokens: int = 120)
     """Ép nhánh alt trích tham số qua một tool. Trả None để caller lùi về prompt JSON."""
     purpose = llm_usage.current_purpose("extract")
     branch = _plan(purpose)[0]
-    if not branch.is_alt:
+    if not branch.tools:
         return None
     name = tool["function"]["name"]
     extra = {
@@ -562,10 +577,12 @@ async def generate_choice(prompt: str, choices: list[str], max_tokens: int = 8, 
             logprobs=True, top_logprobs=1, structured_outputs={"choice": choices},
         )
     text = (choice["message"].get("content") or "").strip()
-    if choice.get("_branch") == "alt":  # nhánh phụ không ép tập nhãn: chuẩn hoá chữ trơn, không có xác suất
+    if choice.get("_branch") == "alt" or choice.get("_unstructured"):
+        # Nhánh không ép tập nhãn (nhánh phụ, Gemma Cloudflare): chuẩn hoá chữ trơn, không có xác suất.
         label = _normalize_label(text, choices)
         if label is None:
-            raise LLMError(f"{config.LLM_ALT_MODEL} không trả đúng nhãn: {text[:80]!r}")
+            model = config.LLM_ALT_MODEL if choice.get("_branch") == "alt" else config.LLM_MODEL
+            raise LLMError(f"{model} không trả đúng nhãn: {text[:80]!r}")
         return label, None
     if text not in choices:
         raise LLMError(f"Gemma không trả đúng nhãn: {text[:80]!r}")
@@ -611,6 +628,8 @@ async def prewarm(messages: list[dict]) -> None:
     (`LLM_ROUTE=prewarm=alt`) thì bỏ hẳn: Gemini không có KV cache để nạp, gọi chỉ tốn token."""
     if _route("prewarm") == "alt" and _branches()[1] is not None:
         return
+    if not config.LLM_PREWARM:  # Cloudflare: không có KV cache để nạp, gọi chỉ tốn lượt
+        return
     try:
         with llm_usage.purpose("prewarm"):
             await complete(messages, max_tokens=1)
@@ -620,7 +639,7 @@ async def prewarm(messages: list[dict]) -> None:
 
 async def _probe(base: str) -> float:
     started = time.monotonic()
-    resp = await _client.get().get(f"{base}/models", headers=_headers(), timeout=2.0)
+    resp = await _client.get().get(config.LLM_PROBE_URL or f"{base}/models", headers=_headers(), timeout=2.0)
     resp.raise_for_status()
     return time.monotonic() - started
 

@@ -24,7 +24,7 @@ from live import protocol, text_align
 from live.session import LiveSession, sessions
 from models import llm
 from models.ocr import prompts
-from pipeline import conversation, image_quality, speech, usage_sessions, usage_turn
+from pipeline import conversation, image_quality, speech, turn_audit, usage_sessions, usage_turn
 from pipeline.usage_tasks import tracker
 from pipeline.image_buffer import resize_jpeg
 from services import llm_usage
@@ -280,9 +280,33 @@ class _Mailbox:
         return self.pop() if await self.ready(timeout) else None
 
 
+class _LiveAudit:
+    """Lưu mẫu khung live vào hồ sơ lượt đã mở phiên (`turn_audit`): `LIVE_AUDIT_FPS` khung/giây + mọi ảnh nét `capture`,
+    tối đa `LIVE_AUDIT_MAX_FRAMES` ảnh. Tên `live-<chế độ>-<ms từ lúc mở>.jpg`; chế độ: nav | ocr | find."""
+
+    def __init__(self, session: LiveSession) -> None:
+        self.audit = turn_audit.current() if config.LIVE_AUDIT_FPS > 0 else None
+        self.kind = "find" if session.params.get("find_text") else session.mode
+        self.gap = 1.0 / config.LIVE_AUDIT_FPS if config.LIVE_AUDIT_FPS > 0 else 0.0
+        self.t0 = time.monotonic()
+        self.last = -math.inf
+        self.saved = 0
+
+    def offer(self, frame: bytes, now: float, capture: bool) -> None:
+        if self.audit is None or self.saved >= config.LIVE_AUDIT_MAX_FRAMES:
+            return
+        if not capture and now - self.last < self.gap:
+            return
+        self.last = now
+        self.saved += 1
+        tag = "-capture" if capture else ""
+        self.audit.save(f"live-{self.kind}-{int((now - self.t0) * 1000):07d}{tag}.jpg", frame)
+
+
 async def receive_frames(ws: WebSocket, box: _Mailbox, session: LiveSession) -> None:
     min_gap = 1.0 / config.LIVE_MAX_FPS if config.LIVE_MAX_FPS > 0 else 0.0
     last = 0.0
+    keep = _LiveAudit(session)
     try:
         while not session.closed.is_set():
             msg = await ws.receive()
@@ -299,7 +323,9 @@ async def receive_frames(ws: WebSocket, box: _Mailbox, session: LiveSession) -> 
                 last = now
                 frame = protocol.parse_frame(data)
                 if frame is not None:
-                    box.put(frame, _jpeg_size(frame)[0] if box.want_width else 0)
+                    width = _jpeg_size(frame)[0] if box.want_width else 0
+                    box.put(frame, width)
+                    keep.offer(frame, now, bool(box.want_width) and width >= box.want_width)
     except (WebSocketDisconnect, RuntimeError):
         box.disconnected = True
     finally:

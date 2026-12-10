@@ -462,6 +462,10 @@ DEVICE_IMAGES_PER_MIN = float(get("DEVICE_IMAGES_PER_MIN", "40"))
 # Trần chống dội khung live (thiết bị lỗi gửi ồ ạt), KHÔNG phải nhịp xử lý: làn live chỉ giữ khung mới nhất (`_Mailbox`)
 # nên khung dư bị đè, không xếp hàng. Trần cũ 15 = đúng fps xin kính làm rơi khung lệch nhịp WiFi (< 1/15 s). 0 = tắt.
 LIVE_MAX_FPS = float(get("LIVE_MAX_FPS", "60"))
+# Lưu mẫu khung live (đọc chữ / đi đường / tìm đồ) vào hồ sơ lượt để debug ảnh thật (10/12, người dùng cho phép tạm thời).
+# Số khung mỗi giây (0 = tắt); ảnh nét `capture` luôn lưu. Trần số ảnh mỗi phiên để không đầy đĩa.
+LIVE_AUDIT_FPS = float(get("LIVE_AUDIT_FPS", "1"))
+LIVE_AUDIT_MAX_FRAMES = int(get("LIVE_AUDIT_MAX_FRAMES", "900"))
 CLEF_MODEL = get("CLEF_MODEL", "clef-flash")
 CLEF_MODEL_ID = get("CLEF_MODEL_ID", "@cf/cloudflare/clef-flash")
 CLEF_TIMEOUT_S = float(get("CLEF_TIMEOUT_S", "1"))

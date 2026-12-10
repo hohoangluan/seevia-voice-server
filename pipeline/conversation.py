@@ -344,7 +344,6 @@ _GROUP = {
     "message_send": "contact", "contact_call": "contact", "message_read": "contact",
     "music_play": "music", "music_stop": "music", "music_volume": "music",
     "nav_start": "nav", "nav_stop": "nav", "alert_on": "alert", "alert_off": "alert",
-    "ride_quote": "ride", "ride_confirm": "ride",
 }
 
 

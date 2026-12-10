@@ -141,12 +141,6 @@ THEMES: dict[str, list[tuple[str, str, int, str]]] = {
          "nhỏ lại đi, vặn to, bé quá nghe không rõ, ồn quá, chỉnh lên bảy mươi",
          45, "command"),
     ],
-    Intent.RIDE_CONFIRM: [
-        ("chốt huỷ",
-         "XÁC NHẬN hoặc HUỶ chuyến xe vừa được báo giá — cả hai chiều: ừ đặt "
-         "đi, ok chốt, đồng ý, thôi khỏi, huỷ đi, không đi nữa, để lát nữa",
-         45, "command"),
-    ],
 }
 
 # Vòng ranh giới có TRỌNG ĐIỂM, khác vòng ranh giới chung của

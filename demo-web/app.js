@@ -240,8 +240,6 @@ const PHONE_INTENTS = {
   emergency_call: ["Gọi khẩn cấp", "i-siren"],
   message_send: ["Nhắn tin", "i-msg", (p) => [p.contact_name, p.text].filter(Boolean).join(": ")],
   message_read: ["Đọc tin nhắn", "i-msg"],
-  ride_quote: ["Tìm xe", "i-car", (p) => p.destination],
-  ride_confirm: ["Xác nhận chuyến xe", "i-car"],
   music_play: ["Phát nhạc", "i-music", (p) => p.song || p.query],
   music_stop: ["Dừng nhạc", "i-music"],
   music_volume: ["Chỉnh âm lượng", "i-music", (p) => p.level ?? p.volume ?? p.direction],
@@ -253,11 +251,11 @@ const resultTurn = (turn) => /^result-(?!msg-|call-)(.+?)(?:\.\d+)?$/.exec(turn 
 // Câu cố định từ handlers/result_speech.py. Bản VH cũ chỉ gửi câu nói;
 // câu mở đầu, lời nhắc, hoặc câu chưa biết không đủ để đánh dấu thành công.
 function spokenState(text) {
-  if (/^Đã h(?:uỷ|ủy)(?: chuyến xe)?[.!]?$/i.test(text)) return "cancelled";
+  if (/^Đã h(?:uỷ|ủy)[.!]?$/i.test(text)) return "cancelled";
   if (/^(Điện thoại vẫn đang làm|Vẫn đang chờ điện thoại trả lời|Sắp xong rồi, bạn chờ thêm chút nữa|Điện thoại chưa trả lời, mình vẫn đang chờ)/i.test(text)) return "doing";
   if (/^Điện thoại chưa trả lời[.!]/i.test(text)) return "late";
   if (/^(Không kết nối được với điện thoại|Không tìm thấy|Chưa (?:gọi|gửi|dừng|chỉnh|chỉ đường|mở|làm) được|Đã mở ứng dụng nhạc nhưng chưa phát được)/i.test(text)) return "error";
-  if (/^(Đã dừng phát nhạc\.|Đã dừng chỉ đường\.|(?:Đã )?Bắt đầu dẫn đường\b|Đã thay đổi âm lượng\.|Âm lượng hiện ở mức \d+ phần trăm\.|Đã tìm được bài .+, đang phát\.|Đã mở Grab, điểm đón là vị trí hiện tại\.|Đã mở lại Grab cho chuyến này\.)/i.test(text)) return "done";
+  if (/^(Đã dừng phát nhạc\.|Đã dừng chỉ đường\.|(?:Đã )?Bắt đầu dẫn đường\b|Đã thay đổi âm lượng\.|Âm lượng hiện ở mức \d+ phần trăm\.|Đã tìm được bài .+, đang phát\.)/i.test(text)) return "done";
   return null;
 }
 const LATE_MS = 25000;

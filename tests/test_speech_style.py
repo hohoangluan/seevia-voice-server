@@ -17,10 +17,6 @@ FORBIDDEN = re.compile(
 )
 MAX_WORDS = 17
 
-# Ngoại lệ có chủ đích (người dùng chốt 2026-11-16): Grab không có API đặt xe công khai, chuyến chỉ thành khi chính
-# người dùng bấm "Đặt xe" trong Grab trên điện thoại. Nói thẳng việc phải làm còn hơn báo bừa "đã đặt xe".
-# Chỉ miễn đúng cụm "Bấm Đặt xe trong Grab"; mọi câu khác vẫn bị cấm bảo bấm/xem điện thoại.
-_GRAB_TAP = re.compile(r"Bấm Đặt xe trong Grab")
 
 
 def _phrases() -> list[str]:
@@ -35,15 +31,8 @@ def _phrases() -> list[str]:
 
 @pytest.mark.parametrize("text", _phrases())
 def test_phrase_is_short_and_speakable(text):
-    checked = _GRAB_TAP.sub("", text)
-    assert not FORBIDDEN.search(checked), f"câu nói có thuật ngữ / bảo xem-bấm điện thoại: {text!r}"
+    assert not FORBIDDEN.search(text), f"câu nói có thuật ngữ / bảo xem-bấm điện thoại: {text!r}"
     assert len(text.split()) <= MAX_WORDS, f"quá dài ({len(text.split())} từ): {text!r}"
-
-
-def test_grab_exception_is_narrow():
-    """Ngoại lệ Grab không mở cửa cho câu bảo bấm thứ khác."""
-    assert FORBIDDEN.search(_GRAB_TAP.sub("", "Bấm Đặt xe trong Grab, rồi bấm vào thông báo."))
-    assert not FORBIDDEN.search(_GRAB_TAP.sub("", "Bấm Đặt xe trong Grab để gọi xe."))
 
 
 def test_there_are_many_phrases_checked():

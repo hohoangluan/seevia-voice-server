@@ -111,7 +111,7 @@ Kính có `cue_version` thấp hơn server: `reply.cues` là `[]` và cue đư�
 
 ### 4.1 Khung `result-*` do server chủ động đẩy
 
-Lệnh làn D có cửa sổ huỷ (nhắn SMS, đặt xe, phát nhạc, khẩn cấp) được đọc lại trước khi gửi (mục 5).
+Lệnh làn D có cửa sổ huỷ (nhắn SMS, phát nhạc, khẩn cấp) được đọc lại trước khi gửi (mục 5).
 Khi đã khớp rõ tên trong danh bạ SIM đồng bộ, lệnh gọi gửi ngay và đọc kết quả trong lượt hiện tại.
 Trong lúc SIM đổ chuông, kính nghe hướng dẫn “Nói nghe máy để nghe.” Lệnh nghe hoặc từ chối gửi ngay
 và đọc theo kết quả điện thoại. Khi
@@ -143,7 +143,7 @@ không bao giờ xen khối `0x02` vào nhau, nên kính chỉ phát tuần tự
 
 ## 5. Đọc lại lệnh, bấm huỷ, xác nhận "...phải không?"
 
-Với lệnh có tác dụng phụ (gọi điện, khẩn cấp, đặt xe, gửi chỉ đường về điện thoại):
+Với lệnh có tác dụng phụ (gọi điện, khẩn cấp, gửi chỉ đường về điện thoại):
 
 1. **Đọc lại**: server trả `reply` + audio đọc lại ("Đang gọi cho mẹ.", khẩn cấp: "Đang gọi người thân khẩn cấp, bấm nút để huỷ.").
    Kính phát ngay như mọi audio.
@@ -236,7 +236,7 @@ kính   (bấm nút hỏi giờ: turn_start mới, nav vẫn chạy, hazard vẫ
 - Clip nằm ở `assets/cues/`: một file `<id>.wav` mỗi mã cue (WAV IMA ADPCM 16 kHz mono, khối 256 byte) cùng `manifest.json`
   `{"cue_version": N, "clips": {id: {"file","bytes","seconds","text","sha256"}}}`. Hiện `cue_version` = **2**, 31 clip:
   `received`, `shutter`, `hazard_1..3` (âm, không lời); `system_busy`, `no_speech`, `no_image`; `ask_destination`, `ask_contact_name`,
-  `ask_song`, `ask_ride_destination`, `phone_pending`, `emergency_started`; `ocr_start`, `look_left/right/up/down`, `look_around`,
+  `ask_song`, `phone_pending`, `emergency_started`; `ocr_start`, `look_left/right/up/down`, `look_around`,
   `move_closer`, `move_away`, `hold_still`, `ocr_no_text`, `ocr_nothing_to_reread`; `dir_left/center/right`, `stop_now`,
   `nav_alert_on`, `nav_alert_off`. `received` là tiếng "tíc" khi nhả nút.
 - Nạp flash theo manifest, kiểm `sha256`, khai `hello.cue_version` = giá trị trong manifest. Đổi chữ cue thì tăng `CUE_VERSION` và
@@ -378,7 +378,7 @@ Nhấn nút ở bất kỳ trạng thái nào: dừng phát, gửi `turn_start` 
 ## 14. Đã kiểm bằng E2E thật
 
 `tools/e2e_full.py` (kính giả qua `WS /v2/session` -> VH -> app server -> phone_sim), `5963ad5`, 1 lượt mỗi kịch bản, tất cả PASS:
-`call_mom`, `call_nam` (điện thoại báo `MULTIPLE_CONTACTS_FOUND`, người dùng nghe được), `ride` (`ride_quote` rồi `ride_confirm`), `music`
+`call_mom`, `call_nam` (điện thoại báo `MULTIPLE_CONTACTS_FOUND`, người dùng nghe được), `music`
 (có lời = đổi âm lượng, bấm không lời = dừng), `nav` (dẫn đường: lệnh `navigation_start` + `maps_url`, không live; bấm nút = `navigation_stop`), `alert` (hazard, chat giữa chừng không tắt cảnh báo), `emergency`,
 `call_cancel` (điện thoại không nhận lệnh nào). Nhả nút -> tiếng đầu 502–560 ms; lệnh -> kết quả được đọc 483–992 ms. Bảng đầy đủ: `docs/E2E_FULL_FLOW.md`.
 

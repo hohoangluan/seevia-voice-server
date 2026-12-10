@@ -3,7 +3,7 @@
 Giữ nguyên `handlers/*` và `run_action()` (callback, câu kết quả). Làn này chỉ
 lo phần đầu: lấy tham số NHANH NHẤT có thể.
 
-- Tham số là bài phân loại (`ride_confirm` đồng ý/huỷ, `music_volume` hướng,
+- Tham số là bài phân loại (`music_volume` hướng,
   số khẩn cấp) -> luật trên mặt chữ, 0 ms.
 - Tham số là chuỗi tự do (`destination`, `contact_name`, `song`) -> tool LLM
   hoặc prompt JSON. Lượt này được khởi chạy SONG SONG với Clef cuối khi đoán sớm
@@ -24,7 +24,7 @@ from collections.abc import Iterator
 import config
 from lanes import contact_names, phone_tools
 from pipeline import conversation, device_ctx, hearfix
-from handlers import music, navigation, phone, result_speech, ride
+from handlers import music, navigation, phone, result_speech
 from models import llm
 from services import contacts, phone_contacts, poi
 
@@ -41,8 +41,6 @@ HANDLERS = {
     "call_reject": phone.handle_call_reject,
     "nav_start": navigation.handle_start,
     "nav_stop": navigation.handle_stop,
-    "ride_quote": ride.handle_quote,
-    "ride_confirm": ride.handle_confirm,
     "music_play": music.handle_play,
     "music_stop": music.handle_stop,
     "music_volume": music.handle_volume,
@@ -55,7 +53,6 @@ EXTRA_SLOT = {intent: slots[1] for intent in SLOT if len(slots := phone_tools.ex
 ASK_CUE = {
     "contact_call": "ask_contact_name",
     "nav_start": "ask_destination",
-    "ride_quote": "ask_ride_destination",
     "music_play": "ask_song",
 }
 
@@ -223,9 +220,7 @@ async def extract(intent: str, text: str) -> dict:
     """Tham số cho `intent` từ bản ghi cuối."""
     params: dict = {}
     lowered = text.lower()
-    if intent == "ride_confirm":
-        params["confirm"] = not re.search(r"(?<!\w)(huỷ|hủy|không|thôi)(?!\w)", lowered)
-    elif intent == "music_volume":
+    if intent == "music_volume":
         if number := re.search(r"\d+", lowered):
             params["volume"] = max(0, min(100, int(number.group(0))))
         elif _VOLUME_MAX.search(lowered):
@@ -505,7 +500,7 @@ def speech(intent: str, text: str, params: dict) -> Iterator[str]:
 # đó, nên mở lại chỗ trống như sau "Bạn muốn đi đâu?". Không có bước này thì "Chợ Rẫy" nói lại đứng một mình bị hiểu
 # là trò chuyện và lệnh chết ở đó.
 _SAY_AGAIN = {
-    result_speech.error_speech("INVALID_DESTINATION"): {"nav_start", "ride_quote"},
+    result_speech.error_speech("INVALID_DESTINATION"): {"nav_start"},
     result_speech.error_speech("SONG_NOT_FOUND"): {"music_play"},
 }
 
@@ -538,11 +533,10 @@ def run_background(intent: str, text: str, params: dict, deliver=None, skip_ack:
 # ── cổng an toàn làn D: đọc lại + hỏi xác nhận ───────────────────────────────
 
 # Hành động có tác dụng phụ thật: đọc lại cho nghe rồi chờ cửa sổ huỷ mới chạy.
-CONFIRM_INTENTS = {"contact_call", "emergency_call", "message_send", "ride_quote", "ride_confirm", "music_play",
+CONFIRM_INTENTS = {"contact_call", "emergency_call", "message_send", "music_play",
                    "nav_start"}
-# Trong số đó, lệnh chỉ mở ứng dụng trên điện thoại của chính người dùng (không liên lạc ai, chưa tốn tiền: Grab vẫn
-# cần bấm Đặt xe): trả lời câu hỏi điểm đến/bài hát xong thì chạy luôn sau đọc lại, không hỏi "phải không?" nữa.
-SELF_ONLY_INTENTS = {"music_play", "nav_start", "ride_quote"}
+# Lệnh dùng riêng như phát nhạc và dẫn đường chạy sau câu đọc lại khi đã biết bài hát hoặc điểm đến.
+SELF_ONLY_INTENTS = {"music_play", "nav_start"}
 
 
 def readback(intent: str, params: dict) -> str:
@@ -554,10 +548,6 @@ def readback(intent: str, params: dict) -> str:
     if intent == "emergency_call":
         # Khẩn cấp = gọi người thân đã cài trong app, không phải 115.
         return "Đang gọi người thân khẩn cấp, bấm nút để huỷ."
-    if intent == "ride_quote":
-        return f"Đang tìm xe đi {params.get('destination', '')}."
-    if intent == "ride_confirm":
-        return "Đang xác nhận chuyến xe." if params.get("confirm", True) else "Đang huỷ chuyến xe."
     if intent == "music_play":
         # Chỉ đọc lại điều đã nghe được, KHÔNG nói "đang mở/đã mở": lúc này điện thoại chưa nhận lệnh nào, và nếu
         # STT nghe sai tên bài ("bùi lê rù") thì người dùng cần nghe nguyên văn để kịp huỷ. Việc có phát được hay
@@ -582,11 +572,6 @@ def ask_confirm(intent: str, params: dict) -> str:
         return "Đọc tin nhắn mới phải không?"
     if intent == "emergency_call":
         return "Gọi người thân khẩn cấp phải không?"
-    if intent == "ride_quote":
-        dest = params.get("destination")
-        return f"Đặt xe đi {dest} phải không?" if dest else hearfix.generic_confirm(intent)
-    if intent == "ride_confirm":
-        return "Xác nhận chuyến xe phải không?" if params.get("confirm", True) else "Huỷ chuyến xe phải không?"
     if intent == "music_play":
         song = params.get("song")
         return f"Mở bài {song} phải không?" if song else "Mở nhạc phải không?"

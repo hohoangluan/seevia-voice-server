@@ -11,7 +11,7 @@ from pipeline.intent_early import Decision
 DEV = "dev-bare-reply"
 WORDS = ["Đúng", "Có", "Ừ", "Vâng", "Ok", "Được", "Không", "Thôi", "Vâng ạ", "Đúng rồi", "Ừ, được"]
 # Nhãn mà bộ phân loại hay đoán bừa cho lời đáp trống không (đã thấy ở e2e 2026-10-21).
-WRONG_GUESSES = ["nav_stop", "ride_confirm", "music_stop", "emergency_call", "contact_call", "alert_off"]
+WRONG_GUESSES = ["nav_stop", "music_stop", "emergency_call", "contact_call", "alert_off"]
 
 
 @pytest.fixture(autouse=True)
@@ -74,12 +74,6 @@ def test_pending_expires():
     phone._CONFIRM[DEV] = (*phone._CONFIRM[DEV][:2], phone._CONFIRM[DEV][2] - 999)
     assert not phone.has_pending(DEV)
     assert list(_route("Đúng").speech) == [final_router.NO_QUESTION_MESSAGE]
-
-
-def test_ride_quote_pending_state_keeps_old_behaviour():
-    """Chuyến xe đang chờ xác nhận là một câu hỏi đang chờ: "Đúng" vẫn đi bộ phân loại như trước."""
-    reply = _route("Đúng", "ride_confirm", {"ride_quote_pending": True})
-    assert list(reply.speech) == ["Xác nhận chuyến xe phải không?"]
 
 
 @pytest.mark.parametrize("text", ["có gì trước mặt", "đúng rồi đọc chữ giúp tôi", "không phải, gọi cho mẹ"])

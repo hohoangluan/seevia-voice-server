@@ -10,7 +10,6 @@ LOẠI chứ không phải trích chuỗi con:
     chat_location   needs_location  true/false
     chat_web        needs_web       true/false
     volume_direction  direction     up/down
-    ride_confirm    confirm         true/false
 
 Những tham số còn lại (`destination`, `contact_name`, `song`, `volume` dạng số) là TRÍCH SPAN — tên riêng, địa danh, tên bài hát. Không head
 phân loại nào làm được, và cũng là chỗ sai thì hậu quả thật (dẫn nhầm đường, gọi
@@ -71,14 +70,6 @@ TASKS: dict[str, dict[str, str]] = {
     "volume_direction": {
         "up": "câu lệnh TĂNG âm lượng, vặn to lên, nghe không rõ muốn to hơn",
         "down": "câu lệnh GIẢM âm lượng, vặn nhỏ lại, thấy ồn quá muốn bé đi",
-    },
-    "ride_confirm": {
-        "true":
-            "câu XÁC NHẬN đồng ý đặt chuyến xe vừa được báo giá — đúng rồi, ừ, "
-            "được, đặt đi, ok, chốt",
-        "false":
-            "câu HUỶ / từ chối chuyến xe vừa được báo giá — thôi, không đi nữa, "
-            "huỷ đi, khỏi, bỏ",
     },
 }
 

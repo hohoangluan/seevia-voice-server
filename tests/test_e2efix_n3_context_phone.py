@@ -168,14 +168,6 @@ def test_device_cancel_during_slot_extraction_marks_question(glasses, monkeypatc
     assert posts == []
 
 
-def test_ride_cancel_confirmation_asks_about_cancelling(glasses):
-    _, submit, posts = glasses
-    reply, spoken = asyncio.run(submit("Huỷ chuyến xe", "ride_confirm"))
-    assert reply.params == {"confirm": False}
-    assert spoken == ["Huỷ chuyến xe phải không?"]
-    assert posts == []
-
-
 def test_current_image_has_priority_over_past_description():
     history = [{"role": "assistant", "content": "Ảnh phòng học có hai học sinh."}]
     messages = general.messages("ask", "Hình vuông nằm ở bên nào?", b"anh-moi", history=history)

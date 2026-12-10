@@ -1,4 +1,4 @@
-"""Nhạc / dẫn đường / đặt xe: ít hỏi lại nhất (2026-10-22).
+"""Nhạc / dẫn đường: ít hỏi lại nhất (2026-10-22).
 
 Nguồn: hội thoại giả lập 28 kịch bản với Gemma thật — "Nhạc to quá" bị hỏi "tăng hay giảm?", trả lời "Bạn muốn đi
 đâu?" xong lại bị hỏi "... phải không?", "Không tìm thấy địa điểm, nói lại tên" rồi tên nói lại rơi sang trò chuyện.
@@ -59,7 +59,7 @@ def test_music_readback_never_reads_a_generic_request_as_a_title(song, line):
     assert phone.readback("music_play", {"song": song}) == line
 
 
-@pytest.mark.parametrize("intent,slot", [("nav_start", "destination"), ("ride_quote", "destination")])
+@pytest.mark.parametrize("intent,slot", [("nav_start", "destination")])
 def test_answering_the_slot_question_runs_after_readback_without_asking_again(intent, slot):
     phone.set_pending(DEV, intent)
 
@@ -90,7 +90,6 @@ def test_saying_no_to_the_slot_question_cancels():
 
 @pytest.mark.parametrize("intent,code", [
     ("nav_start", "INVALID_DESTINATION"),
-    ("ride_quote", "INVALID_DESTINATION"),
     ("music_play", "SONG_NOT_FOUND"),
 ])
 def test_not_found_reopens_the_slot_so_the_next_sentence_is_the_name(intent, code, monkeypatch):
@@ -104,19 +103,14 @@ def test_not_found_reopens_the_slot_so_the_next_sentence_is_the_name(intent, cod
 
 
 def test_other_failures_do_not_reopen_the_slot(monkeypatch):
-    monkeypatch.setattr(phone, "speech", lambda *a, **k: iter([result_speech.error_speech("NO_RIDE_AVAILABLE")]))
+    monkeypatch.setattr(phone, "speech", lambda *a, **k: iter([result_speech.error_speech("CURRENT_LOCATION_UNAVAILABLE")]))
     with device_ctx.use(DEV):
-        phone.run_background("ride_quote", "x", {}, deliver=lambda _: None).join(2)
+        phone.run_background("nav_start", "x", {}, deliver=lambda _: None).join(2)
     assert phone.take_pending(DEV) is None
 
 
-def test_ride_and_navigation_results_are_honest_and_screen_free():
-    quote = result_speech._success_speech("ride_quote", {"quote_id": "q"})
-    confirm = result_speech._success_speech("ride_confirm", {"ride_status": "requested"})
-    # Grab chỉ đặt khi người dùng bấm Đặt xe trong Grab: không nói "đã gửi yêu cầu đặt xe", không bắt nói "xác nhận".
-    assert "nói xác nhận" not in quote and "Đặt xe" in quote
-    assert "Đã gửi yêu cầu" not in confirm
+def test_navigation_results_are_honest_and_screen_free():
     nav_stop = result_speech._success_speech("navigation_stop", {})
     assert "Google Maps" in nav_stop  # điện thoại không tắt được Maps: nói rõ, không báo bừa
-    for line in (result_speech._success_speech("navigation_start", {}), quote):
+    for line in (result_speech._success_speech("navigation_start", {}), nav_stop):
         assert "thông báo" not in line

@@ -68,9 +68,7 @@ def _utterance(text: str) -> str:
     return text.rstrip() + _UTTERANCE_END
 
 # Id do điện thoại sinh ra ở lần gọi trước, cần cho lệnh tiếp theo:
-# `navigation_stop` phải mang đúng `navigation_id` của `navigation_start`, và
-# `ride_confirm` phải mang đúng `quote_id` của `ride_quote`. Hardcode như trước
-# ("nav-123"/"quote-123") thì host luôn trả NOT_FOUND.
+# `navigation_stop` phải mang đúng `navigation_id` của `navigation_start`.
 #
 # Dict trong bộ nhớ tiến trình là đủ cho demo một kính một máy; nhiều kính thì
 # phải khoá theo `device_id`.
@@ -82,7 +80,6 @@ _LAST_IDS: dict[str, dict[str, str]] = {}
 # Kết quả nào của action nào cần nhớ lại cho lệnh sau.
 _REMEMBER_KEYS = {
     "navigation_start": "navigation_id",
-    "ride_quote": "quote_id",
 }
 
 # Việc gì đang CHẠY trên điện thoại -> lúc nó bắt đầu (`time.monotonic()`).
@@ -127,12 +124,12 @@ def remember(key: str, value: str) -> None:
 
 
 def recall(key: str) -> str | None:
-    """Id gần nhất đã nhận được cho `key` (`navigation_id`, `quote_id`)."""
+    """Id gần nhất đã nhận được cho `key` (`navigation_id`)."""
     return _ids().get(key)
 
 
 def forget(key: str) -> None:
-    """Xoá id sau khi nó đã được dùng xong (chuyến đã hủy, lộ trình đã dừng)."""
+    """Xoá id sau khi nó đã được dùng xong (lộ trình đã dừng)."""
     _ids().pop(key, None)
 
 
@@ -148,7 +145,6 @@ def device_state() -> dict:
     return {
         "music_playing": "music_playing" in active,
         "navigating": "navigating" in active,
-        "ride_quote_pending": "quote_id" in _ids(),
         "most_recent": running[-1][0] if running else None,
     }
 
@@ -361,7 +357,7 @@ def run_action(
         return
 
     # Không hủy action ở mốc SLO. Polling chỉ còn là recovery nền nếu callback
-    # bị mất/restart; callback muộn vẫn cập nhật navigation_id/quote_id/state.
+    # bị mất/restart; callback muộn vẫn cập nhật navigation_id và trạng thái.
 
     def reconcile_late() -> None:
         deadline = time.monotonic() + budget

@@ -49,7 +49,6 @@ test_suite = {
         ('L1 - Mở nhạc', 'tests/fixtures/space_room.jpg', 'Mở bài hát Nơi này có anh'),
         ('L2 - Gọi điện', 'tests/fixtures/space_room.jpg', 'Gọi điện cho Nguyễn Văn A'),
         ('L3 - Chỉ đường', 'tests/fixtures/space_room.jpg', 'Chỉ đường cho tôi tới Bưu điện Thành phố'),
-        ('L4 - Đặt xe', 'tests/fixtures/space_room.jpg', 'Đặt xe đi Đại học Bách Khoa'),
         ('L5 - Gọi cấp cứu', 'tests/fixtures/space_room.jpg', 'Gọi cấp cứu khẩn cấp'),
         ('L6 - Chỉnh âm lượng', 'tests/fixtures/space_room.jpg', 'Tăng âm lượng điện thoại lên'),
     ]

@@ -16,10 +16,6 @@ class Intent:
     CONTACT_CALL = "contact_call"
     EMERGENCY_CALL = "emergency_call"
 
-    # Dịch vụ Đặt xe / Grab
-    RIDE_QUOTE = "ride_quote"
-    RIDE_CONFIRM = "ride_confirm"
-
     # Dịch vụ Âm nhạc & Âm lượng
     MUSIC_PLAY = "music_play"
     MUSIC_STOP = "music_stop"

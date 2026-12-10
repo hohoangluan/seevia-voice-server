@@ -49,7 +49,7 @@ def test_fold_and_phon_merge_stt_confusions():
 
 # ── quyết định theo ngưỡng ──────────────────────────────────────────────────
 
-CLASSES = ["chat", "find", "message_send", "ocr", "ride_confirm", "space"]
+CLASSES = ["chat", "find", "message_send", "ocr", "space"]
 
 
 def _p(**kw):
@@ -68,12 +68,6 @@ def test_decide_tiers():
     assert hearfix.decide(_p(chat=0.5, ocr=0.3, find=0.2), CLASSES) is None  # chat vẫn đứng đầu
     assert hearfix.decide(_p(chat=0.4, ocr=0.4, find=0.2), CLASSES) is None  # chưa đủ manh mối
     assert hearfix.decide(_p(chat=0.05, find=0.95), CLASSES, words=config.HEARFIX_MAX_WORDS + 1) is None  # quá dài
-
-
-def test_ride_confirm_needs_a_pending_quote():
-    p = _p(chat=0.05, ride_confirm=0.9, find=0.05)
-    assert hearfix.decide(p, CLASSES, {}) is None or hearfix.decide(p, CLASSES, {}).intent != "ride_confirm"
-    assert hearfix.decide(p, CLASSES, {"ride_quote_pending": True}).intent == "ride_confirm"
 
 
 def test_options_speech_reads_back_what_was_heard():

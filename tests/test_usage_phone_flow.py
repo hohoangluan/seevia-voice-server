@@ -251,7 +251,7 @@ def test_result_timeout_technical_error(monkeypatch, events):
 
 
 def test_action_never_reported_expires_as_timeout(events):
-    attempt = _open("ride_quote", awaits_action=True)  # lệnh không bao giờ chạy / không ai báo
+    attempt = _open("nav_start", awaits_action=True)  # lệnh không bao giờ chạy / không ai báo
     usage_turn.played(attempt, None, {})
     assert _of(events, "attempt_finished") == []
     tracker.expire(time.monotonic() + config.USAGE_ACTION_WAIT_S + 1)

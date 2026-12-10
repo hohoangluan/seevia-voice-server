@@ -203,6 +203,10 @@ def main() -> None:
     ap.add_argument("--gate", type=float)
     args = ap.parse_args()
     gold = [json.loads(l) for l in Path(args.gold).read_text().splitlines() if l.strip()]
+    gold = [
+        {**row, "label": row["intent"], "ocr_mode": "read" if row["intent"] == "money" else row["ocr_mode"]}
+        if "intent" in row else row for row in gold
+    ]
     rows = asyncio.run(run(gold, args.backend, args.params, args.concurrency))
     if args.out:
         Path(args.out).parent.mkdir(parents=True, exist_ok=True)

@@ -23,8 +23,6 @@ CLIPS = {
     "music_stop": (CMD("faeac088"), "Ngừng nhạc lại"),
     "nav_start": (CMD("5de54613"), "Đưa tôi đến bệnh viện"),
     "nav_stop": (CMD("cd65a871"), "Dừng dẫn đường"),
-    "ride_quote": (CMD("48737d98"), "Gọi xe đi sở thú"),
-    "ride_confirm": (CMD("dc2b9141"), "Nhận cuốc này"),
     "call": (CMD("836fc553"), "Gọi cho mẹ"),
     "msg": (CMD("3c784899"), "Nhắn cho mẹ là con sắp về"),
     "msg_read": (CMD("e0c34c3f"), "Có ai gửi lời nhắn cho tôi không"),
@@ -130,8 +128,6 @@ async def p_phone(s):
     await turn(s, "14_nav_start", "nav_start", wait=18)
     await turn(s, "15_nav_confirm_yes", "yes", wait=18)  # nếu server hỏi lại "phải không?"
     await turn(s, "16_nav_stop", "nav_stop", wait=12)
-    await turn(s, "17_ride_quote", "ride_quote", wait=22)
-    await turn(s, "18_ride_confirm", "ride_confirm", wait=22)
     await turn(s, "19_call_mom", "call", wait=15)
     await turn(s, "20_msg_send", "msg", wait=15)
     await turn(s, "21_msg_yes", "yes", wait=15)
@@ -151,9 +147,8 @@ async def main():
         ("D. Đọc chữ trực tiếp (ảnh không chữ)", "trucks", ["ocr"], p_ocr_live),
         ("E. Đọc tiền", "money", ["money"], p_money),
         ("F. Tìm đồ vật", "bottle", ["find"], p_find),
-        ("G. Điện thoại: nhạc / dẫn đường / đặt xe / gọi / nhắn", "trucks",
-         ["music_play", "music_up", "music_down", "music_stop", "nav_start", "yes", "nav_stop", "ride_quote",
-          "ride_confirm", "call", "msg", "msg_read"], p_phone),
+        ("G. Điện thoại: nhạc / dẫn đường / gọi / nhắn", "trucks",
+         ["music_play", "music_up", "music_down", "music_stop", "nav_start", "yes", "nav_stop", "call", "msg", "msg_read"], p_phone),
         ("H. Khẩn cấp (gọi người thân)", "trucks", ["emergency"], p_emergency),
     ]
     for title, cam, clips, body in plan:

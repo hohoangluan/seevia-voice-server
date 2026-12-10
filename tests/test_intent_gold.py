@@ -7,8 +7,7 @@ theo nhóm, đồng thuận nhãn), không kiểm chất lượng sol. Cố ý c
 from tools.intent_gold import build, sol
 
 VARIANTS = ("clean", "stt_snr20", "stt_snr10", "stt_snr5")
-DEVICE = {"music_playing": False, "navigating": False, "alerting": False,
-          "ride_quote_pending": False}
+DEVICE = {"music_playing": False, "navigating": False, "alerting": False}
 
 
 def _row(group, variant, label):

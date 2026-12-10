@@ -50,13 +50,6 @@
    "text": "Bạn muốn nghe bài hát nào?",
    "sha256": "98b2219bab2a4e5a8536343059507f85ec12c4b65f581825c8a64beb57ba8933"
   },
-  "ask_ride_destination": {
-   "file": "ask_ride_destination.wav",
-   "bytes": 10812,
-   "seconds": 1.316,
-   "text": "Bạn muốn đặt xe đi đâu?",
-   "sha256": "21517d78364ae2f3a3c39ec5b34145e4fedf344a83cb4b84d66ba4ec5ca45922"
-  },
   "phone_pending": {
    "file": "phone_pending.wav",
    "bytes": 25404,

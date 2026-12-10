@@ -43,14 +43,7 @@ _ERROR_SPEECH = {
     "INVALID_DESTINATION": "Không tìm thấy địa điểm này. Bạn nói lại tên địa điểm nhé.",
     "NAVIGATION_NOT_FOUND": "Không có chỉ đường nào đang chạy.",
     "NAVIGATION_ALREADY_STOPPED": "Chỉ đường đã dừng rồi.",
-    "QUOTE_NOT_FOUND": "Không tìm thấy chuyến xe này. Bạn đặt lại giúp mình nhé.",
-    "QUOTE_EXPIRED": "Chuyến xe này đã hết hạn. Bạn đặt lại nhé.",
-    "NO_RIDE_AVAILABLE": "Hiện chưa có xe nào gần đây.",
-    # Điện thoại không mở được ứng dụng ngoài (chưa cài / bị chặn): nói thẳng tên ứng dụng thay vì câu chung
-    # "bấm vào thông báo" — không có thông báo nào để bấm.
-    "RIDE_PROVIDER_ERROR": "Chưa mở được Grab trên điện thoại, có thể Grab chưa được cài.",
     "NAVIGATION_PROVIDER_ERROR": "Chưa mở được Google Maps trên điện thoại.",
-    "RIDE_ACCOUNT_NOT_CONNECTED": "Chưa liên kết tài khoản đặt xe.",
     # App bỏ lệnh tới quá expires_at (FCM trễ) thay vì chạy lệnh cũ.
     "COMMAND_EXPIRED": "Điện thoại nhận lệnh quá muộn nên chưa làm. Bạn nói lại giúp tôi nhé.",
 }
@@ -68,8 +61,6 @@ _GENERIC_FAILURE = {
     "music_volume": "Chưa chỉnh được âm lượng. Bạn thử lại nhé.",
     "navigation_start": "Chưa chỉ đường được. Bạn thử nói lại địa điểm nhé.",
     "navigation_stop": "Chưa dừng được chỉ đường. Bạn thử lại nhé.",
-    "ride_quote": "Chưa mở được ứng dụng đặt xe. Bạn thử nói lại nhé.",
-    "ride_confirm": "Chưa gửi được yêu cầu đặt xe. Bạn thử nói lại nhé.",
 }
 
 
@@ -91,24 +82,12 @@ _NAV_STOPPED = "Đã dừng chỉ đường. Google Maps trên điện thoại c
 _MUSIC_STOPPED = "Đã dừng phát nhạc."
 _VOLUME_MAX = "Âm lượng đã ở mức cao nhất."
 _VOLUME_MIN = "Âm lượng đã ở mức thấp nhất."
-_RIDE_CANCELLED = "Đã bỏ đặt xe. Đặt trong Grab thì huỷ ở đó."
 _DONE = "Đã thực hiện xong."
 _SMS_SENT = "Đã gửi."
 _CALL_ANSWERED = "Đã nghe máy."
 _CALL_REJECTED = "Đã từ chối cuộc gọi."
 # Action thất bại mà cả mã lỗi lẫn tên action đều không có câu riêng.
 _UNSPECIFIED_FAILURE = "Chưa làm được. Bạn thử lại nhé."
-
-# Cố ý không đọc giá, loại xe hay thời gian chờ. Trên Grab thật, giá chỉ hiện
-# sau khi người dùng xác nhận điểm đón, mà app không đi qua được bước xác nhận
-# đó — nên mọi con số ở đây là ước lượng của server, đọc lên là nói một cái giá
-# không ai cam kết.
-#
-# Một bước: Grab không có API đặt xe công khai, chuyến chỉ thành khi người dùng bấm Đặt xe trong Grab. Trước đây câu
-# này bảo "nói xác nhận để đặt xe" rồi `ride_confirm` chỉ mở lại Grab và nói "Đã gửi yêu cầu đặt xe" — thêm một lượt
-# hỏi mà không làm gì thêm, và báo bừa là đã đặt.
-_RIDE_APP_OPENED = "Đã mở Grab, điểm đón là vị trí hiện tại. Bấm Đặt xe trong Grab."
-_RIDE_REQUESTED = "Đã mở lại Grab cho chuyến này. Bấm Đặt xe trong Grab."
 
 # Câu cố định của module này, để `pipeline/phrases.py` dựng sẵn audio.
 STATIC_SPEECH: tuple[str, ...] = (
@@ -118,9 +97,6 @@ STATIC_SPEECH: tuple[str, ...] = (
     _MUSIC_STOPPED,
     _VOLUME_MAX,
     _VOLUME_MIN,
-    _RIDE_CANCELLED,
-    _RIDE_APP_OPENED,
-    _RIDE_REQUESTED,
     _DONE,
     _SMS_SENT,
     _CALL_ANSWERED,
@@ -179,14 +155,6 @@ def _success_speech(operation: str, result: dict) -> str:
 
     if operation == "navigation_stop":
         return _NAV_STOPPED
-
-    if operation == "ride_quote":
-        return _RIDE_APP_OPENED
-
-    if operation == "ride_confirm":
-        if result.get("ride_status") == "cancelled":
-            return _RIDE_CANCELLED
-        return _RIDE_REQUESTED
 
     return _DONE
 

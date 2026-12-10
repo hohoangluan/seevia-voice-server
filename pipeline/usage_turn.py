@@ -45,8 +45,6 @@ FEATURES: dict[str, str] = {
     "music_volume": "music",
     "nav_start": "navigation",
     "nav_stop": "navigation",
-    "ride_quote": "ride",
-    "ride_confirm": "ride",
 }
 # Intent cố ý KHÔNG đo theo lượt (test phủ: mọi intent của `schemas.Intent` + `LANE` có feature hoặc nằm ở đây).
 NOT_MEASURED: dict[str, str] = {

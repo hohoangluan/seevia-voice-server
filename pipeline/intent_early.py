@@ -27,8 +27,8 @@ LANE = {
     "chat": "A", "space": "A", "ask": "A", "hazard": "A",
     "ocr": "B", "money": "B", "find": "B",
     "nav_start": "D", "nav_stop": "D", "alert_on": "C", "alert_off": "C",
-    "call_answer": "D", "call_reject": "D", "contact_call": "D", "emergency_call": "D", "message_send": "D", "message_read": "D", "ride_quote": "D",
-    "ride_confirm": "D", "music_play": "D", "music_stop": "D", "music_volume": "D",
+    "call_answer": "D", "call_reject": "D", "contact_call": "D", "emergency_call": "D", "message_send": "D", "message_read": "D",
+    "music_play": "D", "music_stop": "D", "music_volume": "D",
 }
 
 # Chỉ bắt lời kể/phủ định khi dấu hiệu ngữ cảnh đứng trước hành động, không bắt trong nội dung lời nhắn.
@@ -47,8 +47,6 @@ _NON_COMMAND = (
     r"|^(?:bật|tắt|mở) (?:chức năng |chế độ )?cảnh báo(?: vật cản)? "
     r"(?:là gì|nghĩa là gì|để làm gì|hoạt động (?:ra sao|thế nào))"
 )
-_RIDE_TRIP = r"^(?:hãy |xin |làm ơn )?đặt chuyến (?:đi|tới|đến|xe)"
-_EXPLICIT_RIDE_TRIP = re.compile(_RIDE_TRIP + r"\b")
 _FIND_VISUAL = (
     r"^(?:hãy |xin |làm ơn )?tìm (?:giúp |giùm )?(?:cho )?(?:tôi |mình )?"
     r"(?:cái|chiếc|đồ vật|hình (?:tròn|vuông|tam giác|chữ nhật))"
@@ -103,12 +101,23 @@ def is_feature_question(text: str) -> bool:
     )
 
 
+_RIDE_REQUEST = re.compile(
+    r"^(?:(?:hãy|xin|làm ơn|bạn có thể|kính ơi|giúp tôi|tôi muốn|tôi cần)\s+)*"
+    r"(?:(?:đặt|gọi|kêu|hủy|huỷ|xác nhận đặt)\s+(?:(?:một|chiếc|cuốc|chuyến)\s+)*"
+    r"(?:xe|grab|taxi)|đặt chuyến (?:đi|tới|đến))\b",
+    re.IGNORECASE,
+)
+
+
+def is_ride_request(text: str) -> bool:
+    return bool(_RIDE_REQUEST.match(" ".join(text.split())))
+
+
 # Luật từ khoá, cụ thể đứng trước chung. (regex, intent, ocr_mode)
 _RULES: tuple[tuple[re.Pattern, str, str], ...] = tuple(
     (re.compile(rf"(?<!\w)(?:{pattern})(?!\w)"), intent, mode)
     for pattern, intent, mode in (
         (_NON_COMMAND, "chat", ""),
-        (_RIDE_TRIP, "ride_quote", ""),
         (r"cấp cứu|khẩn cấp|cứu tôi|cứu với|sos", "emergency_call", ""),
         # STT hay nghe "tắt" thành "tắc/tất/tát" (cùng âm không dấu thanh): vẫn là tắt, không phải bật.
         (r"(?:tắt|tắc|tất|tát|ngắt|huỷ|hủy|dừng|ngừng|thôi)(?: chức năng)? cảnh báo|ngừng nhắc vật cản|"
@@ -116,13 +125,11 @@ _RULES: tuple[tuple[re.Pattern, str, str], ...] = tuple(
         # STT hay nghe "vật cản" thành "bất cản/vất cản/bậc cản" và làm rơi chữ "bật": vẫn là bật chế độ, không phải
         # hỏi hazard (luật `vật cản` ở dưới dẫn sang hazard). Đứng sau alert_off nên "tắt cảnh báo bất cản" vẫn là tắt.
         (r"bật cảnh báo|mở cảnh báo|(?:bật |mở )?cảnh báo (?:vật|bất|vất|bậc) cản", "alert_on", ""),
-        (r"xác nhận đặt|huỷ chuyến|hủy chuyến|đồng ý chuyến", "ride_confirm", ""),
         (r"dừng chỉ đường|tắt chỉ đường|dừng dẫn đường|tắt dẫn đường", "nav_stop", ""),
         (r"dẫn đường|chỉ đường|dẫn tôi|đưa tôi tới|đưa tôi đến|tìm đường|^(?:hãy )?đi (?:tới|đến)", "nav_start", ""),
         (r"tắt nhạc|dừng nhạc|ngừng nhạc|dừng nghe nhạc|ngừng nghe nhạc", "music_stop", ""),
         (r"âm lượng|to lên|nhỏ lại|vặn to|vặn nhỏ", "music_volume", ""),
         (r"nghe nhạc|phát nhạc|mở nhạc|bài hát|mở bài", "music_play", ""),
-        (r"đặt xe|gọi xe|grab|taxi", "ride_quote", ""),
         # Tin nhắn đứng TRƯỚC "gọi cho" và "đọc" (ocr): "đọc tin nhắn" không được thành ocr, "gửi tin nhắn cho mẹ"
         # chứa "nhắn cho". `message_read` đứng trước `message_send` vì "đọc tin nhắn cho tôi" cũng chứa "nhắn cho".
         (r"đọc (?:tin nhắn|lời nhắn)|(?:có|xem|nghe|kiểm tra) (?:tin nhắn|lời nhắn)|"
@@ -188,7 +195,7 @@ def web_topic(text: str) -> str:
 
 
 _BLOCKED_BY_KEYWORD = {
-    "contact_call", "emergency_call", "message_send", "ride_quote", "ride_confirm", "music_play", "nav_start",
+    "contact_call", "emergency_call", "message_send", "music_play", "nav_start",
 }
 
 
@@ -217,7 +224,7 @@ class Decision:
 
 def keyword_rule(text: str) -> tuple[str, str] | None:
     lowered = (text or "").strip().lower()
-    if is_feature_question(lowered):
+    if is_ride_request(lowered) or is_feature_question(lowered):
         return "chat", "read"
     for pattern, intent, mode in _RULES:
         if pattern.search(lowered):
@@ -306,10 +313,6 @@ class EarlyIntent:
 
         if result is not None and result.confidence >= config.CLEF_MIN_CONFIDENCE:
             intent, mode = result.intent, result.ocr_mode
-            if intent != "ride_quote" and _EXPLICIT_RIDE_TRIP.search(text.strip().lower()):
-                # Model chấm nhãn khác: đưa vào đúng câu hỏi đặt xe, không mượn điểm nhãn cũ để chạy lệnh.
-                return Decision("ride_quote", source="keyword-corrected", confidence_known=False,
-                                seconds=time.monotonic() - started, followup=result.followup)
             # Luật từ khoá chắc hơn model ở chế độ OCR ("tóm tắt", "đọc lại" nói thẳng ra).
             if result.intent == "ocr" and rule is not None and rule[0] == "ocr":
                 mode = rule[1]
@@ -329,7 +332,7 @@ class EarlyIntent:
 
         if rule is not None:
             # An toàn: luật từ khoá KHÔNG BAO GIỜ được kích hoạt hành động có tác dụng
-            # phụ (CONFIRM_INTENTS: gọi điện, đặt xe, nhạc; và nav_start). Bộ phân loại
+            # phụ (CONFIRM_INTENTS: gọi điện, nhạc; và nav_start). Bộ phân loại
             # hỏng thì báo bận thay vì đoán theo chữ. Ngoại lệ: music_stop, music_volume,
             # nav_stop — đảo ngược được, không liên quan bên thứ ba, người khiếm thị
             # phải tắt được âm thanh dù model hỏng.

@@ -144,7 +144,6 @@ def test_unverified_contact_reprompts_before_scheduling(monkeypatch):
 
 
 @pytest.mark.parametrize("intent, slot, hint", [
-    ("ride_quote", "destination", "Bỏ điểm đón"),
     ("music_play", "song", "từ dẫn bài"),
 ])
 def test_tool_field_guidance_keeps_legacy_prompt(intent, slot, hint):

@@ -63,8 +63,9 @@ def _scores(row: dict, params: dict, groups: list[tuple[str, ...]]) -> dict:
 
 async def run(seed: int, limit: int | None = None, branch: str = "alt") -> dict:
     gold = [r for file in ("gold_dev.jsonl", "gold_test.jsonl") for r in _read(file) if r.get("params")]
-    if len(gold) != 102 or any(not phone_tools.extraction_slots(r["label"]) for r in gold):
-        raise SystemExit("Bộ gold không khớp 102 dòng tham số làn D.")
+    gold = [{**row, "label": row.get("intent", row["label"])} for row in gold]
+    if not gold or any(not phone_tools.extraction_slots(row["label"]) for row in gold):
+        raise SystemExit("Bộ gold có tham số ngoài làn D hoặc không có dữ liệu.")
     if branch == "alt":
         if len(llm._alt_order) != 1:
             raise SystemExit("Phép đo cần đúng một URL 9router nhánh alt.")

@@ -2,8 +2,7 @@
 
     ~/.venvs/seevia/bin/python -m tools.train_hearfix            # ghi data/intent/hearfix.npz (dùng TẤT CẢ dữ liệu)
 
-Nguồn (`data/intent/`): `train`, `eval`, `gold_dev`, `gold_test` (nhãn intent) + `params_*` (câu chat / hướng âm lượng /
-huỷ-xác nhận xe, dùng như câu mẫu của lớp tương ứng). Chỉ cần sklearn lúc HUẤN LUYỆN; lúc chạy chỉ cần numpy.
+Nguồn (`data/intent/`): `train`, `eval`, `gold_dev`, `gold_test` (nhãn intent) + `params_*` (câu chat và hướng âm lượng). Chỉ cần sklearn lúc HUẤN LUYỆN; lúc chạy chỉ cần numpy.
 `tools/eval_hearfix.py` dùng `train()` với danh mục loại bớt câu của bàn đo để đo công bằng.
 """
 
@@ -37,11 +36,10 @@ def sources() -> dict[str, list[tuple[str, str]]]:
         "eval": [(r["text"], r["label"]) for r in _load("eval")],
         "params": (
             [(r["text"], "chat") for r in _load("params_chat_web") + _load("params_chat_location")]
-            + [(r["text"], "ride_confirm") for r in _load("params_ride_confirm")]
             + [(r["text"], "music_volume") for r in _load("params_volume_direction")]
         ),
-        "gold_dev": [(r["source_text"], r["label"]) for r in _load("gold_dev")],
-        "gold_test": [(r["source_text"], r["label"]) for r in _load("gold_test")],
+        "gold_dev": [(r["source_text"], r["intent"]) for r in _load("gold_dev")],
+        "gold_test": [(r["source_text"], r["intent"]) for r in _load("gold_test")],
     }
     return out
 
@@ -50,7 +48,7 @@ def catalog(names=None, exclude: set[str] | None = None, cap: int | None = None)
     """Danh mục (câu, nhãn) không trùng; `exclude` = tập câu đã `fold` cần loại (câu của bàn đo).
 
     `cap`: tối đa số câu mỗi nhãn LỆNH (chọn tất định theo crc32; `chat` không cắt) — các tệp `params_*` sinh hàng trăm
-    câu cho `music_volume` / `ride_confirm`, kéo mô hình lệch về hai nhãn đó nếu không cắt.
+    câu cho `music_volume`, kéo mô hình lệch về nhãn đó nếu không cắt.
     """
     exclude = exclude or set()
     src = sources()

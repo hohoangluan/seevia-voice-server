@@ -4,7 +4,7 @@ from unittest.mock import patch, MagicMock
 
 import config
 from services import visioncare_client
-from handlers import action_flow, navigation, phone, ride, music
+from handlers import action_flow, navigation, phone, music
 
 
 def test_call_service_api_success(monkeypatch):
@@ -27,7 +27,7 @@ def test_call_service_api_success(monkeypatch):
             "status": "ok",
             "data": {
                 "request_id": "req-123",
-                "operation": "ride_quote",
+                "operation": "navigation_start",
                 "request_state": "processing",
             },
         })
@@ -38,11 +38,11 @@ def test_call_service_api_success(monkeypatch):
     )
 
     res = visioncare_client.call_service_api(
-        "api/v1/service/ride/quote", {"destination": {"address": "Bách Khoa"}}
+        "api/v1/service/navigation/start", {"destination": {"address": "Bách Khoa"}}
     )
 
     assert res["status"] == "ok"
-    assert captured_req["url"] == f"{config.VISIONCARE_HOST_URL}/api/v1/service/ride/quote"
+    assert captured_req["url"] == f"{config.VISIONCARE_HOST_URL}/api/v1/service/navigation/start"
     assert captured_req["headers"]["authorization"] == f"Bearer {config.VISIONCARE_CLIENT_TOKEN}"
     assert captured_req["body"]["device_id"] == config.VISIONCARE_DEVICE_ID
     assert "request_id" in captured_req["body"]
@@ -168,67 +168,6 @@ def test_emergency_never_carries_a_number_from_speech(monkeypatch):
     calls = _stub_flow(monkeypatch, {"contact": "***768", "sms_sent": True})
     "".join(phone.handle_emergency(b"", "", {"emergency_number": "115"}))
     assert "number" not in calls[0][1] and "emergency_number" not in calls[0][1]
-
-
-_QUOTE = {"quote_id": "quote-9", "product_type": "GrabCar", "eta_minutes": 6}
-
-
-def test_ride_quote_is_sent_at_the_first_turn(monkeypatch):
-    action_flow.forget("quote_id")
-    calls = _stub_flow(monkeypatch, _QUOTE)
-
-    out = "".join(ride.handle_quote(b"", "", {"destination": "Sân bay"}))
-
-    # Làn D đã đọc lại điểm đến + có cửa sổ huỷ, nên lệnh đi ngay ở lượt này (không chờ lượt "xác nhận").
-    assert calls[0][0] == "api/v1/service/ride/quote"
-    assert calls[0][1]["destination"]["address"] == "Sân bay"
-    # Một bước: Grab đã mở với điểm đến, không bắt nói "xác nhận" thêm một lượt (ride_confirm chỉ mở lại Grab).
-    assert "Grab" in out and "nói xác nhận" not in out
-    assert action_flow.recall("quote_id") == "quote-9"
-
-
-def test_ride_confirm_sends_ride_confirm_with_the_quote_id(monkeypatch):
-    action_flow.forget("quote_id")
-    calls = _stub_flow(monkeypatch, _QUOTE)
-    "".join(ride.handle_quote(b"", "", {"destination": "Sân bay"}))
-
-    "".join(ride.handle_confirm(b"", "", {"confirm": True}))
-
-    assert calls[1][0] == "api/v1/service/ride/confirm"
-    assert calls[1][1]["quote_id"] == "quote-9" and calls[1][1]["confirm"] is True
-    assert action_flow.recall("quote_id") is None  # dùng một lần
-
-
-def test_ride_cancel_sends_confirm_false(monkeypatch):
-    action_flow.forget("quote_id")
-    calls = _stub_flow(monkeypatch, _QUOTE)
-    "".join(ride.handle_quote(b"", "", {"destination": "Sân bay"}))
-
-    "".join(ride.handle_confirm(b"", "", {"confirm": False}))
-
-    assert calls[1][0] == "api/v1/service/ride/confirm"
-    assert calls[1][1]["quote_id"] == "quote-9" and calls[1][1]["confirm"] is False
-
-
-def test_ride_confirm_refuses_when_nothing_was_asked_for(monkeypatch):
-    action_flow.forget("quote_id")
-    calls = _stub_flow(monkeypatch)
-
-    out = "".join(ride.handle_confirm(b"", "", {"confirm": True}))
-
-    assert calls == []
-    assert "chưa có chuyến nào" in out.lower()
-
-
-def test_ride_destination_not_found_is_reported_not_guessed(monkeypatch):
-    action_flow.forget("quote_id")
-    calls = _stub_flow(monkeypatch, state="failed", error={"code": "INVALID_DESTINATION"})
-
-    out = "".join(ride.handle_quote(b"", "", {"destination": "Chỗ Không Có Thật"}))
-
-    assert "Không tìm thấy địa điểm" in out
-    assert "nói lại tên địa điểm" in out
-    assert len(calls) == 1 and action_flow.recall("quote_id") is None
 
 
 def test_music_play_sends_a_bare_title_without_asking_the_artist(monkeypatch):

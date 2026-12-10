@@ -34,7 +34,7 @@ OUT_DIR = PROJ / "models" / "intent_encoder"
 # Dữ liệu `params_chat_location.jsonl` / `params_chat_web.jsonl` giữ lại trong
 # repo để dựng lại được nếu quay xe, nhưng không huấn luyện nữa — head không ai
 # đọc mà vẫn nằm trong `heads_params.npz` chỉ làm người sau tưởng nó đang chạy.
-TASKS = ("volume_direction", "ride_confirm")
+TASKS = ("volume_direction",)
 
 
 def _train_intent_head(embed, args) -> dict:
@@ -45,7 +45,6 @@ def _train_intent_head(embed, args) -> dict:
         intent            gốc 94.1%  |  fine-tune 94.5%   (+0.4 = 1 câu)
         volume_direction  gốc  100%  |  fine-tune  40.0%  (-60)
         chat_web          gốc 90.0%  |  fine-tune  80.0%  (-10)
-        ride_confirm      gốc 93.3%  |  fine-tune  83.3%  (-10)
 
     Contrastive fine-tune kéo mọi câu CÙNG một nhãn lại gần nhau — đúng thứ ta
     muốn cho bước chọn nhãn, và đúng thứ phá bước đọc tham số, vì "tăng âm
@@ -74,7 +73,7 @@ def _train_intent_head(embed, args) -> dict:
     #   C=10, không cân     nhận 86.4%  đúng 95.1%   | chat 92.4%  | hazard 53%
     #   C=10, balanced      nhận 89.8%  đúng 98.1%   | chat 79.3%  | nav_start 74%
     #   C=1,  balanced      nhận 56.8%  đúng 99.3%   | chat 22.8%  | hazard 20%
-    #   C=30, balanced      nhận 92.8%  đúng 97.3%   | chat 90.2%  | ride_quote 80%
+    #   C=30, balanced      nhận 92.8%  đúng 97.3%   | chat 90.2%
     #
     # C=30 + balanced hơn model cũ ở CẢ HAI trục, thứ ba cấu hình kia không làm
     # được. Cột cuối là lý do không chọn "C=10 không cân" dù nó cho `chat` cao

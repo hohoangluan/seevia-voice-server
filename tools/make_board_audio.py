@@ -37,8 +37,6 @@ COMMANDS: dict[str, str] = {
     "nav_stop": "Dừng chỉ đường lại.",
     "contact_call": "Gọi cho Nguyễn Văn A.",
     "emergency_call": "Gọi cấp cứu khẩn cấp.",
-    "ride_quote": "Đặt xe đi đại học bách khoa.",
-    "ride_confirm": "Xác nhận đặt xe.",
     "music_play": "Mở bài Nơi này có anh.",
     "music_stop": "Dừng phát nhạc.",
     "music_volume": "Tăng âm lượng.",

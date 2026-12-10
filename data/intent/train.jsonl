@@ -7,19 +7,19 @@
 {"text": "Dẫn hướng đi công viên thống nhất", "label": "nav_start"}
 {"text": "Gọi ngay đội cấp cứu", "label": "emergency_call"}
 {"text": "Liên lạc với bạn thân", "label": "contact_call"}
-{"text": "Xem giá đi ngã tư hàng xanh", "label": "ride_quote"}
+{"text": "Xem giá đi ngã tư hàng xanh", "label": "chat"}
 {"text": "Hạ âm lượng xuống", "label": "music_volume"}
 {"text": "Nhận diện tờ tiền trên tay", "label": "money"}
 {"text": "Đọc nhãn sản phẩm", "label": "ocr"}
 {"text": "Tờ tiền này bao nhiêu đây", "label": "money"}
 {"text": "Đưa ra ngân hàng vietcombank", "label": "nav_start"}
-{"text": "Gọi xe ra trạm xe buýt", "label": "ride_quote"}
+{"text": "Gọi xe ra trạm xe buýt", "label": "chat"}
 {"text": "Biển báo ghi cái gì", "label": "ocr"}
 {"text": "Gọi số điện thoại tuấn", "label": "contact_call"}
 {"text": "Cần nghe nhạc đỏ", "label": "music_play"}
 {"text": "Chơi bài của minh tuyết", "label": "music_play"}
 {"text": "Tắt cái dẫn đường", "label": "nav_stop"}
-{"text": "Xác nhận chuyến đó đi", "label": "ride_confirm"}
+{"text": "Xác nhận chuyến đó đi", "label": "chat"}
 {"text": "Đọc tờ tiền này với", "label": "money"}
 {"text": "Chỉ đường đi sân bay tân sơn nhất", "label": "nav_start"}
 {"text": "Kết nối với cậu út", "label": "contact_call"}
@@ -30,40 +30,40 @@
 {"text": "Đi đến trạm xe buýt", "label": "nav_start"}
 {"text": "Mô tả không gian trước mặt", "label": "space"}
 {"text": "Gọi điện tới số phương", "label": "contact_call"}
-{"text": "Từ chối chuyến đó", "label": "ride_confirm"}
+{"text": "Từ chối chuyến đó", "label": "chat"}
 {"text": "Tắt mọi âm nhạc", "label": "music_stop"}
 {"text": "Nhạc này nghe chán đổi bài xem", "label": "music_play"}
 {"text": "Gọi cho vợ yêu", "label": "contact_call"}
 {"text": "Tắt định vị", "label": "nav_stop"}
-{"text": "Chốt chuyến đi", "label": "ride_confirm"}
+{"text": "Chốt chuyến đi", "label": "chat"}
 {"text": "Ừ thì ừ thì", "label": "chat"}
 {"text": "A á ơ ừ", "label": "chat"}
 {"text": "Ngừng lộ trình", "label": "nav_stop"}
 {"text": "Hướng tới cái túi xách", "label": "find"}
-{"text": "Gọi xe đến khách sạn rex", "label": "ride_quote"}
+{"text": "Gọi xe đến khách sạn rex", "label": "chat"}
 {"text": "Rè rè rè rè", "label": "chat"}
 {"text": "Làm cho nhạc nhỏ lại", "label": "music_volume"}
 {"text": "Định vị cái điện thoại", "label": "find"}
 {"text": "Cái gì cái gì gì", "label": "chat"}
 {"text": "Tới địa chỉ 200 kim mã", "label": "nav_start"}
 {"text": "Điện thoại đang ở đâu", "label": "find"}
-{"text": "Không đi xe này nữa", "label": "ride_confirm"}
+{"text": "Không đi xe này nữa", "label": "chat"}
 {"text": "Thực hiện gọi cho người tên linh", "label": "contact_call"}
 {"text": "Cái balo đặt ở đâu vậy", "label": "find"}
 {"text": "Dẫn đường tới rạp chiếu phim", "label": "nav_start"}
-{"text": "Tìm xe chở đến trung tâm thương mại", "label": "ride_quote"}
+{"text": "Tìm xe chở đến trung tâm thương mại", "label": "chat"}
 {"text": "Vặn nhỏ âm thanh", "label": "music_volume"}
 {"text": "Ngừng ngay nhạc lại", "label": "music_stop"}
 {"text": "Ngắt ngay bài nhạc này", "label": "music_stop"}
 {"text": "Tới trụ sở công an phường", "label": "nav_start"}
 {"text": "Quanh đây có ai không", "label": "space"}
-{"text": "Hủy chuyến đó đi", "label": "ride_confirm"}
+{"text": "Hủy chuyến đó đi", "label": "chat"}
 {"text": "Rì rầm rì rầm", "label": "chat"}
 {"text": "Phát đại một bài nhạc vàng", "label": "music_play"}
 {"text": "Còn bao nhiêu phần trăm pin", "label": "chat"}
 {"text": "Đọc mấy chữ này coi", "label": "ocr"}
 {"text": "Hủy chỉ đường", "label": "nav_stop"}
-{"text": "Xác nhận đặt xe", "label": "ride_confirm"}
+{"text": "Xác nhận đặt xe", "label": "chat"}
 {"text": "Kích hoạt báo động khẩn", "label": "emergency_call"}
 {"text": "Báo khẩn cấp", "label": "emergency_call"}
 {"text": "Mệt mỏi quá đi", "label": "chat"}
@@ -74,7 +74,7 @@
 {"text": "Đọc giùm tôi dòng chữ này", "label": "ocr"}
 {"text": "Chỉ đường tới bệnh viện bạch mai", "label": "nav_start"}
 {"text": "Đọc hộ biển hiệu", "label": "ocr"}
-{"text": "Tìm xe ra quảng trường ba đình", "label": "ride_quote"}
+{"text": "Tìm xe ra quảng trường ba đình", "label": "chat"}
 {"text": "Kể cho nghe một câu đố", "label": "chat"}
 {"text": "Tờ này mệnh giá nhiêu", "label": "money"}
 {"text": "Đang cần nghe nhạc tiền chiến", "label": "music_play"}
@@ -90,7 +90,7 @@
 {"text": "Cho âm thanh bé lại", "label": "music_volume"}
 {"text": "Đi ra bến phà thủ thiêm", "label": "nav_start"}
 {"text": "Gọi gấp cho cường", "label": "contact_call"}
-{"text": "Đặt xe về địa chỉ nhà tôi", "label": "ride_quote"}
+{"text": "Đặt xe về địa chỉ nhà tôi", "label": "chat"}
 {"text": "Cái gì ở phía trước", "label": "space"}
 {"text": "Nhìn xem không gian này thế nào", "label": "space"}
 {"text": "Thôi không dẫn nữa", "label": "nav_stop"}
@@ -102,24 +102,24 @@
 {"text": "Đọc mệnh giá giúp cái", "label": "money"}
 {"text": "Bài nào cũng được", "label": "music_play"}
 {"text": "Đâu là chiếc áo mưa", "label": "find"}
-{"text": "Đặt một chiếc đi nhà thờ tân định", "label": "ride_quote"}
+{"text": "Đặt một chiếc đi nhà thờ tân định", "label": "chat"}
 {"text": "Thanh gậy nằm tại vị trí nào", "label": "find"}
 {"text": "Phía trước có vật gì lạ không", "label": "hazard"}
 {"text": "Kết nối với vợ", "label": "contact_call"}
 {"text": "Xem phía trước có an toàn để bước tiếp không", "label": "hazard"}
 {"text": "Định vị ví tiền của tôi", "label": "find"}
-{"text": "Hỏi giá xe tới bưu điện", "label": "ride_quote"}
+{"text": "Hỏi giá xe tới bưu điện", "label": "chat"}
 {"text": "Vặn nhỏ lại coi", "label": "music_volume"}
 {"text": "Nhạc quá bé", "label": "music_volume"}
 {"text": "Tăng mức âm thanh", "label": "music_volume"}
 {"text": "Gửi yêu cầu cứu hộ", "label": "emergency_call"}
 {"text": "Chơi nhạc nguyễn văn tí", "label": "music_play"}
 {"text": "Phát thông báo báo động đi", "label": "emergency_call"}
-{"text": "Đặt chuyến này đi", "label": "ride_confirm"}
+{"text": "Đặt chuyến này đi", "label": "chat"}
 {"text": "Định vị đường tới thư viện", "label": "nav_start"}
 {"text": "Bỏ qua nhạc", "label": "music_stop"}
 {"text": "Xác định vị trí cuốn sách", "label": "find"}
-{"text": "Cần xe về nhà thi đấu", "label": "ride_quote"}
+{"text": "Cần xe về nhà thi đấu", "label": "chat"}
 {"text": "Không phát nhạc nữa", "label": "music_stop"}
 {"text": "Thông báo nguy hiểm khẩn", "label": "emergency_call"}
 {"text": "Ái ối á á á", "label": "chat"}
@@ -134,8 +134,8 @@
 {"text": "Tầm cái bình nước cho tôi", "label": "find"}
 {"text": "Cái nhãn này ghi gì coi", "label": "ocr"}
 {"text": "Hủy dẫn đường", "label": "nav_stop"}
-{"text": "Gọi một cuốc về cầu giấy", "label": "ride_quote"}
-{"text": "Gọi xe về bệnh viện bạch mai", "label": "ride_quote"}
+{"text": "Gọi một cuốc về cầu giấy", "label": "chat"}
+{"text": "Gọi xe về bệnh viện bạch mai", "label": "chat"}
 {"text": "Thực hiện cuộc gọi người quen", "label": "contact_call"}
 {"text": "Gọi cho khánh", "label": "contact_call"}
 {"text": "Tờ này mấy tiền vậy", "label": "money"}
@@ -149,10 +149,10 @@
 {"text": "Hướng tới cái điều khiển", "label": "find"}
 {"text": "Có đồ đạc gì chắn đường không", "label": "space"}
 {"text": "Cần tìm đôi dép mau", "label": "find"}
-{"text": "Hủy yêu cầu vừa rồi", "label": "ride_confirm"}
+{"text": "Hủy yêu cầu vừa rồi", "label": "chat"}
 {"text": "Cần liên lạc cấp cứu", "label": "emergency_call"}
 {"text": "Cảnh báo vật cản phía trước", "label": "hazard"}
-{"text": "Gọi xe tới nhà con gái tôi", "label": "ride_quote"}
+{"text": "Gọi xe tới nhà con gái tôi", "label": "chat"}
 {"text": "Có gì lạ phía trước", "label": "space"}
 {"text": "Thời tiết bên ngoài sao rồi", "label": "chat"}
 {"text": "Phía trước có cọc hay hố không", "label": "hazard"}
@@ -162,7 +162,7 @@
 {"text": "Im lặng đi", "label": "music_stop"}
 {"text": "Đùng đùng xoẹt xoẹt", "label": "chat"}
 {"text": "Gửi vị trí cứu trợ", "label": "emergency_call"}
-{"text": "Giá tới nhà văn hóa thiếu nhi", "label": "ride_quote"}
+{"text": "Giá tới nhà văn hóa thiếu nhi", "label": "chat"}
 {"text": "Đây là tờ tiền gì", "label": "money"}
 {"text": "Đọc mệnh giá tiền coi", "label": "money"}
 {"text": "Quay số gọi sang trang", "label": "contact_call"}
@@ -174,39 +174,39 @@
 {"text": "Đóng trình phát nhạc", "label": "music_stop"}
 {"text": "Cho tiếng nhỏ lại", "label": "music_volume"}
 {"text": "Đường có thông không", "label": "hazard"}
-{"text": "Hủy bỏ đặt xe xem", "label": "ride_confirm"}
+{"text": "Hủy bỏ đặt xe xem", "label": "chat"}
 {"text": "Đi về hướng bệnh viện phụ sản", "label": "nav_start"}
 {"text": "Gọi cấp cứu gấp cho tôi", "label": "emergency_call"}
-{"text": "Thôi hủy chuyến xe", "label": "ride_confirm"}
+{"text": "Thôi hủy chuyến xe", "label": "chat"}
 {"text": "Đi chợ đồng xuân", "label": "nav_start"}
 {"text": "Mở bản đồ đi tới trường", "label": "nav_start"}
 {"text": "Thực hiện kết nối với huyền", "label": "contact_call"}
 {"text": "Bật bài người tình mùa đông", "label": "music_play"}
 {"text": "Dẫn tới câu lạc bộ người mù", "label": "nav_start"}
 {"text": "Bật bài tình đơn phương", "label": "music_play"}
-{"text": "Xác nhận chuyến đi", "label": "ride_confirm"}
+{"text": "Xác nhận chuyến đi", "label": "chat"}
 {"text": "Quét toàn bộ căn phòng", "label": "space"}
 {"text": "Đọc giá tiền tờ này coi", "label": "money"}
 {"text": "Gọi cứu giúp", "label": "emergency_call"}
 {"text": "Răng rứa răng rứa", "label": "chat"}
-{"text": "Bỏ chuyến này coi", "label": "ride_confirm"}
+{"text": "Bỏ chuyến này coi", "label": "chat"}
 {"text": "Gọi điện thoại cho thảo", "label": "contact_call"}
 {"text": "Dẫn tới nhà sách fahasa", "label": "nav_start"}
 {"text": "Trời có gió không", "label": "chat"}
 {"text": "Vặn nhỏ âm thanh xuống", "label": "music_volume"}
-{"text": "Bỏ chuyến xe vừa gọi", "label": "ride_confirm"}
+{"text": "Bỏ chuyến xe vừa gọi", "label": "chat"}
 {"text": "Giảm tiếng nhạc xuống", "label": "music_volume"}
 {"text": "Nóng quá", "label": "chat"}
-{"text": "Báo giá đi hồ tây", "label": "ride_quote"}
+{"text": "Báo giá đi hồ tây", "label": "chat"}
 {"text": "Cái kính đang hoạt động không", "label": "chat"}
 {"text": "Ngừng chỉ dẫn", "label": "nav_stop"}
 {"text": "Giảm bớt âm lượng", "label": "music_volume"}
 {"text": "Thông báo cấp cứu", "label": "emergency_call"}
-{"text": "Đồng ý mức giá này", "label": "ride_confirm"}
+{"text": "Đồng ý mức giá này", "label": "chat"}
 {"text": "Đọc vị tình hình xung quanh", "label": "space"}
 {"text": "Chỉ hướng cái cốc với", "label": "find"}
 {"text": "Bắt đầu dẫn đường tới nhà bạn", "label": "nav_start"}
-{"text": "Đặt xe tới quán cà phê", "label": "ride_quote"}
+{"text": "Đặt xe tới quán cà phê", "label": "chat"}
 {"text": "Để tiếng nhỏ thôi", "label": "music_volume"}
 {"text": "Báo động đỏ", "label": "emergency_call"}
 {"text": "Đừng nói nữa im lặng xem", "label": "chat"}
@@ -217,17 +217,17 @@
 {"text": "Trước mặt có gì cản đường", "label": "hazard"}
 {"text": "Quét không gian", "label": "space"}
 {"text": "Nha nha nha nha", "label": "chat"}
-{"text": "Đặt cuốc đi rạp chiếu phim", "label": "ride_quote"}
-{"text": "Hủy chuyến đi", "label": "ride_confirm"}
+{"text": "Đặt cuốc đi rạp chiếu phim", "label": "chat"}
+{"text": "Hủy chuyến đi", "label": "chat"}
 {"text": "Đọc giúp cái hạn sử dụng", "label": "ocr"}
-{"text": "Đặt một chuyến đến bảo tàng mỹ thuật", "label": "ride_quote"}
+{"text": "Đặt một chuyến đến bảo tàng mỹ thuật", "label": "chat"}
 {"text": "Nhìn phía trước coi có gì không", "label": "hazard"}
 {"text": "Tắt việc dẫn đường", "label": "nav_stop"}
 {"text": "Cho biết khung cảnh xung quanh", "label": "space"}
 {"text": "Hãy gọi cho bác sĩ riêng", "label": "contact_call"}
 {"text": "Nhạc này thuộc thể loại gì", "label": "chat"}
 {"text": "Kết thúc chỉ đường", "label": "nav_stop"}
-{"text": "Cho xe tới ngã ba chú ý", "label": "ride_quote"}
+{"text": "Cho xe tới ngã ba chú ý", "label": "chat"}
 {"text": "Cần xe cứu trợ khẩn cấp", "label": "emergency_call"}
 {"text": "Buồn ngủ quá", "label": "chat"}
 {"text": "Xác định cái túi xách nằm hướng nào", "label": "find"}
@@ -238,14 +238,14 @@
 {"text": "Phía trước có gì không", "label": "hazard"}
 {"text": "Phía trước có an toàn bước tiếp không", "label": "hazard"}
 {"text": "Xem mệnh giá tờ tiền", "label": "money"}
-{"text": "Chốt chuyến đó xem", "label": "ride_confirm"}
+{"text": "Chốt chuyến đó xem", "label": "chat"}
 {"text": "Dừng đi", "label": "nav_stop"}
 {"text": "Phòng này thế nào", "label": "space"}
 {"text": "Hừm hừm à ờ", "label": "chat"}
 {"text": "Không đi nữa", "label": "nav_stop"}
 {"text": "Hôm nay là thứ mấy", "label": "chat"}
 {"text": "Dẫn tôi tới trung tâm thương mại", "label": "nav_start"}
-{"text": "Tính tiền xe về tận nhà", "label": "ride_quote"}
+{"text": "Tính tiền xe về tận nhà", "label": "chat"}
 {"text": "Xem lối đi có gì lạ không", "label": "hazard"}
 {"text": "Kiểm tra đường đi coi", "label": "hazard"}
 {"text": "Tìm giùm cái sạc pin", "label": "find"}
@@ -266,8 +266,8 @@
 {"text": "Hư hư ừ ừ", "label": "chat"}
 {"text": "Ừ từ ừm hừm ừm", "label": "chat"}
 {"text": "Phát bài hát thịnh hành", "label": "music_play"}
-{"text": "Đặt chuyến đi ra bến phà", "label": "ride_quote"}
-{"text": "Kiểm tra cước phí ra bưu điện phường", "label": "ride_quote"}
+{"text": "Đặt chuyến đi ra bến phà", "label": "chat"}
+{"text": "Kiểm tra cước phí ra bưu điện phường", "label": "chat"}
 {"text": "Thôi dừng nhạc lại", "label": "music_stop"}
 {"text": "Đọc tin giải trí đi", "label": "chat"}
 {"text": "Thực hiện cuộc gọi cho ngân", "label": "contact_call"}
@@ -284,23 +284,23 @@
 {"text": "Đọc chữ trên hóa đơn", "label": "ocr"}
 {"text": "Đi tới trung tâm y tế", "label": "nav_start"}
 {"text": "Tắt bài hát này", "label": "music_stop"}
-{"text": "Xác nhận chuyến này", "label": "ride_confirm"}
-{"text": "Tôi không đi nữa", "label": "ride_confirm"}
+{"text": "Xác nhận chuyến này", "label": "chat"}
+{"text": "Tôi không đi nữa", "label": "chat"}
 {"text": "Ngừng nhạc lại coi", "label": "music_stop"}
 {"text": "Thực hiện cuộc gọi cấp cứu", "label": "emergency_call"}
 {"text": "Cho nhỏ tiếng đi", "label": "music_volume"}
-{"text": "Hủy chuyến đi này", "label": "ride_confirm"}
+{"text": "Hủy chuyến đi này", "label": "chat"}
 {"text": "Đẩy âm lượng lên", "label": "music_volume"}
 {"text": "Tìm nghe bài nào sôi động chút", "label": "music_play"}
 {"text": "Tìm cho tôi cái kẹp", "label": "find"}
 {"text": "Phát lệnh cấp cứu đi", "label": "emergency_call"}
-{"text": "Xác nhận chuyến xe", "label": "ride_confirm"}
+{"text": "Xác nhận chuyến xe", "label": "chat"}
 {"text": "Kể chuyện cười coi", "label": "chat"}
 {"text": "Có nguy hiểm phía trước không", "label": "hazard"}
 {"text": "Phát nhạc đi xem nào", "label": "music_play"}
 {"text": "Mô tả cảnh vật", "label": "space"}
 {"text": "Đọc hạn sử dụng trên hộp", "label": "ocr"}
-{"text": "Cần xe tới bệnh viện nhiệt đới", "label": "ride_quote"}
+{"text": "Cần xe tới bệnh viện nhiệt đới", "label": "chat"}
 {"text": "Tăng cường âm thanh", "label": "music_volume"}
 {"text": "Tìm món đồ chơi cho tôi", "label": "find"}
 {"text": "Kết nối ngay với hồng", "label": "contact_call"}
@@ -310,7 +310,7 @@
 {"text": "Ngay lập tức gọi bảo vệ", "label": "emergency_call"}
 {"text": "Tiếng to lên chút nữa", "label": "music_volume"}
 {"text": "Chơi nhạc của hương lan", "label": "music_play"}
-{"text": "Thôi hủy đi", "label": "ride_confirm"}
+{"text": "Thôi hủy đi", "label": "chat"}
 {"text": "Đọc giúp tin nhắn viết tay", "label": "ocr"}
 {"text": "Gọi số của hùng", "label": "contact_call"}
 {"text": "Đọc mệnh giá của tờ tiền này", "label": "money"}
@@ -319,17 +319,17 @@
 {"text": "Đưa tới tiệm cắt tóc", "label": "nav_start"}
 {"text": "Đọc nội dung tờ giấy này", "label": "ocr"}
 {"text": "Giảm mức nhạc xuống", "label": "music_volume"}
-{"text": "Bao nhiêu tiền đến phố đi bộ nguyễn huệ", "label": "ride_quote"}
+{"text": "Bao nhiêu tiền đến phố đi bộ nguyễn huệ", "label": "chat"}
 {"text": "Đóng nhạc lại", "label": "music_stop"}
 {"text": "Tắt cái nhạc đi", "label": "music_stop"}
 {"text": "Gọi cho bà ngoại", "label": "contact_call"}
 {"text": "Ngừng ngay lập tức", "label": "nav_stop"}
 {"text": "Cái gương ở hướng nào", "label": "find"}
 {"text": "Giải thích ý nghĩa bài hát này", "label": "chat"}
-{"text": "Cần xe ra quán cà phê đầu ngõ", "label": "ride_quote"}
+{"text": "Cần xe ra quán cà phê đầu ngõ", "label": "chat"}
 {"text": "Dừng phát nhạc", "label": "music_stop"}
 {"text": "Tạm dừng nhạc", "label": "music_stop"}
-{"text": "Xem giá cước về chung cư estella", "label": "ride_quote"}
+{"text": "Xem giá cước về chung cư estella", "label": "chat"}
 {"text": "Tắt hết nhạc đi", "label": "music_stop"}
 {"text": "Thông báo những gì đang hiện diện", "label": "space"}
 {"text": "Cho nhạc lớn lên", "label": "music_volume"}
@@ -350,20 +350,20 @@
 {"text": "Ngừng hẳn", "label": "nav_stop"}
 {"text": "Ngừng hẳn đi", "label": "nav_stop"}
 {"text": "Cái đó cái này cái nọ", "label": "chat"}
-{"text": "Đặt xe đi chợ bến thành", "label": "ride_quote"}
+{"text": "Đặt xe đi chợ bến thành", "label": "chat"}
 {"text": "Chìa khóa ở đâu", "label": "find"}
 {"text": "Nhấn gọi cho tuấn", "label": "contact_call"}
 {"text": "Đường này có gì gây vấp ngã", "label": "hazard"}
-{"text": "Bỏ chuyến xe này đi", "label": "ride_confirm"}
+{"text": "Bỏ chuyến xe này đi", "label": "chat"}
 {"text": "Tắt chỉ đường", "label": "nav_stop"}
 {"text": "Trời bên ngoài có mưa không", "label": "chat"}
 {"text": "Tới cổng trường tiểu học", "label": "nav_start"}
 {"text": "Đang muốn nghe bài sơn tùng", "label": "music_play"}
 {"text": "Có người lạ trong phòng không", "label": "space"}
-{"text": "Tính phí đi cửa hàng tiện lợi", "label": "ride_quote"}
+{"text": "Tính phí đi cửa hàng tiện lợi", "label": "chat"}
 {"text": "Dừng việc dẫn đường", "label": "nav_stop"}
 {"text": "Ngừng phát âm nhạc", "label": "music_stop"}
-{"text": "Tôi đi chuyến đó", "label": "ride_confirm"}
+{"text": "Tôi đi chuyến đó", "label": "chat"}
 {"text": "Chỉ đường tìm cái remote", "label": "find"}
 {"text": "Cái khăn tắm để ở đâu", "label": "find"}
 {"text": "Phát ngay bài lạc trôi", "label": "music_play"}
@@ -378,14 +378,14 @@
 {"text": "Chiếc áo đang ở hướng nào", "label": "find"}
 {"text": "Đâu là cái chìa khóa xe", "label": "find"}
 {"text": "Tờ tiền này là bao nhiêu tiền", "label": "money"}
-{"text": "Đặt xe ra nhà hát lớn", "label": "ride_quote"}
+{"text": "Đặt xe ra nhà hát lớn", "label": "chat"}
 {"text": "Phát báo động khẩn cấp", "label": "emergency_call"}
 {"text": "Xào xạc xào xạc", "label": "chat"}
 {"text": "Có chướng ngại vật nào cần tránh", "label": "hazard"}
 {"text": "Đọc cho nghe chuyện cổ tích", "label": "chat"}
 {"text": "Nối máy cho mẹ gấp", "label": "contact_call"}
 {"text": "Tắt chỉ đường giúp", "label": "nav_stop"}
-{"text": "Chấp nhận đặt xe", "label": "ride_confirm"}
+{"text": "Chấp nhận đặt xe", "label": "chat"}
 {"text": "Hướng dẫn tới cái quạt", "label": "find"}
 {"text": "Tìm số người quen gọi xem", "label": "contact_call"}
 {"text": "Đi tới ga đà nẵng", "label": "nav_start"}
@@ -417,7 +417,7 @@
 {"text": "Mô tê mô tê", "label": "chat"}
 {"text": "Cho to lên với", "label": "music_volume"}
 {"text": "Liên lạc với con gái", "label": "contact_call"}
-{"text": "Xác nhận chuyến xe này", "label": "ride_confirm"}
+{"text": "Xác nhận chuyến xe này", "label": "chat"}
 {"text": "Ngưng hướng dẫn", "label": "nav_stop"}
 {"text": "Ta ta ta ta", "label": "chat"}
 {"text": "Đọc mấy chữ này đi", "label": "ocr"}
@@ -440,16 +440,16 @@
 {"text": "Tâm điểm cái ấm đun nước ở đâu", "label": "find"}
 {"text": "Hạ thấp âm thanh xuống", "label": "music_volume"}
 {"text": "Xem thử tiền này mấy", "label": "money"}
-{"text": "Đi chuyến đó coi", "label": "ride_confirm"}
+{"text": "Đi chuyến đó coi", "label": "chat"}
 {"text": "Cái sổ tay đang ở đâu", "label": "find"}
 {"text": "Kiểm tra mệnh giá tờ tiền", "label": "money"}
 {"text": "Có vật gì phía trước tôi không", "label": "hazard"}
 {"text": "Cho biết nội dung này", "label": "ocr"}
 {"text": "Xem quang cảnh hiện tại", "label": "space"}
-{"text": "Thôi không đi xe nữa", "label": "ride_confirm"}
+{"text": "Thôi không đi xe nữa", "label": "chat"}
 {"text": "Bên ngoài ồn ào quá", "label": "chat"}
 {"text": "Tờ này là bao nhiêu", "label": "money"}
-{"text": "Đặt grab về quận một", "label": "ride_quote"}
+{"text": "Đặt grab về quận một", "label": "chat"}
 {"text": "Tiền này mấy tờ", "label": "money"}
 {"text": "Phát bài của sơn tùng", "label": "music_play"}
 {"text": "Có an toàn để đi tiếp không", "label": "hazard"}
@@ -466,7 +466,7 @@
 {"text": "Gọi tên hải", "label": "contact_call"}
 {"text": "Ngừng nhạc xem", "label": "music_stop"}
 {"text": "Mở cho nghe thái thanh", "label": "music_play"}
-{"text": "Chấp nhận giá cước", "label": "ride_confirm"}
+{"text": "Chấp nhận giá cước", "label": "chat"}
 {"text": "Tìm cái ví của tôi", "label": "find"}
 {"text": "Kiểm tra xem ai đang ở đây", "label": "space"}
 {"text": "Nhìn xem có chỗ nào bị chắn ngang", "label": "hazard"}
@@ -474,12 +474,12 @@
 {"text": "Xác định giá trị tờ tiền", "label": "money"}
 {"text": "Nghe nhạc dân ca", "label": "music_play"}
 {"text": "Cái này mấy tiền", "label": "money"}
-{"text": "Đi đến siêu thị coopmart bao nhiêu", "label": "ride_quote"}
+{"text": "Đi đến siêu thị coopmart bao nhiêu", "label": "chat"}
 {"text": "Đi tới tiệm sách cũ", "label": "nav_start"}
 {"text": "Đến khách sạn melia", "label": "nav_start"}
-{"text": "Xác nhận cuốc xe này", "label": "ride_confirm"}
+{"text": "Xác nhận cuốc xe này", "label": "chat"}
 {"text": "Xì xà xì xà", "label": "chat"}
-{"text": "Đặt grab đi chùa vĩnh nghiêm", "label": "ride_quote"}
+{"text": "Đặt grab đi chùa vĩnh nghiêm", "label": "chat"}
 {"text": "Bật bài một cõi đi về", "label": "music_play"}
 {"text": "Cho nhạc dừng", "label": "music_stop"}
 {"text": "Trước mặt có vật gì", "label": "space"}
@@ -498,11 +498,11 @@
 {"text": "Cứ mở đại một bài đi", "label": "music_play"}
 {"text": "Xung quanh có đồ đạc gì", "label": "space"}
 {"text": "Cho im lặng", "label": "music_stop"}
-{"text": "Xem giá chuyến tới nhà sách", "label": "ride_quote"}
+{"text": "Xem giá chuyến tới nhà sách", "label": "chat"}
 {"text": "Cái lược để mô rồi", "label": "find"}
-{"text": "Muốn thuê xe tới địa chỉ này", "label": "ride_quote"}
+{"text": "Muốn thuê xe tới địa chỉ này", "label": "chat"}
 {"text": "Bật chế độ cứu hộ ngay", "label": "emergency_call"}
-{"text": "Đồng ý đặt xe", "label": "ride_confirm"}
+{"text": "Đồng ý đặt xe", "label": "chat"}
 {"text": "Cho nhạc ngừng", "label": "music_stop"}
 {"text": "Kiểm tra xem có gì cản lối không", "label": "hazard"}
 {"text": "Cái này tờ mấy tiền", "label": "money"}
@@ -511,7 +511,7 @@
 {"text": "Hay đổi sang nhạc vàng", "label": "music_play"}
 {"text": "Liên hệ ngay với dũng", "label": "contact_call"}
 {"text": "Tờ tiền này giá trị mấy", "label": "money"}
-{"text": "Gọi xe đến tòa nhà bitexco", "label": "ride_quote"}
+{"text": "Gọi xe đến tòa nhà bitexco", "label": "chat"}
 {"text": "Kết nối tới máy quang", "label": "contact_call"}
 {"text": "Cần trợ giúp y tế", "label": "emergency_call"}
 {"text": "Bật ca sĩ quang lê", "label": "music_play"}
@@ -534,14 +534,14 @@
 {"text": "Mô tả căn phòng", "label": "space"}
 {"text": "Vặn to lên xem", "label": "music_volume"}
 {"text": "Đói bụng ghê", "label": "chat"}
-{"text": "Bao nhiêu tiền tới cầu sài gòn", "label": "ride_quote"}
+{"text": "Bao nhiêu tiền tới cầu sài gòn", "label": "chat"}
 {"text": "Tờ này mệnh giá là gì", "label": "money"}
 {"text": "Cái cái là là", "label": "chat"}
 {"text": "Định hướng lấy cái bát", "label": "find"}
 {"text": "Cái này viết gì đấy", "label": "ocr"}
-{"text": "Chốt chuyến đi ngay", "label": "ride_confirm"}
+{"text": "Chốt chuyến đi ngay", "label": "chat"}
 {"text": "Ngưng nhạc đi nhé", "label": "music_stop"}
-{"text": "Đặt xe tới trạm xe buýt gần nhất", "label": "ride_quote"}
+{"text": "Đặt xe tới trạm xe buýt gần nhất", "label": "chat"}
 {"text": "Cái đó cái gì cái kia", "label": "chat"}
 {"text": "Nghe nhạc trữ tình", "label": "music_play"}
 {"text": "Tăng âm lượng", "label": "music_volume"}
@@ -549,9 +549,9 @@
 {"text": "Lạc lạc lạc", "label": "chat"}
 {"text": "Tắt chỉ đường ngay", "label": "nav_stop"}
 {"text": "Xem tờ tiền này mệnh giá mấy", "label": "money"}
-{"text": "Đặt xe ra phố ẩm thực", "label": "ride_quote"}
+{"text": "Đặt xe ra phố ẩm thực", "label": "chat"}
 {"text": "Quét toàn bộ khu vực này xem có gì", "label": "space"}
-{"text": "Chấp nhận chuyến này", "label": "ride_confirm"}
+{"text": "Chấp nhận chuyến này", "label": "chat"}
 {"text": "Tắt mọi chỉ dẫn", "label": "nav_stop"}
 {"text": "Tăng âm thanh lên xíu", "label": "music_volume"}
 {"text": "Tắt cái này đi", "label": "music_stop"}
@@ -563,7 +563,7 @@
 {"text": "Bật chế độ sos", "label": "emergency_call"}
 {"text": "Mở nhạc nhẹ thôi", "label": "music_play"}
 {"text": "Tin tức về ca sĩ này ra sao", "label": "chat"}
-{"text": "Xác nhận chuyến này đi", "label": "ride_confirm"}
+{"text": "Xác nhận chuyến này đi", "label": "chat"}
 {"text": "Trời còn nắng không", "label": "chat"}
 {"text": "Bật cho nghe thanh tuyền", "label": "music_play"}
 {"text": "Đọc dòng chữ trước mắt", "label": "ocr"}
@@ -571,20 +571,20 @@
 {"text": "Thời tiết hôm nay thế nào", "label": "chat"}
 {"text": "À ừ ờ kìa", "label": "chat"}
 {"text": "Đừng chỉ đường nữa", "label": "nav_stop"}
-{"text": "Gọi xe về đại lộ võ văn kiệt", "label": "ride_quote"}
-{"text": "Không đặt chuyến đó", "label": "ride_confirm"}
+{"text": "Gọi xe về đại lộ võ văn kiệt", "label": "chat"}
+{"text": "Không đặt chuyến đó", "label": "chat"}
 {"text": "Tên bài hát này là gì nhỉ", "label": "chat"}
 {"text": "Đọc tên thuốc này xem", "label": "ocr"}
 {"text": "Dẫn lối tới hộp thuốc", "label": "find"}
 {"text": "Liên lạc cơ sở y tế", "label": "emergency_call"}
-{"text": "Hủy chuyến đi ngay", "label": "ride_confirm"}
+{"text": "Hủy chuyến đi ngay", "label": "chat"}
 {"text": "Chỉ hướng đi tới bưu điện", "label": "nav_start"}
 {"text": "Mở bài diễm xưa", "label": "music_play"}
 {"text": "Cho nghe nhạc vàng", "label": "music_play"}
-{"text": "Cho biết giá đi ga sài gòn", "label": "ride_quote"}
+{"text": "Cho biết giá đi ga sài gòn", "label": "chat"}
 {"text": "Lô ca ta xi mà", "label": "chat"}
 {"text": "Trước mặt có vật gì không", "label": "hazard"}
-{"text": "Cần xe ra sân vận động", "label": "ride_quote"}
+{"text": "Cần xe ra sân vận động", "label": "chat"}
 {"text": "Gọi điện ngay cho yên", "label": "contact_call"}
 {"text": "Ngừng hướng dẫn đi", "label": "nav_stop"}
 {"text": "Đọc mấy dòng này xem", "label": "ocr"}
@@ -596,7 +596,7 @@
 {"text": "Đưa tôi đến chợ bến thành", "label": "nav_start"}
 {"text": "Quét đường đi xem có vật cản không", "label": "hazard"}
 {"text": "Gửi yêu cầu cấp cứu", "label": "emergency_call"}
-{"text": "Báo giá đi công viên", "label": "ride_quote"}
+{"text": "Báo giá đi công viên", "label": "chat"}
 {"text": "Chỉ hướng tới đôi giày", "label": "find"}
 {"text": "Quét xem phía trước có gì", "label": "hazard"}
 {"text": "Gọi đến cho chú ba", "label": "contact_call"}
@@ -620,7 +620,7 @@
 {"text": "Đi nhà thờ đức bà", "label": "nav_start"}
 {"text": "Thực hiện cuộc gọi đến bác sĩ hằng", "label": "contact_call"}
 {"text": "Mấy giờ rồi", "label": "chat"}
-{"text": "Tính tiền chuyến tới siêu thị", "label": "ride_quote"}
+{"text": "Tính tiền chuyến tới siêu thị", "label": "chat"}
 {"text": "Xem hộ cái biển báo", "label": "ocr"}
 {"text": "Đọc nội dung trên giấy", "label": "ocr"}
 {"text": "Tìm giúp cái thẻ xe", "label": "find"}
@@ -646,7 +646,7 @@
 {"text": "Nhìn xem chỗ này có gì", "label": "space"}
 {"text": "Dịch dòng chữ này coi", "label": "ocr"}
 {"text": "Đọc cái tờ giấy đó", "label": "ocr"}
-{"text": "Hủy đặt xe ngay", "label": "ride_confirm"}
+{"text": "Hủy đặt xe ngay", "label": "chat"}
 {"text": "Đến số 15 lê lợi", "label": "nav_start"}
 {"text": "Cho chạy bài vừa mới nghe", "label": "music_play"}
 {"text": "Đọc thông tin này coi", "label": "ocr"}
@@ -661,7 +661,7 @@
 {"text": "Bà ba bà ba", "label": "chat"}
 {"text": "Đang ở đâu đây", "label": "chat"}
 {"text": "Tới địa điểm 50 nguyễn huệ", "label": "nav_start"}
-{"text": "Đặt cuốc xe đến nhà thờ đức bà", "label": "ride_quote"}
+{"text": "Đặt cuốc xe đến nhà thờ đức bà", "label": "chat"}
 {"text": "Tắt tiếng nhạc dùng", "label": "music_stop"}
 {"text": "Thôi dẫn đường", "label": "nav_stop"}
 {"text": "Nội dung trên tờ rơi", "label": "ocr"}
@@ -674,17 +674,17 @@
 {"text": "Gọi tới máy của bình", "label": "contact_call"}
 {"text": "Xem có ghế trống không", "label": "space"}
 {"text": "Đổi nhạc sang lệ quyên", "label": "music_play"}
-{"text": "Xác nhận đi chuyến này", "label": "ride_confirm"}
+{"text": "Xác nhận đi chuyến này", "label": "chat"}
 {"text": "Tăng thêm âm lượng đi", "label": "music_volume"}
 {"text": "Trời có mưa không", "label": "chat"}
-{"text": "Kiểm tra giá đến bệnh viện phụ sản", "label": "ride_quote"}
+{"text": "Kiểm tra giá đến bệnh viện phụ sản", "label": "chat"}
 {"text": "Dẫn lối đến phòng tập gym", "label": "nav_start"}
 {"text": "Rè rè à ơi", "label": "chat"}
 {"text": "Tìm lối tới quán phở gia truyền", "label": "nav_start"}
 {"text": "Tăng mức tiếng lên", "label": "music_volume"}
-{"text": "Tính tiền chuyến tới công viên lê văn tám", "label": "ride_quote"}
+{"text": "Tính tiền chuyến tới công viên lê văn tám", "label": "chat"}
 {"text": "A á a á", "label": "chat"}
-{"text": "Đặt chuyến xe này", "label": "ride_confirm"}
+{"text": "Đặt chuyến xe này", "label": "chat"}
 {"text": "Xem hộ nội dung này", "label": "ocr"}
 {"text": "Gọi cứu thương xem", "label": "emergency_call"}
 {"text": "Dẫn lối tới cái tủ lạnh", "label": "find"}
@@ -717,7 +717,7 @@
 {"text": "Kính còn mấy phần trăm pin", "label": "chat"}
 {"text": "Xem giúp lịch ngày mai", "label": "chat"}
 {"text": "Phát bài hát kế tiếp", "label": "music_play"}
-{"text": "Đổi chuyến khác", "label": "ride_confirm"}
+{"text": "Đổi chuyến khác", "label": "chat"}
 {"text": "Kéo to tiếng lên", "label": "music_volume"}
 {"text": "Tên ca sĩ bài đang phát", "label": "chat"}
 {"text": "Nhỏ tiếng lại", "label": "music_volume"}
@@ -750,7 +750,7 @@
 {"text": "Pin dùng được bao lâu nữa", "label": "chat"}
 {"text": "Trời thế nào", "label": "chat"}
 {"text": "Mới dậy nè", "label": "chat"}
-{"text": "Thôi dẹp", "label": "ride_confirm"}
+{"text": "Thôi dẹp", "label": "chat"}
 {"text": "Xem mưa gió ra sao", "label": "chat"}
 {"text": "Hè", "label": "chat"}
 {"text": "Chi tiết tiếp theo là gì", "label": "chat"}
@@ -767,7 +767,7 @@
 {"text": "Chào tạm biệt", "label": "chat"}
 {"text": "Đọc ca dao đi", "label": "chat"}
 {"text": "Nhìn quanh xem có gì lạ không", "label": "space"}
-{"text": "Chấp nhận", "label": "ride_confirm"}
+{"text": "Chấp nhận", "label": "chat"}
 {"text": "Nhức mỏi sống lưng xoa dịu đi", "label": "chat"}
 {"text": "Kiểm tra trời nắng mưa", "label": "chat"}
 {"text": "Tính từ sáng đến giờ mấy tiếng", "label": "chat"}
@@ -789,9 +789,9 @@
 {"text": "Giá vàng mấy nay thế nào", "label": "chat"}
 {"text": "Thời tiết ngày mai", "label": "chat"}
 {"text": "Chứng khoán hôm nay tăng hay giảm", "label": "chat"}
-{"text": "Ok chốt", "label": "ride_confirm"}
+{"text": "Ok chốt", "label": "chat"}
 {"text": "Nói chuyện gì đi", "label": "chat"}
-{"text": "Tiến hành luôn", "label": "ride_confirm"}
+{"text": "Tiến hành luôn", "label": "chat"}
 {"text": "Đêm nay lạnh bao nhiêu", "label": "chat"}
 {"text": "Đọc thơ buồn", "label": "chat"}
 {"text": "Chào buổi trưa", "label": "chat"}
@@ -814,9 +814,9 @@
 {"text": "Phát nhạc người vừa tìm", "label": "music_play"}
 {"text": "Hệ mặt trời có mấy hành tinh", "label": "chat"}
 {"text": "Hôm nay có sự kiện gì lớn", "label": "chat"}
-{"text": "Thôi bỏ", "label": "ride_confirm"}
+{"text": "Thôi bỏ", "label": "chat"}
 {"text": "Vừa rồi có tiếng gì đấy", "label": "chat"}
-{"text": "Thực hiện nha", "label": "ride_confirm"}
+{"text": "Thực hiện nha", "label": "chat"}
 {"text": "Tạm biệt nha", "label": "chat"}
 {"text": "Chỉnh âm lượng vừa phải", "label": "music_volume"}
 {"text": "Bật nhạc của ca sĩ đó", "label": "music_play"}
@@ -835,31 +835,31 @@
 {"text": "Đỉnh núi cao nhất thế giới tên gì", "label": "chat"}
 {"text": "Nhìn vào tờ giấy trước mặt xem nào", "label": "ocr"}
 {"text": "To quá điếc tai", "label": "music_volume"}
-{"text": "Không đặt nữa", "label": "ride_confirm"}
+{"text": "Không đặt nữa", "label": "chat"}
 {"text": "Bạn ơi", "label": "chat"}
 {"text": "Trái đất quay mất bao lâu", "label": "chat"}
 {"text": "Tôi nghe có rõ máy không", "label": "chat"}
 {"text": "Không gian ở đây có rộng không", "label": "space"}
 {"text": "Bài này ai sáng tác", "label": "chat"}
-{"text": "Nhận luôn", "label": "ride_confirm"}
+{"text": "Nhận luôn", "label": "chat"}
 {"text": "Kể chuyện đời xưa", "label": "chat"}
 {"text": "Nói lại câu hồi nãy", "label": "chat"}
-{"text": "Thực hiện", "label": "ride_confirm"}
+{"text": "Thực hiện", "label": "chat"}
 {"text": "Vặn nhỏ xuống một nửa", "label": "music_volume"}
 {"text": "Nhắc lại xem nào", "label": "chat"}
 {"text": "Vì sao lại có chuyện đó", "label": "chat"}
 {"text": "Nực nội quá mở cửa sổ phòng", "label": "chat"}
 {"text": "Dọc dòng chữ khắc trên nhẫn", "label": "ocr"}
 {"text": "Đẩy âm lượng lên chín mươi", "label": "music_volume"}
-{"text": "Bỏ qua", "label": "ride_confirm"}
+{"text": "Bỏ qua", "label": "chat"}
 {"text": "Lịch thi đấu bóng đá hôm nay", "label": "chat"}
 {"text": "Đưa ra quán phở", "label": "nav_start"}
 {"text": "Chào buổi tối an lành", "label": "chat"}
-{"text": "Huỷ bỏ đi", "label": "ride_confirm"}
+{"text": "Huỷ bỏ đi", "label": "chat"}
 {"text": "Cập nhật kết quả xổ số", "label": "chat"}
 {"text": "Ngán ngẩm cảnh này đọc truyện cười nghe", "label": "chat"}
 {"text": "Mùa hè tới chưa", "label": "chat"}
-{"text": "Chạy đi", "label": "ride_confirm"}
+{"text": "Chạy đi", "label": "chat"}
 {"text": "Chào ngày mới", "label": "chat"}
 {"text": "Mày hỗ trợ được tính năng nào", "label": "chat"}
 {"text": "Tính năng gồm những gì", "label": "chat"}
@@ -883,12 +883,12 @@
 {"text": "Chán phèo tìm trò chơi gì giải trí", "label": "chat"}
 {"text": "Thế thôi nhé", "label": "chat"}
 {"text": "Còn thức không", "label": "chat"}
-{"text": "Xác nhận", "label": "ride_confirm"}
+{"text": "Xác nhận", "label": "chat"}
 {"text": "Đọc nhiệt độ", "label": "chat"}
 {"text": "Có nghe không", "label": "chat"}
 {"text": "Hướng ra nhà sách", "label": "nav_start"}
 {"text": "Tại sao có ngày và đêm", "label": "chat"}
-{"text": "Bỏ cuốc", "label": "ride_confirm"}
+{"text": "Bỏ cuốc", "label": "chat"}
 {"text": "Chơi bài kia đi", "label": "music_play"}
 {"text": "Tăng thêm chút", "label": "music_volume"}
 {"text": "Kể chuyện tếu", "label": "chat"}
@@ -929,14 +929,14 @@
 {"text": "To lên đi", "label": "music_volume"}
 {"text": "Tin tức kinh tế việt nam", "label": "chat"}
 {"text": "Hướng ra cây rút tiền", "label": "nav_start"}
-{"text": "Thôi huỷ", "label": "ride_confirm"}
+{"text": "Thôi huỷ", "label": "chat"}
 {"text": "Tỉ giá đô la hôm nay", "label": "chat"}
 {"text": "Hạ nhỏ âm lượng xuống", "label": "music_volume"}
 {"text": "Trời sắp mưa chưa", "label": "chat"}
 {"text": "Vitamin c có trong đâu", "label": "chat"}
 {"text": "Cách đổi độ c sang độ f", "label": "chat"}
 {"text": "Đố vui dân gian", "label": "chat"}
-{"text": "Đồng ý", "label": "ride_confirm"}
+{"text": "Đồng ý", "label": "chat"}
 {"text": "Vặn to chút nữa", "label": "music_volume"}
 {"text": "Có cần mang ô không", "label": "chat"}
 {"text": "Vậy còn chi tiết gì nữa", "label": "chat"}
@@ -962,7 +962,7 @@
 {"text": "Xem biên lai tiền điện ghi bao nhiêu", "label": "ocr"}
 {"text": "Lãi suất ngân hàng ra sao", "label": "chat"}
 {"text": "À à ừm", "label": "chat"}
-{"text": "Chốt đơn", "label": "ride_confirm"}
+{"text": "Chốt đơn", "label": "chat"}
 {"text": "Hơi lớn giảm chút", "label": "music_volume"}
 {"text": "Díp cả mắt lại khóa máy đi ngủ thôi", "label": "chat"}
 {"text": "Cảm ơn bạn", "label": "chat"}
@@ -975,7 +975,7 @@
 {"text": "Khung cảnh trước mặt như thế nào", "label": "space"}
 {"text": "Có nắng không", "label": "chat"}
 {"text": "Nghe rõ không", "label": "chat"}
-{"text": "Không cần nữa", "label": "ride_confirm"}
+{"text": "Không cần nữa", "label": "chat"}
 {"text": "Thấp tiếng xuống", "label": "music_volume"}
 {"text": "Đổi giọng đọc", "label": "chat"}
 {"text": "Bài này dịch nghĩa gì", "label": "chat"}
@@ -1040,7 +1040,7 @@
 {"text": "Giá trị của số pi là mấy", "label": "chat"}
 {"text": "Câu vừa rồi có ngụ ý chi", "label": "chat"}
 {"text": "Tới tiệm tạp hóa đi", "label": "nav_start"}
-{"text": "Bỏ chuyến này", "label": "ride_confirm"}
+{"text": "Bỏ chuyến này", "label": "chat"}
 {"text": "Giảm âm lượng đi", "label": "music_volume"}
 {"text": "Alo", "label": "chat"}
 {"text": "Cây viết mực rơi ở đâu", "label": "find"}

@@ -38,6 +38,8 @@ import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from tools.convert_intent_gold import convert
+
 ROOT = Path(__file__).resolve().parents[2]  # VH
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
@@ -53,12 +55,12 @@ REVIEW_CAP = 20
 # Nhãn thuộc làn D (Phone Action) = HANDLERS trong `lanes/phone.py`. Sai ở đây là
 # sai hành động thật (gọi nhầm người, đặt nhầm xe), nên review ưu tiên các nhãn này.
 LANE_D = frozenset({
-    "contact_call", "emergency_call", "nav_start", "nav_stop", "ride_quote",
-    "ride_confirm", "music_play", "music_stop", "music_volume", "message_send", "message_read",
+    "contact_call", "emergency_call", "nav_start", "nav_stop",
+    "music_play", "music_stop", "music_volume", "message_send", "message_read",
 })
 OCR_MODES = ("read", "summarize", "reread", "raw", "specialized")
 VARIANTS = ("clean", "stt_snr20", "stt_snr10", "stt_snr5")
-DEVICE_KEYS = ("music_playing", "navigating", "alerting", "ride_quote_pending")
+DEVICE_KEYS = ("music_playing", "navigating", "alerting")
 PARAM_KEYS = ("contact_name", "destination", "song", "text")
 
 # ── Schema ───────────────────────────────────────────────────────────────
@@ -136,13 +138,11 @@ def label_guide() -> str:
         "Quy tắc:\n"
         "- Câu KHÔNG phải lệnh cho kính (kể chuyện, nói với người khác như \"hôm qua tôi "
         "gọi cho mẹ rồi\", câu cụt không rõ ý, vô nghĩa, ngoài phạm vi) -> chat.\n"
-        "- Chỉ gán nhãn hành động (contact_call, nav_start, ride_quote, music_play...) khi "
+        "- Chỉ gán nhãn hành động (contact_call, nav_start, music_play...) khi "
         "người nói đang YÊU CẦU kính làm việc đó ngay.\n"
         "- Câu tắt/dừng nói trống không (\"tắt đi\", \"dừng lại\") thì dựa vào bối cảnh thiết "
         "bị: đang phát nhạc -> music_stop; đang chỉ đường -> nav_stop; đang bật cảnh báo "
         "-> alert_off. Nếu bối cảnh không nêu rõ việc nào thì chat.\n"
-        "- ride_confirm chỉ khi có chuyến xe đang chờ xác nhận hoặc câu nói rõ là đồng ý/huỷ "
-        "chuyến xe.\n"
         f"- ocr_mode (chỉ có nghĩa khi nhãn là ocr, các nhãn khác để \"read\"):\n{modes}\n"
         "- needs_web = true nếu trả lời cần tra thông tin MỚI trên mạng (thời tiết, tin "
         "tức, giá vàng, tỉ số, giờ mở cửa, sự kiện); nhãn khác chat thì false.\n"
@@ -153,7 +153,7 @@ def label_guide() -> str:
         "- message_read: yêu cầu đọc/nghe tin nhắn mới, hoặc hỏi có ai nhắn gì không (\"đọc tin "
         "nhắn\", \"mẹ có nhắn gì không\"). \"Đọc tin tức\" là chat, đọc chữ trên giấy là ocr.\n"
         "- params (làn D): contact_name khi contact_call hoặc message_send (người nhận); "
-        "destination khi nav_start hoặc ride_quote; song khi music_play; text khi message_send "
+        "destination khi nav_start; song khi music_play; text khi message_send "
         "(NỘI DUNG lời nhắn, không gồm phần \"nhắn cho X\"; null nếu chưa nói nội dung). Trích ĐÚNG "
         "chữ người nói, không sửa; không có thì null. Các nhãn khác: cả bốn là null.\n"
         "- reason: một câu ngắn tiếng Việt."
@@ -164,8 +164,7 @@ def _device_text(device: dict) -> str:
     def on(key):
         return "có" if device.get(key) else "không"
     return (f"đang phát nhạc={on('music_playing')}, đang chỉ đường={on('navigating')}, "
-            f"đang bật cảnh báo vật cản={on('alerting')}, "
-            f"chuyến xe chờ xác nhận={on('ride_quote_pending')}")
+            f"đang bật cảnh báo vật cản={on('alerting')}")
 
 
 # ── Tiện ích dữ liệu ─────────────────────────────────────────────────────
@@ -240,11 +239,11 @@ def write_json(path: Path, obj) -> None:
 
 # ── Nguồn câu ────────────────────────────────────────────────────────────
 
-# Nhãn mà bản thân nhãn đã hàm ý bối cảnh thiết bị (chuyến xe chờ, đang chỉ đường...).
+# Nhãn mà bản thân nhãn đã hàm ý bối cảnh thiết bị (đang chỉ đường, đang phát nhạc...).
 # Gán sẵn bối cảnh đó cho câu nguồn để sol thấy câu trong tình huống thật của nó;
 # câu tắt/dừng trống không thì KHÔNG dùng cách này mà nhân ba (expand_bare_stops).
 _CONTEXT_OF_LABEL = {
-    "ride_confirm": "ride_quote_pending", "nav_stop": "navigating",
+    "nav_stop": "navigating",
     "alert_off": "alerting", "music_stop": "music_playing", "music_volume": "music_playing",
 }
 _BARE_STOP = re.compile(
@@ -461,12 +460,12 @@ GEN_CELLS: list[tuple[str, str]] = [
      "web (kiến thức tĩnh, toán, định nghĩa) có needs_web = false."),
     ("web_chat_b", "Như ô trước nhưng cách hỏi đời thường, dài 8-16 từ, nhiều cách diễn đạt "
      "về thời tiết, tỉ số bóng đá, giá cả, thời sự; xen chat không cần web."),
-    ("device_context", "Câu tắt/dừng/to-nhỏ/xác nhận phụ thuộc bối cảnh thiết bị: \"tắt đi\", "
-     "\"dừng\", \"nhỏ thôi\", \"ừ đồng ý\", \"huỷ đi\" — đặt device phù hợp (đang phát nhạc / "
-     "đang chỉ đường / đang bật cảnh báo / có chuyến xe chờ) và gán nhãn đúng theo bối cảnh "
-     "(music_stop, nav_stop, alert_off, music_volume, ride_confirm)."),
+    ("device_context", "Câu tắt/dừng/to-nhỏ phụ thuộc bối cảnh thiết bị: \"tắt đi\", "
+     "\"dừng\", \"nhỏ thôi\" — đặt device phù hợp (đang phát nhạc / "
+     "đang chỉ đường / đang bật cảnh báo) và gán nhãn đúng theo bối cảnh "
+     "(music_stop, nav_stop, alert_off, music_volume)."),
     ("lane_d_params", "Lệnh làn D có tham số, đa dạng cách nói: contact_call (tên người: mẹ, "
-     "anh Nam, bác sĩ Hà), nav_start (điểm đến), ride_quote (đặt xe tới đâu), music_play "
+     "anh Nam, bác sĩ Hà), nav_start (điểm đến), music_play "
      "(bài/ca sĩ). Điền params đúng chữ người nói."),
 ]
 
@@ -660,8 +659,8 @@ def extend(labels: list[str], per_label: int, work: Path, out: Path) -> dict:
         carry = want - n_test
         new_test.extend(group[:n_test])
         new_dev.extend(group[n_test:])
-    write_jsonl(out / "gold_dev.jsonl", old["gold_dev.jsonl"] + new_dev)
-    write_jsonl(out / "gold_test.jsonl", old["gold_test.jsonl"] + new_test)
+    write_jsonl(out / "gold_dev.jsonl", [convert(row) for row in old["gold_dev.jsonl"] + new_dev])
+    write_jsonl(out / "gold_test.jsonl", [convert(row) for row in old["gold_test.jsonl"] + new_test])
     info["added"] = {"dev": len(new_dev), "test": len(new_test),
                      "by_label": {k: len(v) for k, v in sorted(by_label.items())}}
     log_path = out / "gold_build_log.json"
@@ -1015,8 +1014,8 @@ def split(items: list[dict], work: Path, out: Path, stats: Stats) -> dict:
     dev, test = split_groups(rows)
     kept, dropped_review = cap_review(review)
     out.mkdir(parents=True, exist_ok=True)
-    write_jsonl(out / "gold_dev.jsonl", dev)
-    write_jsonl(out / "gold_test.jsonl", test)
+    write_jsonl(out / "gold_dev.jsonl", [convert(row) for row in dev])
+    write_jsonl(out / "gold_test.jsonl", [convert(row) for row in test])
     write_jsonl(out / "gold_review.jsonl", kept)
 
     def per_label(part):

@@ -61,11 +61,11 @@ test("U4/L7: ghép kết quả theo mã yêu cầu và giữ nguyên các câu c
   assert.doesNotMatch(task("Dừng nhạc").textContent, /Đã dừng phát nhạc|Xong/);
   assert.equal(task("Tin nhắn đến"), undefined);
   assert.match(b.$("history").textContent, /Tin nhắn đến.*Mẹ nhắn/s);
-  say("result-unknown", "Đã mở Grab, điểm đón là vị trí hiện tại.");
-  say("result-unknown", "Bấm Đặt xe trong Grab.");
+  say("result-unknown", "Âm lượng hiện ở mức 40 phần trăm.");
+  say("result-unknown", "Đã chỉnh trên điện thoại.");
   end("result-unknown");
-  assert.match(task("Kết quả từ điện thoại").textContent, /Đã mở Grab.*Bấm Đặt xe/s);
-  assert.doesNotMatch(task("Dừng nhạc").textContent, /Grab|Xong/);
+  assert.match(task("Kết quả từ điện thoại").textContent, /Âm lượng hiện ở mức 40 phần trăm.*Đã chỉnh/s);
+  assert.doesNotMatch(task("Dừng nhạc").textContent, /Âm lượng hiện|Xong/);
   say("one", "Đã dừng phát nhạc.");
   end("one");
   assert.match(task("Dừng nhạc").textContent, /Xong.*Đã dừng phát nhạc/s);

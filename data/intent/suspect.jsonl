@@ -4,7 +4,7 @@
 {"text": "Đọc giúp cái nhãn này", "label": "chat", "verify": "ocr", "split": "eval"}
 {"text": "Đọc tiêu đề báo", "label": "chat", "verify": "ocr", "split": "eval"}
 {"text": "Này này này", "label": "unknown", "verify": "chat", "split": "eval"}
-{"text": "Thôi không đi nữa", "label": "nav_stop", "verify": "ride_confirm", "split": "eval"}
+{"text": "Thôi không đi nữa", "label": "nav_stop", "verify": "chat", "split": "eval"}
 {"text": "Đang ở khu vực nào", "label": "chat", "verify": "space", "split": "eval"}
 {"text": "Quét xem có gì", "label": "space", "verify": "ocr", "split": "eval"}
 {"text": "Xem phía trước có lối thoát không", "label": "space", "verify": "hazard", "split": "eval"}

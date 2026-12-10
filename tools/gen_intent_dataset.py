@@ -49,8 +49,6 @@ LABELS: dict[str, str] = {
     Intent.NAV_STOP: "muốn dừng / tắt chỉ đường đang chạy",
     Intent.CONTACT_CALL: "muốn gọi điện cho một người trong danh bạ",
     Intent.EMERGENCY_CALL: "muốn gọi cấp cứu, gọi khẩn cấp, hoặc phát tín hiệu SOS",
-    Intent.RIDE_QUOTE: "muốn đặt xe / gọi Grab / hỏi giá một chuyến xe đi đâu đó",
-    Intent.RIDE_CONFIRM: "muốn xác nhận hoặc huỷ chuyến xe vừa được báo giá",
     Intent.MUSIC_PLAY: "muốn phát nhạc / mở một bài hát / nghe một ca sĩ. Bao "
                        "gồm cả câu trả lời cho câu hỏi 'bạn muốn nghe của ai?' "
                        "— chỉ một cái tên ca sĩ, hoặc 'bài nào cũng được'",
@@ -135,7 +133,7 @@ def _prompt_for(label: str, desc: str, n: int) -> str:
             "'xe xe xe xe', 'lô ca ta xi mà', 'ba bốn ơ kìa'. Chúng cũng thuộc "
             "nhãn này: trợ lý sẽ tự nói là chưa hiểu, chứ không có nhãn riêng.\n"
         )
-    if label in (Intent.NAV_START, Intent.RIDE_QUOTE):
+    if label == Intent.NAV_START:
         extra = (
             "\nDùng địa danh Việt Nam có thật và đa dạng: chợ Bến Thành, bệnh "
             "viện Bạch Mai, ngã tư Hàng Xanh, bưu điện phường, nhà thờ Đức Bà, "
@@ -176,8 +174,6 @@ BOUNDARIES = [
      "'phía trước có AN TOÀN không' (vật cản, nguy hiểm)"),
     (Intent.FIND, Intent.SPACE,
      "một bên là tìm MỘT đồ vật cụ thể, bên kia là mô tả CẢ khung cảnh"),
-    (Intent.NAV_START, Intent.RIDE_QUOTE,
-     "một bên là tự ĐI BỘ có người chỉ đường, bên kia là ĐẶT XE chở đi"),
     (Intent.MUSIC_PLAY, Intent.CHAT,
      "một bên là bảo mở nhạc, bên kia là nói CHUYỆN về nhạc/ca sĩ mà không bảo mở"),
     (Intent.MUSIC_VOLUME, Intent.MUSIC_STOP,

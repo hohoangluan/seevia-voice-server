@@ -72,11 +72,6 @@ def test_starting_new_task_clears_previous_active_task():
     assert state["most_recent"] == "navigating"
 
 
-def test_pending_ride_quote_shows_in_state():
-    action_flow.remember("quote_id", "q-1")
-    assert action_flow.device_state()["ride_quote_pending"] is True
-
-
 def test_single_active_state_mutual_exclusion():
     action_flow.note_result("music_play", {"request_state": "succeeded"})
     assert action_flow.device_state()["music_playing"] is True
@@ -104,13 +99,13 @@ def test_device_state_isolated():
     from pipeline import device_ctx
     with device_ctx.use("kinh-A"):
         action_flow.note_result("music_play", {"request_state": "succeeded"})
-        action_flow.remember("quote_id", "q1")
+        action_flow.remember("navigation_id", "n1")
         assert action_flow.device_state()["music_playing"] is True
     with device_ctx.use("kinh-B"):
         state = action_flow.device_state()
         assert state["music_playing"] is False
         assert state["most_recent"] is None
-        assert action_flow.recall("quote_id") is None
+        assert action_flow.recall("navigation_id") is None
 
 
 def test_background_thread_keeps_device():

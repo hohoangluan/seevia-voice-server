@@ -486,7 +486,7 @@ async def command_scenario(c: Ctx, name, text, action, check=None, image=None, e
     r["result_ms"], _ = await result_spoken(c, mark, cmd) if c.plog.phone_path else (None, None)
     if r["result_ms"] is None and c.plog.phone_path:
         r["flag"] = "kết quả KHÔNG được đọc cho người dùng"
-    if len(got) != 1 and action not in ("ride_confirm",):
+    if len(got) != 1:
         extra = [a for a in got if a != action]
         if extra:
             ok, why = False, f"lệnh ngoài ý muốn: {extra}"
@@ -547,42 +547,6 @@ async def sc_cancel_newturn(c):
 
 async def sc_cancel_disconnect(c):
     return await _cancel_run(c, "call_cancel_disconnect", "disconnect")
-
-
-async def sc_ride(c):
-    """Lượt "đặt xe" gửi `ride_quote` ngay; lượt "xác nhận" gửi `ride_confirm {quote_id, confirm:true}`."""
-    r1 = await command_scenario(c, "ride_quote", "Đặt xe đến chợ Bến Thành.", "ride_quote", prm("destination", "bến thành"),
-                                expect_report="ok")
-    if r1["cmd_ms"] is None:
-        r1["name"] = "ride"
-        return r1
-    await asyncio.sleep(1.0)  # quote_id về VH qua callback
-    r2 = await command_scenario(
-        c, "ride_confirm", "Đồng ý, xác nhận đặt xe.", "ride_confirm",
-        lambda cmd: (str(cmd["params"].get("quote_id", "")).startswith("quote-") and cmd["params"].get("confirm") is True,
-                     f"params={cmd['params']}"), expect_report="ok")
-    out = result("ride", r1["pass"] and r2["pass"], f"quote: {r1['notes']}; confirm: {r2['notes']}",
-                 first_audio_ms=r1["first_audio_ms"], cmd_ms=r1["cmd_ms"], result_ms=r1["result_ms"],
-                 asked_back=r1["asked_back"] or r2["asked_back"])
-    out["confirm_cmd_ms"], out["confirm_result_ms"] = r2["cmd_ms"], r2["result_ms"]
-    out["flag"] = r1.get("flag") or r2.get("flag")
-    return out
-
-
-async def sc_ride_cancel(c):
-    """Hủy sau báo giá: `ride_confirm {quote_id, confirm:false}` (hợp đồng: huỷ = confirm false)."""
-    r1 = await command_scenario(c, "ride_quote", "Đặt xe đến chợ Bến Thành.", "ride_quote", expect_report="ok")
-    if r1["cmd_ms"] is None:
-        r1["name"] = "ride_cancel"
-        return r1
-    await asyncio.sleep(1.0)
-    r2 = await command_scenario(
-        c, "ride_cancel", "Hủy chuyến xe.", "ride_confirm",
-        lambda cmd: (str(cmd["params"].get("quote_id", "")).startswith("quote-") and cmd["params"].get("confirm") is False,
-                     f"params={cmd['params']}"), expect_report="ok")
-    r2["notes"] = f"quote: {r1['notes']}; cancel: {r2['notes']}"
-    r2["pass"] = r2["pass"] and r1["pass"]
-    return r2
 
 
 async def sc_music(c):
@@ -794,7 +758,7 @@ async def sc_ocr_live(c):
 
 
 SCENARIOS = {
-    "ride": sc_ride, "ride_cancel": sc_ride_cancel, "music": sc_music, "nav": sc_nav, "alert": sc_alert, "emergency": sc_emergency, "chat": sc_chat,
+    "music": sc_music, "nav": sc_nav, "alert": sc_alert, "emergency": sc_emergency, "chat": sc_chat,
     "ocr_direct": sc_ocr_direct, "ocr_live": sc_ocr_live,
 }
 
@@ -819,10 +783,10 @@ async def run(args, stack: Stack):
     audio_fn = make_audio_fn(Path(args.cache))
     names = args.only or list(SCENARIOS)
     # sinh sẵn mọi câu nói để việc dựng TTS không lọt vào thời gian đo
-    for text in [f"Gọi cho {NAMES['single']}.", f"Gọi cho {NAMES['multi']}.", "Đúng.", "Có.", "Đặt xe đến chợ Bến Thành.", "Đồng ý, xác nhận đặt xe.",
+    for text in [f"Gọi cho {NAMES['single']}.", f"Gọi cho {NAMES['multi']}.", "Đúng.", "Có.",
                  "Mở bài Lạc trôi của Sơn Tùng.", "Tăng âm lượng lên.", "Dừng nhạc lại.", "Dẫn tôi đến chợ Bến Thành.",
                  "Dừng chỉ đường.", "Cấp cứu, gọi người thân giúp tôi.", "Kể cho tôi một câu chuyện cười ngắn.",
-                 "Đọc giúp tôi trang sách này.", "Bật cảnh báo vật cản.", "Hủy chuyến xe.", SILENCE]:
+                 "Đọc giúp tôi trang sách này.", "Bật cảnh báo vật cản.", SILENCE]:
         audio_fn(text)
     plog = PhoneLog(stack.phone_log if not args.no_phone_sim else None, stack.vh_log)
     results = []

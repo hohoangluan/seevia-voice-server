@@ -14,7 +14,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 import config
 from pipeline import tts
 from services import visioncare_client
-from handlers import navigation, phone, ride, music
+from handlers import navigation, phone, music
 
 logging.basicConfig(level=logging.WARNING)
 
@@ -72,8 +72,6 @@ def benchmark_phone_actions():
         ("Dẫn đường (Navigation Start)", lambda: navigation.handle_start(b"", "chỉ đường đến Bưu điện", {"destination": "Bưu điện TP.HCM"})),
         ("Gọi điện thoại (Contact Call)", lambda: phone.handle_contact(b"", "gọi cho Nguyễn Văn A", {"contact_name": "Nguyễn Văn A"})),
         ("Gọi cấp cứu (Emergency Call)", lambda: phone.handle_emergency(b"", "gọi cấp cứu", {})),
-        ("Báo giá xe (Ride Quote)", lambda: ride.handle_quote(b"", "đặt xe đi Bách Khoa", {"destination": "Đại học Bách Khoa TP.HCM"})),
-        ("Xác nhận đặt xe (Ride Confirm)", lambda: ride.handle_confirm(b"", "xác nhận đặt xe", {"confirm": True})),
         ("Phát nhạc (Music Play)", lambda: music.handle_play(b"", "mở bài Nơi này có anh", {"song": "Nơi này có anh - Sơn Tùng M-TP"})),
         ("Chỉnh âm lượng (Music Volume)", lambda: music.handle_volume(b"", "tăng âm lượng", {"direction": "up"})),
         ("Dừng nhạc (Music Stop)", lambda: music.handle_stop(b"", "tắt nhạc", {})),

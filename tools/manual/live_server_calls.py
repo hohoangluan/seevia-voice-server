@@ -12,7 +12,7 @@ import os
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 import config
 from services import visioncare_client
-from handlers import navigation, phone, ride, music
+from handlers import navigation, phone, music
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("test_live")
@@ -63,8 +63,6 @@ def test_live_calls():
         ("Navigation Stop", lambda: list(navigation.handle_stop(b"", "dừng chỉ đường", {}))),
         ("Contact Call", lambda: list(phone.handle_contact(b"", "gọi cho Nguyễn Văn A", {"contact_name": "Nguyễn Văn A"}))),
         ("Emergency Call", lambda: list(phone.handle_emergency(b"", "gọi cấp cứu khẩn cấp", {}))),
-        ("Ride Quote", lambda: list(ride.handle_quote(b"", "đặt xe đi Bách Khoa", {"destination": "Đại học Bách Khoa TP.HCM"}))),
-        ("Ride Confirm", lambda: list(ride.handle_confirm(b"", "xác nhận đặt xe", {"confirm": True}))),
         ("Music Play", lambda: list(music.handle_play(b"", "mở bài hát Nơi này có anh", {"song": "Nơi này có anh - Sơn Tùng M-TP"}))),
         ("Music Volume", lambda: list(music.handle_volume(b"", "tăng âm lượng", {"direction": "up"}))),
         ("Music Stop", lambda: list(music.handle_stop(b"", "tắt nhạc", {}))),

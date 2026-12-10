@@ -94,23 +94,6 @@ def test_clef_state_skips_cancelled_turns():
     assert "lượt_trước" not in clef._state("Con sẽ về muộn", {}, [asked, cancelled])
 
 
-# D. Chuyến xe đang chờ: câu hỏi khác (không nói tới xe, không phải có/không) không thành ride_confirm.
-@pytest.mark.parametrize("text", ["Còn gì nữa không?", "Trong ảnh có màu gì không?"])
-def test_pending_ride_does_not_capture_unrelated_question(ctx, lanes, text):
-    ctx.device_state["ride_quote_pending"] = True
-    ctx.context_turns = (conversation.Turn(0, "space", "A", "Tả ảnh", "Một hình vuông màu xanh."),)
-    reply = asyncio.run(final_router.route(ctx, label("ride_confirm", followup=0.9), text))
-    assert reply.lane == "A" and reply.intent == "ask"
-    lanes["d"].assert_not_awaited()
-
-
-@pytest.mark.parametrize("text", ["Huỷ chuyến xe", "Đồng ý", "Chốt chuyến này", "Không"])
-def test_pending_ride_still_accepts_ride_answers(ctx, lanes, text):
-    ctx.device_state["ride_quote_pending"] = True
-    reply = asyncio.run(final_router.route(ctx, label("ride_confirm"), text))
-    assert reply.intent == "ride_confirm"
-
-
 # E. Hỏi tiếp không có ảnh: chỉ dựa vào mô tả cũ, không thêm vật.
 def test_followup_without_image_forbids_new_objects():
     history = [{"role": "user", "content": "Tả ảnh"}, {"role": "assistant", "content": "Một hình vuông màu xanh."}]

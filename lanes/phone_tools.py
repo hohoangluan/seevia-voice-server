@@ -23,7 +23,6 @@ _FIELDS = {
         "type": "string",
         "description": 'tên bài hát, ca sĩ hoặc thể loại nhạc, đúng như người dùng nói (vd. "nhạc trữ tình")',
     },
-    "confirm": {"type": "boolean", "description": "đồng ý hay huỷ chuyến xe"},
     "volume": {"type": "integer", "minimum": 0, "maximum": 100, "description": "mức âm lượng phần trăm"},
     "direction": {"type": "string", "enum": ["up", "down"], "description": "hướng chỉnh âm lượng"},
 }
@@ -32,7 +31,7 @@ _TOOL_DESCRIPTIONS = {
     "destination": (
         "Chỉ chép nguyên văn cụm nơi đến trong câu, kể cả khi chỉ là một cụm chung chung. "
         "Nếu có nhiều phần, chỉ lấy cụm nơi đến cuối cùng. "
-        "Bỏ điểm đón, phần yêu cầu đi xe hoặc chỉ đường, động từ đi, tới, đến, về ở đầu. "
+        "Bỏ phần yêu cầu chỉ đường và động từ đi, tới, đến, về ở đầu. "
         "Không tự bổ sung địa chỉ, tên địa danh hay tiền tố."
     ),
     "song": (
@@ -53,9 +52,6 @@ _TOOLS = {
     "emergency_call": ("Gọi người thân khẩn cấp đã cài", (), ()),
     "nav_start": ("Trích đúng cụm chỉ nơi đến trong câu, bỏ động từ chỉ đường", ("destination",), ("destination",)),
     "nav_stop": ("Dừng dẫn đường", (), ()),
-    "ride_quote": ("Trích đúng cụm chỉ nơi đến sau yêu cầu đi xe, bỏ điểm đón và câu yêu cầu",
-                   ("destination",), ("destination",)),
-    "ride_confirm": ("Xác nhận hoặc huỷ chuyến xe", ("confirm",), ("confirm",)),
     "music_play": ("Trích nhạc muốn nghe", ("song",), ("song",)),
     "music_stop": ("Dừng nhạc", (), ()),
     "music_volume": ("Chỉnh âm lượng", ("volume", "direction"), ()),

@@ -51,14 +51,14 @@ def _speech_modules() -> tuple:
     không kéo theo cả tầng handler (test TTS chạy độc lập, và handler kéo theo
     client HTTP).
     """
-    from handlers import action_flow, music, navigation, phone, result_speech, ride
+    from handlers import action_flow, music, navigation, phone, result_speech
     from lanes import ocr_live
     from live import device_session
     from pipeline import cues, final_router
 
     return (
         action_flow, result_speech,
-        music, navigation, phone, ride,
+        music, navigation, phone,
         final_router, image_quality, cues,
         ocr_live, device_session,  # lời báo vào/ra chế độ (thoát đọc chữ/tiền, tạm tắt/bật lại cảnh báo)
     )
@@ -68,7 +68,7 @@ def collect(extra: Iterable[str] = ()) -> tuple[str, ...]:
     """Mọi câu cố định, đã tách thành từng câu như lúc chạy thật.
 
     Tách bằng đúng `tts._sentences()` mà đường phát dùng: hằng số hai câu như
-    "Đã mở ứng dụng đặt xe. Vui lòng nhấn..." lúc chạy có thể bị cắt làm đôi, nên
+    "Đã dừng chỉ đường. Google Maps..." lúc chạy có thể bị cắt làm đôi, nên
     dựng sẵn cả cụm là dựng một khoá không bao giờ được tra tới.
 
     Mỗi hằng số đưa vào `_sentences()` RIÊNG một lượt, đúng như lúc chạy handler

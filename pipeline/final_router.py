@@ -81,7 +81,7 @@ class TurnContext:
         self.loop = loop
         # `/process` (firmware cũ): một lần HTTP, không WS -> làn B/C không mở live.
         self.single_shot = False
-        # Trạng thái kính lúc bắt đầu lượt (music_playing, navigating, ride_quote_pending...).
+        # Trạng thái kính lúc bắt đầu lượt (music_playing, navigating, alerting).
         self.device_state: dict = {}
         self.sim_ringing: Callable[[], bool] | None = None
         self.capture: conversation.Capture | None = None
@@ -115,6 +115,7 @@ FILLER_SEARCHING = "Để tôi tra cứu."
 NO_LIVE_MESSAGE = "Kính bản này chưa hỗ trợ cảnh báo liên tục."
 # "Đúng"/"Không" đứng một mình khi không có câu hỏi nào đang chờ: không chạy lệnh nào.
 NO_QUESTION_MESSAGE = "Mình chưa hỏi gì cả. Bạn cần mình giúp gì?"
+RIDE_UNAVAILABLE = "Kính chưa hỗ trợ đặt xe."
 CANCELLED_MESSAGE = "Đã huỷ."
 KEEP_MESSAGE = "Vẫn giữ nguyên."
 ALERT_CHOICE = "Bạn muốn bật hay tắt cảnh báo?"
@@ -126,6 +127,7 @@ SAFE_MODE_OFF = "Đã tắt chế độ di chuyển an toàn."
 # Trả lời muộn hơn hạn chờ: nói rõ lệnh đã bỏ, đừng nói như chưa từng hỏi (kính thật 09/12).
 EXPIRED_MESSAGE = "Câu hỏi trước đã hết hạn. Bạn nói lại lệnh nhé."
 STATIC_SPEECH: tuple[str, ...] = (
+    RIDE_UNAVAILABLE,
     NO_LIVE_MESSAGE, NO_QUESTION_MESSAGE, CANCELLED_MESSAGE, KEEP_MESSAGE, phone.ALERT_ON_QUESTION,
     ALERT_CHOICE, ALERT_ALREADY_OFF, EXPIRED_MESSAGE, SAFE_MODE_ON, SAFE_MODE_OFF,
     *phone.STOP_QUESTIONS.values(),
@@ -191,10 +193,8 @@ _FUZZY_CONFIRMS = _REPEAT_CONFIRMS | {"music_play", "nav_start"}
 _EXPLICIT_COMMAND = {
     "music_play": re.compile(r"\b(?:mở|phát|bật|nghe|chơi|bài|nhạc|ca khúc)\b", re.I),
     "nav_start": re.compile(r"\b(?:chỉ đường|dẫn đường|đường (?:đến|tới|đi)|đi (?:đến|tới)|đến|tới)\b", re.I),
-    "ride_quote": re.compile(r"\b(?:xe|grab|taxi|đặt|gọi xe|kêu xe)\b", re.I),
 }
 _NAV_STOP_SOUND = re.compile(r"(?:dung (?:dan|chi) duong|tin gan duong|phim ngan duong)(?: (?:lai|di|ngay))?")
-_RIDE_CANCEL_SOUND = re.compile(r"(?:huy chuyen (?:do(?: xem)?|xe)|quy truoc do xem)(?: (?:di|ngay))?")
 _NO_MORE_MUSIC = re.compile(
     r"(?:thôi )?đừng (?:mở|mờ|phát) nhạc nữa(?: (?:đi|nhé|nha|ạ|để (?:tôi|mình) yên(?: một chút)?))?"
 )
@@ -207,9 +207,6 @@ _OCR_INFERENCE = re.compile(
     r"|\b(?:mấy (?:giờ|phút|ngày)|bao (?:lâu|nhiêu (?:giờ|phút|ngày))) nữa\b"
     r"|\b(?:rẻ|đắt|nhiều|ít|cao|thấp|dài|ngắn) hơn bao nhiêu\b",
     re.IGNORECASE,
-)
-_RIDE_ANSWER = re.compile(
-    r"(?<!\w)(?:xe|chuyến|cuốc|grab|tài xế|đặt|chốt|nhận|huỷ|hủy|thôi|xác nhận|đồng ý|được|ok|vâng|ừ|đúng)(?!\w)"
 )
 _CHAT_REQUEST = re.compile(
     r"^\s*(?:(?:hãy|xin|làm ơn)\s+)?(?:kể (?:cho (?:tôi|mình) |giúp (?:tôi|mình) )?"
@@ -556,11 +553,8 @@ def _trusted(d: Decision) -> bool:
 # Lệnh chạy thẳng sau câu đọc lại + cửa sổ huỷ, không hỏi "phải không?" (người dùng chốt 08/12): nhạc (phát nhầm thì
 # dừng), khẩn cấp (không được chậm), nhắn tin (đọc nguyên nội dung trước khi gửi).
 _DIRECT_INTENTS = {"music_play", "emergency_call", "message_send"}
-# Lệnh nhầm cũng không hại ai (chỉ mở ứng dụng trên máy người dùng, nói "dừng"/"bài khác" là xong; Grab còn chờ
-# xác nhận chuyến): làm luôn sau câu đọc lại, không hỏi "phải không?" dù bộ phân loại kém chắc hay luật từ khoá.
-# Người dùng chốt 09/12: hỏi đi hỏi lại khó chịu hơn làm nhầm một lệnh vô hại. Chỉ gọi/nhắn/khẩn cấp/xác nhận chuyến
-# xe còn hỏi.
-_HARMLESS_INTENTS = {"music_play", "nav_start", "ride_quote"}
+# Phát nhạc và dẫn đường có thể dừng ngay, nên chạy sau câu đọc lại theo quyết định ngày 09/12.
+_HARMLESS_INTENTS = {"music_play", "nav_start"}
 _STARTS_NEGATED = re.compile(r"^\s*(?:đừng|không|khỏi|thôi)\b")
 _NOT_AN_EMERGENCY = re.compile(r"\b(?:đừng|không cần|khỏi|chưa cần|không phải|nếu|giả sử|khi nào)\b")
 
@@ -808,7 +802,7 @@ async def _lane_d(ctx: TurnContext, d: Decision, text: str, params: dict | None 
         return Reply(speech=phone.speech(intent, text, params), intent=intent, lane="D", params=params,
                      private_speech=intent == "message_read")
     harmless = intent in _HARMLESS_INTENTS and not _STARTS_NEGATED.search(text)
-    if not (known_contact or harmless or _trusted(d) or _direct(d, text) or d.source == "stateful-ride-cancel"):
+    if not (known_contact or harmless or _trusted(d) or _direct(d, text)):
         return _ask_back(ctx, d, params, "D")
     fired = _fire_after_readback(ctx, intent, text, params)
     if fired is None:
@@ -871,6 +865,11 @@ async def route(ctx: TurnContext, d: Decision, text: str) -> Reply:
         # The classifier cannot authorize a phone action outside an incoming SIM call.
         d = Decision("chat")
 
+    if intent_early.is_ride_request(text):
+        phone.clear_pending(ctx.device)
+        ctx.cancel_speculation()
+        return Reply(speech=[RIDE_UNAVAILABLE], intent="chat", lane="A")
+
     if d.source == "keyword-clock":
         phone.clear_pending(ctx.device)
         ctx.cancel_speculation()
@@ -892,32 +891,17 @@ async def route(ctx: TurnContext, d: Decision, text: str) -> Reply:
         phone.clear_pending(ctx.device)
         return await _lane_d(ctx, Decision("music_stop"), text, params={})
 
-    if d.intent == "ocr" and (ctx.device_state.get("navigating") or ctx.device_state.get("ride_quote_pending")):
+    if d.intent == "ocr" and ctx.device_state.get("navigating"):
         words = hearfix.fold(_BARE_NOISE.sub(" ", text.lower()))
-        if ctx.device_state.get("navigating") and _NAV_STOP_SOUND.fullmatch(words):
+        if _NAV_STOP_SOUND.fullmatch(words):
             ctx.cancel_speculation()
             phone.clear_pending(ctx.device)
             return await _lane_d(ctx, Decision("nav_stop", source="stateful-nav-stop"), text)
-        if ctx.device_state.get("ride_quote_pending") and _RIDE_CANCEL_SOUND.fullmatch(words):
-            ctx.cancel_speculation()
-            phone.clear_pending(ctx.device)
-            return await _lane_d(ctx, Decision("ride_confirm", source="stateful-ride-cancel"), text,
-                                 params={"confirm": False})
-
     if (d.lane in ("A", "B") and conversation.is_followup(d.followup)
             and not _REPEAT_OCR.match(text.strip()) and _OCR_INFERENCE.search(text.strip())
             and conversation.last_ocr(ctx.context_turns)):
         phone.clear_pending(ctx.device)
         return await _lane_a(ctx, replace(d, intent="chat", needs_web=False), text)
-
-    # Chuyến xe đang chờ xác nhận kéo Decision về ride_confirm cả với câu không liên quan ("Còn gì nữa không?" sau
-    # một ảnh). Chỉ nhận khi câu là lời đáp có/không hoặc nói tới xe/chuyến; còn lại là hỏi đáp (E2E 08/12).
-    if (d.intent == "ride_confirm" and not phone.is_bare_reply(text)
-            and not _RIDE_ANSWER.search(text.lower())):
-        last = ctx.context_turns[-1] if ctx.context_turns else None
-        intent = "ask" if last is not None and last.intent in general.VISION_INTENTS else "chat"
-        logger.info("ride_confirm không có lời đáp về chuyến xe -> %s", intent)
-        return await _lane_a(ctx, replace(d, intent=intent, needs_web=False), text)
 
     if d.lane == "D" and conversation.is_followup(d.followup):
         ctx.phone_context = conversation.context_for(d.intent, d.followup, ctx.context_turns)
@@ -937,10 +921,9 @@ async def route(ctx: TurnContext, d: Decision, text: str) -> Reply:
             ctx.cancel_speculation()
             return await _reply_to_contact(ctx, contact_question, text)
 
-    # Lời đáp có/không đứng một mình mà KHÔNG có câu hỏi nào đang chờ: bộ phân loại hay đoán bừa ra nav_stop /
-    # ride_confirm. Không chạy lệnh nào. (Chuyến xe đang chờ xác nhận là một câu hỏi đang chờ.)
+    # Lời đáp có/không đứng một mình chỉ có nghĩa khi còn câu hỏi đang chờ.
     if (phone.is_bare_reply(text) and not phone.has_pending(ctx.device)
-            and not ctx.device_state.get("ride_quote_pending") and not _answers_alert_choice(ctx)):
+            and not _answers_alert_choice(ctx)):
         ctx.cancel_speculation()
         # Không phải một lần dùng (lệnh vừa huỷ đã được đếm ở lượt của nó).
         if pending_action.take_recent_cancel(ctx.device) and phone.is_no(text):

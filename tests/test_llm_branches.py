@@ -441,7 +441,7 @@ def test_complete_tool_forces_one_alt_function(monkeypatch, alt, calls):
     (400, []),
     (200, []),
     (200, [{"message": {"content": "không có tool"}}]),
-    (200, [{"message": {"tool_calls": [{"function": {"name": "ride_quote", "arguments": "{}"}}]}}]),
+    (200, [{"message": {"tool_calls": [{"function": {"name": "music_play", "arguments": "{}"}}]}}]),
     (200, [{"message": {"tool_calls": [{"function": {"name": "extract_nav_start", "arguments": "{..."}}]}}]),
     (200, [{"message": {"tool_calls": [{"function": {"name": "extract_nav_start", "arguments": "[]"}}]}}]),
 ])

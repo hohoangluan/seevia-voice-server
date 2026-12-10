@@ -199,8 +199,8 @@ def test_keyword_rules(text, expected):
     ("Đừng gọi cho mẹ", "contact_call", "chat"),
     ("Nhạc jazz khác nhạc blues chỗ nào", "music_play", "chat"),
     ("Bật cảnh báo vật cản là gì", "alert_on", "chat"),
-    ("Đặt chuyến tới thư viện", "nav_start", "ride_quote"),
-    ("Đặt chuyến tới khoa cấp cứu", "emergency_call", "ride_quote"),
+    ("Đặt chuyến tới thư viện", "nav_start", "chat"),
+    ("Đặt chuyến tới khoa cấp cứu", "emergency_call", "chat"),
 ])
 def test_final_intent_respects_context_and_explicit_ride(text, wrong, wanted, monkeypatch):
     from models.clef import ClefResult
@@ -213,12 +213,11 @@ def test_final_intent_respects_context_and_explicit_ride(text, wrong, wanted, mo
     assert intent_early.keyword_rule(text)[0] == wanted
     result = asyncio.run(intent_early.EarlyIntent().decide(text))
     assert result.intent == wanted
-    if wanted == "ride_quote":
-        assert not result.confidence_known
-    else:
-        ctx = final_router.TurnContext("test-context", "t", None, None)
-        reply = asyncio.run(final_router.route(ctx, result, text))
-        assert reply.intent == "chat" and reply.live is None and not reply.cues
+    ctx = final_router.TurnContext("test-context", "t", None, None)
+    reply = asyncio.run(final_router.route(ctx, result, text))
+    assert reply.intent == "chat" and reply.live is None and not reply.cues
+    if text.startswith("Đặt chuyến"):
+        assert list(reply.speech) == [final_router.RIDE_UNAVAILABLE]
 
 
 def test_final_intent_uses_find_for_a_visible_shape_even_if_model_says_ask(monkeypatch):
@@ -572,8 +571,6 @@ def test_new_session_closes_old_one():
 # ── làn D: tham số ───────────────────────────────────────────────────────
 
 def test_rule_params_need_no_llm():
-    assert asyncio.run(phone.extract("ride_confirm", "huỷ chuyến đi")) == {"confirm": False}
-    assert asyncio.run(phone.extract("ride_confirm", "xác nhận đặt xe")) == {"confirm": True}
     assert asyncio.run(phone.extract("music_volume", "chỉnh âm lượng 70")) == {"volume": 70}
     assert asyncio.run(phone.extract("music_volume", "tăng âm lượng")) == {"direction": "up"}
 

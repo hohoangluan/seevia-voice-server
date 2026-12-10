@@ -10,7 +10,7 @@ chat. Suy luận bằng numpy, ~0,2 ms một câu.
 
 Đầu ra `suggest()` có ba mức:
 - `act`:     khớp mạnh, lệnh không tác dụng phụ hoặc là lệnh dừng/tắt -> chạy luôn;
-- `confirm`: khớp mạnh, lệnh có tác dụng phụ (gọi, nhắn, đặt xe, dẫn đường, khẩn cấp, nhạc) -> hỏi "... phải không?";
+- `confirm`: khớp mạnh, lệnh có tác dụng phụ (gọi, nhắn, dẫn đường, khẩn cấp, nhạc) -> hỏi "... phải không?";
 - `options`: khớp yếu nhưng có manh mối -> đọc lại điều nghe được + tối đa 3 lựa chọn.
 """
 
@@ -36,7 +36,7 @@ ACT_INTENTS = frozenset({
 })
 # Lệnh có tác dụng phụ: chỉ hỏi xác nhận bằng đoán tốt nhất (cơ chế `ask_confirm` / `is_yes`).
 CONFIRM_INTENTS = frozenset({
-    "contact_call", "emergency_call", "message_send", "message_read", "ride_quote", "ride_confirm", "music_play",
+    "contact_call", "emergency_call", "message_send", "message_read", "music_play",
     "nav_start",
 })
 
@@ -46,7 +46,7 @@ SPOKEN = {
     "nav_stop": "dừng chỉ đường", "alert_on": "bật cảnh báo", "alert_off": "tắt cảnh báo",
     "music_stop": "tắt nhạc", "music_volume": "chỉnh âm lượng", "music_play": "mở nhạc",
     "contact_call": "gọi điện", "message_send": "nhắn tin", "message_read": "nghe tin nhắn",
-    "ride_quote": "đặt xe", "ride_confirm": "xác nhận chuyến xe", "nav_start": "chỉ đường",
+    "nav_start": "chỉ đường",
     "emergency_call": "gọi khẩn cấp",
 }
 
@@ -205,20 +205,12 @@ class Suggestion:
     options: list[str] = field(default_factory=list)  # chỉ có ở "options": intent theo thứ tự xác suất
 
 
-def _allowed(intent: str, state: dict) -> bool:
-    """Lệnh vô nghĩa với trạng thái kính thì không đề xuất: xác nhận xe khi chưa có báo giá."""
-    if intent == "ride_confirm":
-        return bool(state.get("ride_quote_pending"))
-    return True
-
-
 def decide(probs: np.ndarray, classes: list[str], state: dict | None = None, words: int = 0) -> Suggestion | None:
     """`words`: số từ của câu nghe được; câu dài hơn `HEARFIX_MAX_WORDS` là lời nói thường, không phải lệnh nghe sai."""
-    state = state or {}
     if words > config.HEARFIX_MAX_WORDS:
         return None
     ranked = sorted(
-        ((float(probs[i]), c) for i, c in enumerate(classes) if c != "chat" and _allowed(c, state)), reverse=True,
+        ((float(probs[i]), c) for i, c in enumerate(classes) if c in ACT_INTENTS or c in CONFIRM_INTENTS), reverse=True,
     )
     if not ranked:
         return None

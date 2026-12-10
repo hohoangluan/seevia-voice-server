@@ -28,7 +28,7 @@ FEATURE_QUESTIONS = [
     ("Máy có thể chỉ đường cho tôi không?", "nav_start"),
     ("Chế độ đọc chữ là gì?", "ocr"),
     ("Cách tắt cảnh báo vật cản là gì?", "alert_off"),
-    ("Làm sao để đặt xe bằng kính?", "ride_quote"),
+    ("Làm sao để đặt xe bằng kính?", "nav_start"),
     ("Mình có thể nhờ kính mở nhạc được không?", "music_play"),
     ("Tôi dùng kính để đọc tin nhắn được không?", "message_read"),
     ("Dùng kính để gọi điện được không?", "contact_call"),
@@ -45,7 +45,6 @@ POLITE_COMMANDS = [
     ("Mở nhạc Trịnh cho mình được không?", "music_play"),
     ("Tắt nhạc giúp tôi được không?", "music_stop"),
     ("Làm ơn chỉ đường cho tôi tới thư viện được không?", "nav_start"),
-    ("Đặt xe giúp mình tới ga Sài Gòn được không?", "ride_quote"),
     ("Giúp tôi chỉnh nhỏ âm lượng được không?", "music_volume"),
 ]
 
@@ -294,7 +293,6 @@ def test_e2e09_confident_chat_skips_hearfix(ctx, lanes, monkeypatch, text):
 @pytest.mark.parametrize("text,state,intent,params", [
     ("Tin gắn đường", "navigating", "nav_stop", None),
     ("Phim ngắn đường", "navigating", "nav_stop", None),
-    ("Quỳ trước đó xem", "ride_quote_pending", "ride_confirm", {"confirm": False}),
 ])
 def test_e2e09_stateful_stop_beats_ocr(ctx, lanes, text, state, intent, params):
     ctx.device_state[state] = True

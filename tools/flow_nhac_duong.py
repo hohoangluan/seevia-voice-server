@@ -1,6 +1,6 @@
-"""Hội thoại nhiều lượt nhạc / dẫn đường / đặt xe: phân loại Gemma THẬT + trích tham số THẬT, app server GIẢ.
+"""Hội thoại nhiều lượt nhạc / dẫn đường: phân loại Gemma THẬT + trích tham số THẬT, app server GIẢ.
 
-Chạy từ gốc VH:  CUDA_VISIBLE_DEVICES= ~/.venvs/seevia/bin/python tools/flow_nhac_duong_xe.py [lọc-tên] [out.json]
+Chạy từ gốc VH:  CUDA_VISIBLE_DEVICES= ~/.venvs/seevia/bin/python tools/flow_nhac_duong.py [lọc-tên] [out.json]
 Đếm: số câu hỏi lại (system hỏi), lệnh nào thật sự gửi đi điện thoại, câu người dùng nghe.
 """
 import asyncio
@@ -37,11 +37,6 @@ def _result_for(endpoint: str, payload: dict) -> dict:
     if op == "navigation_start":
         return {"request_state": "succeeded", "result": {"navigation_id": "nav-1",
                                                          "destination": payload["destination"]}}
-    if op == "ride_quote":
-        return {"request_state": "succeeded", "result": {"quote_id": "quote-1"}}
-    if op == "ride_confirm":
-        return {"request_state": "succeeded",
-                "result": {"ride_status": "requested" if payload.get("confirm") else "cancelled"}}
     if op == "music_volume":
         return {"request_state": "succeeded", "result": {"level": payload.get("level", 60)}}
     return {"request_state": "succeeded", "result": {}}
@@ -135,10 +130,6 @@ def _nav_on():
     action_flow.mark_active("navigating")
 
 
-def _quote():
-    action_flow.remember("quote_id", "quote-1")
-
-
 YES = {"phải không": "Đúng rồi"}
 
 
@@ -167,17 +158,11 @@ SCENARIOS = [
     ("N4 thiếu điểm", "Chỉ đường cho tôi", {**YES, "đi đâu": "Nhà thờ Đức Bà"}),
     ("N5 dừng", "Dừng chỉ đường", YES, _nav_on),
     ("N6 muốn đi", "Tôi muốn đi bộ tới công viên Tao Đàn", {**YES, "đi đâu": "công viên Tao Đàn"}),
-    ("R1 đặt xe", "Đặt xe đi sân bay Tân Sơn Nhất", {**YES, "đi đâu": "sân bay Tân Sơn Nhất"}),
-    ("R2 gọi grab", "Gọi grab về quận 7", {**YES, "đi đâu": "quận 7"}),
-    ("R3 thiếu điểm", "Đặt xe cho tôi", {**YES, "đi đâu": "Landmark 81"}),
-    ("R4 xác nhận", "Xác nhận đặt xe", YES, _quote),
-    ("R5 huỷ", "Huỷ chuyến xe", YES, _quote),
     ("N7 không thấy rồi nói lại", "Chỉ đường tới chợ Bến Thàn", {**YES, "nói lại tên địa điểm": "Chợ Bến Thành"},
      _nav_not_found),
     ("N8 thôi khi hỏi", "Chỉ đường giúp tôi", {**YES, "đi đâu": "Thôi"}),
     ("M13 không thấy bài", "Mở bài Lặc trôi", {**YES, "nói lại tên bài": "Lạc trôi"}, _song_not_found),
     ("M14 bài tiếp", "Chuyển bài khác", YES, _music_on),
-    ("R6 taxi", "Tôi cần một chiếc taxi tới bến xe Miền Đông", {**YES, "đi đâu": "bến xe Miền Đông"}),
 ]
 
 

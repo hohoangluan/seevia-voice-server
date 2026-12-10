@@ -212,11 +212,10 @@ def _prompt(cands: list[str], device: dict | None) -> str:
     from models.clef import LABELS
 
     d = device or {}
-    abilities = "; ".join(f"{v}" for k, v in LABELS.items() if k not in ("chat",))
+    abilities = "; ".join(f"{v}" for k, v in LABELS.items() if k != "ask")
     ctx = (f"đang phát nhạc={'có' if d.get('music_playing') else 'không'}, "
            f"đang chỉ đường={'có' if d.get('navigating') else 'không'}, "
-           f"đang bật cảnh báo vật cản={'có' if d.get('alerting') else 'không'}, "
-           f"chuyến xe chờ xác nhận={'có' if d.get('ride_quote_pending') else 'không'}")
+           f"đang bật cảnh báo vật cản={'có' if d.get('alerting') else 'không'}")
     lines = "\n".join(f"{i}. {c.lower()}" for i, c in enumerate(cands, 1))
     return (
         "Một người khiếm thị đeo kính hỗ trợ vừa nói MỘT câu tiếng Việt với kính. Hai bộ nhận dạng giọng nói "

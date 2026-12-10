@@ -24,7 +24,6 @@ CUES: dict[str, str | None] = {
     "ask_destination": "Bạn muốn đi đâu?",
     "ask_contact_name": "Bạn muốn gọi cho ai?",
     "ask_song": "Bạn muốn nghe bài hát nào?",
-    "ask_ride_destination": "Bạn muốn đặt xe đi đâu?",
     "phone_pending": "Điện thoại vẫn đang thực hiện, tôi sẽ báo khi có kết quả.",
     "emergency_started": "Đang kích hoạt cuộc gọi khẩn cấp.",
     # làn B

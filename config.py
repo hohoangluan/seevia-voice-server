@@ -374,6 +374,16 @@ LLM_EXTRACT_TOOLS = get("LLM_EXTRACT_TOOLS", "1") in ("1", "true", "yes")
 # `service_tier` gửi kèm nhánh phụ. 9router cx/ (GPT Luna/Terra) "priority": trích tham số ~1,6 -> ~1,1 s (đo 08/12).
 # Rỗng = không gửi (AI Studio/Gemini không hiểu khoá này).
 LLM_ALT_SERVICE_TIER = get("LLM_ALT_SERVICE_TIER", "").strip()
+# Nhánh phụ đi thẳng AI Studio (thay 9router — đường OAuth cá nhân): `LLM_ALT_PROVIDER=aistudio` đặt URL OpenAI-compat
+# của Google + model `gemini-3.1-flash-lite` (cùng model 9router `ag/`, không có ~2.000 token prompt ẩn của Antigravity,
+# stream thật). Khoá: `LLM_AISTUDIO_API_KEY` (nên là project trả phí RIÊNG để không chung quota với Decision), không có thì
+# AI_STUDIO_API_KEY. Đo 10/12 trên khoá gói miễn phí: chữ đầu 1,0 s câu ngắn nhưng có lượt 9–23 s và timeout -> cần gói trả phí.
+LLM_ALT_PROVIDER = get("LLM_ALT_PROVIDER", "").strip().lower()
+if LLM_ALT_PROVIDER == "aistudio":
+    LLM_ALT_BASE_URLS = ("https://generativelanguage.googleapis.com/v1beta/openai",)
+    LLM_ALT_MODEL = get("LLM_AISTUDIO_MODEL", "gemini-3.1-flash-lite")
+    LLM_ALT_API_KEY = get("LLM_AISTUDIO_API_KEY", "") or get("AI_STUDIO_API_KEY", "")
+    LLM_ALT_SERVICE_TIER = ""
 # Ép mục đích sang nhánh phụ: "answer=alt,extract=alt" (mục đích: answer classify extract money ocr stt_pick
 # prewarm other). Rỗng = mọi thứ qua Gemma.
 LLM_ROUTE = get("LLM_ROUTE", "")

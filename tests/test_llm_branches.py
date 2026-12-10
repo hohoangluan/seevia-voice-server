@@ -552,3 +552,18 @@ def test_cf_config_preset():
     ).stdout.split()
     assert out == ["https://api.cloudflare.com/client/v4/accounts/acc123/ai/v1", CF_MODEL, "True",
                    "False", "False", "True", "False", "True"]
+
+
+def test_aistudio_alt_preset():
+    import os
+    import subprocess
+    import sys
+
+    env = {**os.environ, "LLM_ALT_PROVIDER": "aistudio", "LLM_AISTUDIO_API_KEY": "k1",
+           "LLM_ALT_BASE_URLS": "http://localhost:20128/v1", "LLM_ALT_MODEL": "ag/gemini-3.1-flash-lite"}
+    env.pop("LLM_AISTUDIO_MODEL", None)
+    out = subprocess.run(
+        [sys.executable, "-c", "import config as c; print(c.LLM_ALT_BASE_URLS[0], c.LLM_ALT_MODEL, c.LLM_ALT_API_KEY == 'k1')"],
+        env=env, capture_output=True, text=True, check=True, cwd=os.path.dirname(os.path.dirname(__file__)),
+    ).stdout.split()
+    assert out == ["https://generativelanguage.googleapis.com/v1beta/openai", "gemini-3.1-flash-lite", "True"]

@@ -1,4 +1,5 @@
-"""Đo cặp JSON/tool làn D qua 9router, dùng nhãn gold và danh bạ giả."""
+"""Đo cặp JSON/tool làn D qua 9router (`--branch alt`) hoặc nhánh chính (`--branch primary`, vd. LLM_PROVIDER=cloudflare),
+dùng nhãn gold và danh bạ giả."""
 
 import argparse
 import asyncio
@@ -60,15 +61,16 @@ def _scores(row: dict, params: dict, groups: list[tuple[str, ...]]) -> dict:
     }
 
 
-async def run(seed: int, limit: int | None = None) -> dict:
+async def run(seed: int, limit: int | None = None, branch: str = "alt") -> dict:
     gold = [r for file in ("gold_dev.jsonl", "gold_test.jsonl") for r in _read(file) if r.get("params")]
     if len(gold) != 102 or any(not phone_tools.extraction_slots(r["label"]) for r in gold):
         raise SystemExit("Bộ gold không khớp 102 dòng tham số làn D.")
-    if len(llm._alt_order) != 1:
-        raise SystemExit("Phép đo cần đúng một URL 9router nhánh alt.")
-    url = urlsplit(llm._alt_order[0])
-    if url.hostname not in {"127.0.0.1", "localhost"} or url.port != 20128:
-        raise SystemExit("Phép đo chỉ gọi 9router cục bộ trên cổng 20128.")
+    if branch == "alt":
+        if len(llm._alt_order) != 1:
+            raise SystemExit("Phép đo cần đúng một URL 9router nhánh alt.")
+        url = urlsplit(llm._alt_order[0])
+        if url.hostname not in {"127.0.0.1", "localhost"} or url.port != 20128:
+            raise SystemExit("Phép đo chỉ gọi 9router cục bộ trên cổng 20128.")
 
     unknown = _read("params_unknown_contact.jsonl")
     rows = list(enumerate([*gold, *unknown], start=1))
@@ -91,7 +93,7 @@ async def run(seed: int, limit: int | None = None) -> dict:
 
     try:
         with (
-            patch.object(config, "LLM_ROUTE", "extract=alt"),
+            patch.object(config, "LLM_ROUTE", f"extract={branch}"),
             patch.object(config, "LLM_FALLBACK", False),
             patch.object(config, "VISIONCARE_HOST_URL", "http://ab-gia.invalid"),
             patch.object(contacts.visioncare_client, "contacts", lambda timeout: fake_book),
@@ -99,12 +101,12 @@ async def run(seed: int, limit: int | None = None) -> dict:
             patch.object(contacts, "_TTL_S", float("inf")),
             patch.object(usage, "emit"),
         ):
-            http = llm._alt_client.get()
+            http = (llm._alt_client if branch == "alt" else llm._client).get()
             http.event_hooks["response"].append(count_response)
             try:
                 # Hai cách dùng cùng pool HTTP, cache đã có từ trước lượt trích.
                 await contacts.names()
-                await llm._probe_alt(llm._alt_order[0])
+                await (llm._probe_alt(llm._alt_order[0]) if branch == "alt" else llm._probe(llm._order[0]))
                 for step, (seq, row) in enumerate(rows):
                     pair = {}
                     order = ("JSON", "tool") if step % 2 == 0 else ("tool", "JSON")
@@ -127,6 +129,8 @@ async def run(seed: int, limit: int | None = None) -> dict:
 
     return {
         "seed": seed,
+        "nhánh": branch,
+        "model": config.LLM_ALT_MODEL if branch == "alt" else config.LLM_MODEL,
         "dừng_429": stopped,
         "http": {f"{arm} {status}": n for (arm, status), n in calls.items()},
         "tổng_hợp": {arm: _summarize(results) for arm, results in samples.items()},
@@ -158,9 +162,10 @@ def main() -> None:
     parser.add_argument("--out", type=Path)
     parser.add_argument("--seed", type=int, default=1208)
     parser.add_argument("--limit", type=int)
+    parser.add_argument("--branch", choices=("alt", "primary"), default="alt")
     args = parser.parse_args()
     logging.disable(logging.CRITICAL)
-    result = asyncio.run(run(args.seed, args.limit))
+    result = asyncio.run(run(args.seed, args.limit, args.branch))
     if args.out:
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n")

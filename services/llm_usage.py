@@ -95,6 +95,8 @@ def provider_of(base_url: str) -> str:
         return "aistudio"
     if "aiplatform.googleapis.com" in host:
         return "vertex"
+    if host == "api.cloudflare.com":
+        return "cloudflare"
     return host or "unknown"
 
 

@@ -337,6 +337,26 @@ LLM_CA_BUNDLE = get("LLM_CA_BUNDLE", os.path.join(_ROOT, "certs", "uit-ca-bundle
 LLM_CONNECT_TIMEOUT_S = float(get("LLM_CONNECT_TIMEOUT_S", "0.5"))
 LLM_TIMEOUT_S = float(get("LLM_TIMEOUT_S", "30"))
 LLM_MAX_TOKENS = int(get("LLM_MAX_TOKENS", "400"))
+# Nhà cung cấp nhánh chính: "vllm" (Gemma UIT, mặc định) | "cloudflare" (Workers AI, cùng model Gemma 4 26B-A4B,
+# endpoint tương thích OpenAI). "cloudflare" bỏ qua LLM_BASE_URLS/LLM_API_KEY/LLM_MODEL của UIT, lấy tài khoản từ
+# CLOUDFLARE_ACCOUNT_ID/CLOUDFLARE_API_TOKEN. Thử 10/12 trên CF: tool calling + json_schema chạy; `structured_outputs`
+# bị lờ (không ép nhãn), logprobs có nhưng chậm (~2,5 s), không có GET /models, không có KV cache để prewarm.
+LLM_PROVIDER = get("LLM_PROVIDER", "vllm").strip().lower()
+_LLM_CF = LLM_PROVIDER == "cloudflare"
+if _LLM_CF:
+    LLM_BASE_URLS = (f"https://api.cloudflare.com/client/v4/accounts/{get('CLOUDFLARE_ACCOUNT_ID', '')}/ai/v1",)
+    LLM_API_KEY = get("CLOUDFLARE_API_TOKEN", "")
+    LLM_MODEL = get("LLM_CF_MODEL", "@cf/google/gemma-4-26b-a4b-it")
+    LLM_CA_BUNDLE = ""
+    LLM_CONNECT_TIMEOUT_S = float(get("LLM_CF_CONNECT_TIMEOUT_S", "2.0"))
+# Khả năng của nhánh chính (mặc định theo nhà cung cấp, ghi đè được từng cờ).
+LLM_STRUCTURED = get("LLM_STRUCTURED", "0" if _LLM_CF else "1") in ("1", "true", "yes")  # structured_outputs.choice
+LLM_LOGPROBS = get("LLM_LOGPROBS", "0" if _LLM_CF else "1") in ("1", "true", "yes")
+LLM_SCHEMA = get("LLM_SCHEMA", "1") in ("1", "true", "yes")  # response_format json_schema
+LLM_TOOLS = get("LLM_TOOLS", "1" if _LLM_CF else "0") in ("1", "true", "yes")  # trích tham số bằng tool calling
+LLM_PREWARM = get("LLM_PREWARM", "0" if _LLM_CF else "1") in ("1", "true", "yes")  # nạp KV cache (chỉ vLLM)
+# GET để đo/giữ kết nối nóng; rỗng = `{base}/models` (vLLM). CF không có /models: kiểm token (không tốn lượt).
+LLM_PROBE_URL = get("LLM_PROBE_URL", "https://api.cloudflare.com/client/v4/user/tokens/verify" if _LLM_CF else "")
 # Nhánh LLM phụ (Gemini) chạy song song với Gemma — docs/LLM_PROVIDER.md "Nhánh phụ". URL trống = tắt hẳn.
 # 9router (thử nghiệm): http://localhost:20128/v1 + model `ag/gemini-3.5-flash-lite` (chữ đầu ~1,25 s, không thinking,
 # KHÔNG logprobs/JSON enum). AI Studio: https://generativelanguage.googleapis.com/v1beta/openai.

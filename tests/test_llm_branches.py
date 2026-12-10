@@ -12,6 +12,23 @@ from services import usage
 GEMMA = "https://llm.uit.edu.vn/gemma/v1"
 ALT = "http://localhost:20128/v1"
 ALT_MODEL = "ag/gemini-3.5-flash-lite"
+CF_MODEL = "@cf/google/gemma-4-26b-a4b-it"
+
+
+@pytest.fixture(autouse=True)
+def vllm_primary(monkeypatch):
+    """Nhánh chính mặc định là Gemma vLLM (`.env` thật có thể đặt LLM_PROVIDER=cloudflare)."""
+    for key, val in (("LLM_STRUCTURED", True), ("LLM_LOGPROBS", True), ("LLM_SCHEMA", True), ("LLM_TOOLS", False),
+                     ("LLM_PREWARM", True), ("LLM_PROBE_URL", ""), ("LLM_MODEL", "gemma-4-26b")):
+        monkeypatch.setattr(client.config, key, val)
+
+
+@pytest.fixture
+def cf(monkeypatch):
+    """Nhánh chính = Gemma 4 trên Cloudflare Workers AI."""
+    for key, val in (("LLM_STRUCTURED", False), ("LLM_LOGPROBS", False), ("LLM_TOOLS", True), ("LLM_PREWARM", False),
+                     ("LLM_MODEL", CF_MODEL)):
+        monkeypatch.setattr(client.config, key, val)
 
 
 @pytest.fixture
@@ -451,3 +468,87 @@ def test_complete_tool_skips_primary_route(monkeypatch, alt):
 
     _mock(monkeypatch, handler)
     assert asyncio.run(client.complete_tool([client.user_message("chỉ đường")], tool_for("nav_start"))) is None
+
+
+# ---- Nhánh chính trên Cloudflare (LLM_PROVIDER=cloudflare) -----------------------------------
+
+def test_cf_body_keeps_thinking_off_drops_vllm_choice(cf, alt):
+    primary, _ = client._branches()
+    extra = {"logprobs": True, "top_logprobs": 1, "structured_outputs": {"choice": ["ocr", "chat"]},
+             "response_format": {"type": "json_schema"}}
+    body = client._body_for(primary, [client.user_message("hi")], 4, False, alt_tail="ĐỘ CHẮC", **extra)
+    assert body["model"] == CF_MODEL
+    assert body["chat_template_kwargs"] == {"enable_thinking": False}
+    for key in ("structured_outputs", "logprobs", "top_logprobs"):
+        assert key not in body
+    assert body["response_format"] == {"type": "json_schema"}
+    text = body["messages"][-1]["content"]
+    assert text.endswith(client._ALT_CHOICE_TAIL.format(labels="ocr, chat")) and "ĐỘ CHẮC" not in text
+    assert body["max_tokens"] == client._ALT_TAIL_MIN_TOKENS
+
+
+def test_cf_choice_normalizes_without_prob(monkeypatch, cf, alt):
+    monkeypatch.setattr(client.config, "LLM_ROUTE", "*=primary")
+
+    def handler(req):
+        assert not _is_alt(req)
+        return httpx.Response(200, json={"choices": [{"message": {"content": "Chat."}}]})
+
+    _mock(monkeypatch, handler)
+    assert asyncio.run(client.generate_choice("phân loại", ["ocr", "chat"])) == ("chat", None)
+
+
+def test_cf_complete_tool_uses_primary(monkeypatch, cf, alt, calls):
+    from lanes.phone_tools import tool_for
+
+    monkeypatch.setattr(client.config, "LLM_ROUTE", "*=primary,ocr=alt,money=alt")
+    monkeypatch.setattr(client, "_order", ["https://api.cloudflare.com/client/v4/accounts/x/ai/v1"])
+    tool = tool_for("nav_start")
+
+    def handler(req):
+        assert req.url.host == "api.cloudflare.com"
+        body = json.loads(req.content)
+        assert body["tools"] == [tool] and body["chat_template_kwargs"] == {"enable_thinking": False}
+        return httpx.Response(200, json={"choices": [{"message": {"tool_calls": [{
+            "type": "function", "function": {"name": "extract_nav_start", "arguments": '{"destination":"Chợ Rẫy"}'},
+        }]}}]})
+
+    fake = type("F", (), {"get": lambda self: httpx.AsyncClient(transport=httpx.MockTransport(handler))})()
+    monkeypatch.setattr(client, "_client", fake)
+    assert asyncio.run(client.complete_tool([client.user_message("chỉ đường")], tool)) == {"destination": "Chợ Rẫy"}
+    assert [(c["provider"], c["purpose"]) for c in calls] == [("cloudflare", "extract")]
+
+
+def test_cf_route_keeps_ocr_money_on_alt(monkeypatch, cf, alt):
+    monkeypatch.setattr(client.config, "LLM_ROUTE", "*=primary,ocr=alt,money=alt")
+    assert _names(client._plan("answer")) == ["primary", "alt"]
+    assert _names(client._plan("extract")) == ["primary", "alt"]
+    assert _names(client._plan("stt_pick")) == ["primary"]
+    assert _names(client._plan("ocr")) == ["alt", "primary"]
+    assert _names(client._plan("money")) == ["alt"]
+    assert not client.gemma_off()
+
+
+def test_cf_prewarm_skipped(monkeypatch, cf, alt, calls):
+    monkeypatch.setattr(client.config, "LLM_ROUTE", "*=primary")
+    _mock(monkeypatch, lambda req: pytest.fail("CF không có KV cache: không prewarm"))
+    asyncio.run(client.prewarm([client.user_message("ok")]))
+    assert calls == []
+
+
+def test_cf_config_preset():
+    import os
+    import subprocess
+    import sys
+
+    env = {**os.environ, "LLM_PROVIDER": "cloudflare", "CLOUDFLARE_ACCOUNT_ID": "acc123",
+           "CLOUDFLARE_API_TOKEN": "tok", "LLM_BASE_URLS": "https://llm.uit.edu.vn/gemma/v1", "LLM_MODEL": "gemma-4-26b"}
+    for key in ("LLM_STRUCTURED", "LLM_LOGPROBS", "LLM_TOOLS", "LLM_PREWARM", "LLM_PROBE_URL", "LLM_CF_MODEL"):
+        env.pop(key, None)
+    out = subprocess.run(
+        [sys.executable, "-c", "import config as c; print(c.LLM_BASE_URLS[0], c.LLM_MODEL, c.LLM_API_KEY == 'tok', "
+         "c.LLM_STRUCTURED, c.LLM_LOGPROBS, c.LLM_TOOLS, c.LLM_PREWARM, bool(c.LLM_PROBE_URL))"],
+        env=env, capture_output=True, text=True, check=True, cwd=os.path.dirname(os.path.dirname(__file__)),
+    ).stdout.split()
+    assert out == ["https://api.cloudflare.com/client/v4/accounts/acc123/ai/v1", CF_MODEL, "True",
+                   "False", "False", "True", "False", "True"]

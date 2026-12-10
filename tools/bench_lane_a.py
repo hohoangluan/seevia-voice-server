@@ -143,7 +143,9 @@ async def main():
 
     await asyncio.gather(*(one(it) for it in items))
     jcache = L.Cache("vqa_vizwiz_anh", L.cfg_hash({"judge": V.JUDGE_PROMPT, "schema": V.JUDGE_SCHEMA, "variant": a.variant,
-                                                  "intent": a.intent, "side": a.side, "sys": general._VISION_SYSTEM}),
+                                                  "intent": a.intent, "side": a.side, "sys": general._VISION_SYSTEM,
+                                                  # Cache chấm khoá theo ảnh: khác model trả lời phải khác bảng cache.
+                                                  "model": llm.client._plan("answer")[0].model}),
                      name="judge_anh.jsonl")
     per = []
     jsem = asyncio.Semaphore(a.conc)

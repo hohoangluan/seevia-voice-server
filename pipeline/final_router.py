@@ -948,7 +948,7 @@ async def route(ctx: TurnContext, d: Decision, text: str) -> Reply:
         phone.clear_pending(ctx.device)
         return await _lane_a(ctx, replace(d, intent="chat", needs_web=False), text)
 
-    if d.intent == "hazard":
+    if d.intent == "hazard" and d.go_action == "question":
         phone.clear_pending(ctx.device)
         return await _lane_a(ctx, d, text)
 

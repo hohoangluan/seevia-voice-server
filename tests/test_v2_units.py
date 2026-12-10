@@ -411,15 +411,16 @@ def test_short_answer_still_spoken():
     assert _collect(general.short_first_sentence(_chunks("Dạ"))) == ["Dạ\n"]
 
 
-def test_ask_intent_uses_question_prompt_with_image():
-    """`ask` (hỏi một điều về ảnh) đi làn A, có ảnh, dùng prompt trả lời câu hỏi chứ không phải mô tả không gian."""
+def test_ask_and_space_share_the_image_prompt():
+    """Hai intent ảnh dùng cùng hướng dẫn, với câu hỏi cụ thể đi cùng ảnh."""
     from handlers import ask_image, describe_space
     assert "ask" in general.VISION_INTENTS and intent_early.LANE["ask"] == "A"
     msgs = general.messages("ask", "Cái áo này màu gì", b"jpeg")
     content = msgs[1]["content"]
     text = content if isinstance(content, str) else " ".join(p.get("text", "") for p in content if isinstance(p, dict))
-    assert ask_image._PROMPT in text and describe_space._PROMPT not in text
-    assert "NGƯỜI MÙ" in ask_image._PROMPT
+    assert ask_image._PROMPT == describe_space._PROMPT
+    assert ask_image._PROMPT in text and "Cái áo này màu gì" in text
+    assert "Xung quanh có gì?" in text
     assert general.prefix_messages("ask", b"jpeg") == general.prefix_messages("space", b"jpeg")  # prewarm dùng chung
 
 

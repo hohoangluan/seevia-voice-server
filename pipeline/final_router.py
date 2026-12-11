@@ -175,6 +175,7 @@ _ALERT_RETRACT_ON = re.compile(
     rf"\b(?:tắt|dừng|ngừng|ngắt)(?: lại| ngay| nữa)?$|{_ALERT_NEGATION}(?:{_ALERT_ON_COMMAND}\b|(?:bật|mở)(?: nữa)?$)"
 )
 _ALERT_RETRACT_OFF = re.compile(r"\b(?:bật|mở)(?: lại| lên| ngay)?$")
+_STOP_WITHOUT_OBJECT = re.compile(r"(?:tắt|dừng|ngừng)(?: (?:lại|ngay))?")
 # Trả lời "Bạn muốn bật hay tắt cảnh báo?": câu chỉ có hai đáp án nên nhận cả biến âm STT hay gặp
 # ("Bật" -> "Mát/Mất/Một/Bịt/Luật", "Tắt" -> "Tắc/Tất"). Họ "tắt" xét trước; ngoài hai họ thì hỏi như lượt mới.
 _ALERT_CHOICE_OFF = re.compile(r"(?:tắt|tắc|tất|tát|tạt|tặc|ngắt|dừng|ngừng|thôi|không|đừng)(?: (?:đi|lại|ngay|ạ|nhé|nha))?")
@@ -258,7 +259,8 @@ async def _route_alert(ctx: TurnContext, d: Decision, text: str) -> Reply | None
     starts_on = on is not None and on.start() == 0
     starts_off = (
         (off and off.start() == 0) or (negation and negation.start() == 0)
-        or (d.intent == "alert_off" and intent_early.contextual_stop(text, ctx.device_state) == "alert_off")
+        or (d.intent == "alert_off" and alerting and (_STOP_WITHOUT_OBJECT.fullmatch(words) or intent_early.contextual_stop(text, ctx.device_state) == "alert_off")
+            and not (ctx.device_state.get("music_playing") or ctx.device_state.get("navigating")))
     )
     # Một đối tượng cụ thể mới đủ để cứu động từ STT nghe sai. Chỉ khớp cả câu
     # mệnh lệnh để câu kể, câu hỏi và lệnh đổi chiều vẫn qua các chốt bên trên.
@@ -271,12 +273,11 @@ async def _route_alert(ctx: TurnContext, d: Decision, text: str) -> Reply | None
         return None
     ctx.cancel_speculation()
     phone.clear_pending(ctx.device)
-    confident = intent_early.confident_state_change(d)
-    model_start = confident and d.intent == "alert_on" and not starts_off and not negation
+    model_start = d.go_action == "start" and d.intent == "alert_on" and not starts_off and not negation
     if (starts_on or model_start) and not conflict:
         return await _lane_c(ctx, Decision("alert_on"), text)
     if not conflict:
-        if confident and d.intent == "alert_off":
+        if d.go_action == "stop" and d.intent == "alert_off":
             if alerting or ctx.device_state.get("navigating"):
                 return await _lane_c(ctx, d, text)
             return Reply(speech=[ALERT_ALREADY_OFF], intent="alert_off", lane="C")
@@ -285,15 +286,23 @@ async def _route_alert(ctx: TurnContext, d: Decision, text: str) -> Reply | None
             # Result callbacks can start the obstacle mode after this turn sampled device state.
             if ctx.device_state.get("navigating"):
                 live = sessions.active(ctx.device)
-                reply = await _lane_c(ctx, Decision("alert_off", source="keyword-stop"), text)
+                reply = await _lane_c(ctx, Decision("alert_off"), text)
                 if live is not None and live.mode == "nav":
                     return reply
             return Reply(speech=[ALERT_ALREADY_OFF], intent="alert_off", lane="C")
         if starts_off:
-            return await _lane_c(ctx, Decision("alert_off", source="keyword-stop"), text)
+            return await _lane_c(ctx, Decision("alert_off"), text)
+    if alerting and d.intent != "chat" and not conflict:
+        # Đang bật mà nghe mơ hồ về cảnh báo: chỉ có một việc làm được là tắt. Tắt luôn (kính phát cue "đã tắt", nói
+        # "bật cảnh báo" là bật lại) thay vì hỏi "tắt phải không?" (kính thật 09/12: kẹt 4 lượt không tắt được).
+        return await _lane_c(ctx, Decision("alert_off"), text)
     if alerting and d.intent != "chat":
         phone.set_pending_confirm(ctx.device, "alert_off", {})
         return Reply(speech=[phone.STOP_QUESTIONS["alert_off"]], intent="alert_off", lane="C", reprompt=["confirm"])
+    if not alerting and not conflict and not unclear_off:
+        # Cảnh báo đang tắt thì "… cảnh báo" mơ hồ chỉ có một nghĩa làm được: bật. Vô hại, đảo ngược được, kính bíp
+        # báo đã bật — hỏi "bật hay tắt?" chỉ làm kẹt (kính thật 09/12: 3 lượt "Xuân/Vẫn cảnh báo" đều bị hỏi lại).
+        return await _lane_c(ctx, Decision("alert_on"), text)
     intent = "alert_off" if unclear_off else d.intent if d.intent in _ALERTS else "alert_on"
     return Reply(speech=[ALERT_CHOICE], intent=intent, lane="C", reprompt=["clarify_alert"])
 
@@ -603,22 +612,10 @@ def _trusted(d: Decision) -> bool:
 
 # Lệnh chạy thẳng sau câu đọc lại + cửa sổ huỷ, không hỏi "phải không?" (người dùng chốt 08/12): nhạc (phát nhầm thì
 # dừng), khẩn cấp (không được chậm), nhắn tin (đọc nguyên nội dung trước khi gửi).
-_DIRECT_INTENTS = {"emergency_call", "message_send"}
+_DIRECT_INTENTS = {"music_play", "emergency_call", "message_send"}
 # Phát nhạc và dẫn đường có thể dừng ngay, nên chạy sau câu đọc lại theo quyết định ngày 09/12.
 _HARMLESS_INTENTS = {"music_play", "nav_start"}
 _STARTS_NEGATED = re.compile(r"^\s*(?:đừng|không|khỏi|thôi)\b")
-_PHONE_STATE_COMMANDS = {
-    "nav_start": re.compile(r"^(?:chỉ đường|dẫn (?:đường|tôi)|đưa tôi (?:đến|tới)|tìm đường|đi (?:đến|tới))\b"),
-    "nav_stop": re.compile(r"^(?:dừng|tắt|ngừng|ngưng) (?:dẫn|chỉ) đường\b"),
-    "music_play": re.compile(r"^(?:(?:mở|phát|bật|nghe|chơi) (?:bài|nhạc|ca khúc)|đổi bài|chuyển bài)\b"),
-    "music_stop": re.compile(r"^(?:(?:dừng|tắt|ngừng|ngưng) (?:nghe )?nhạc|ngưng hát)\b"),
-    "music_volume": re.compile(
-        r"^(?:tăng|giảm|vặn|chỉnh) (?:\w+ ){0,3}(?:âm lượng|tiếng|to|nhỏ)\b|^(?:to lên|nhỏ lại)\b"
-    ),
-}
-_STATE_COMMAND_LEAD = re.compile(
-    r"^(?:(?:hãy|xin|làm ơn|giúp tôi|cho tôi|tôi muốn|bạn có thể|kính ơi)[ ,]+)*"
-)
 _NOT_AN_EMERGENCY = re.compile(r"\b(?:đừng|không cần|khỏi|chưa cần|không phải|nếu|giả sử|khi nào)\b")
 
 
@@ -628,7 +625,7 @@ def _direct(d: Decision, text: str) -> bool:
         return False
     said = " ".join(text.lower().split())
     guard = _NOT_AN_EMERGENCY if d.intent == "emergency_call" else _STARTS_NEGATED
-    if guard.search(said):
+    if d.intent != "music_play" and guard.search(said):
         return False
     return d.confidence >= config.DIRECT_ACTION_MIN_CONFIDENCE
 
@@ -867,14 +864,6 @@ async def _lane_d(ctx: TurnContext, d: Decision, text: str, params: dict | None 
         phone.set_pending_body(ctx.device, params[slot], **selection)
         return Reply(speech=[phone.body_question(params[slot])], intent=intent, lane="D", params=params,
                      reprompt=["missing_body"])
-    if intent in _PHONE_STATE_COMMANDS:
-        words = _STATE_COMMAND_LEAD.sub("", " ".join(text.lower().split()))
-        explicit = _PHONE_STATE_COMMANDS[intent].match(words)
-        if not (d.source in {"confirmed", "stateful-nav-stop", "keyword-stop"}
-                or not _STARTS_NEGATED.search(words) and (explicit or intent_early.confident_state_change(d))):
-            if intent == "music_volume":
-                return Reply(cues=["no_speech"])
-            return _ask_back(ctx, d, params, "D")
     if intent not in phone.CONFIRM_INTENTS:
         spoken = phone.speech(intent, text, params)
         if intent == "nav_stop":
@@ -883,7 +872,8 @@ async def _lane_d(ctx: TurnContext, d: Decision, text: str, params: dict | None 
                 spoken = chain([SAFE_MODE_OFF], spoken)
         return Reply(speech=spoken, intent=intent, lane="D", params=params,
                      private_speech=intent == "message_read")
-    if not (known_contact or intent in _HARMLESS_INTENTS or _trusted(d) or _direct(d, text)):
+    harmless = intent in _HARMLESS_INTENTS and not _STARTS_NEGATED.search(text)
+    if not (known_contact or harmless or _trusted(d) or _direct(d, text)):
         return _ask_back(ctx, d, params, "D")
     fired = _fire_after_readback(ctx, intent, text, params)
     if fired is None:
@@ -974,7 +964,7 @@ async def route(ctx: TurnContext, d: Decision, text: str) -> Reply:
     if d.intent in ("chat", "music_play") and _NO_MORE_MUSIC.fullmatch(text.lower().strip(" .!?")):
         ctx.cancel_speculation()
         phone.clear_pending(ctx.device)
-        return await _lane_d(ctx, Decision("music_stop", source="keyword-stop"), text, params={})
+        return await _lane_d(ctx, Decision("music_stop"), text, params={})
 
     if d.intent == "ocr" and ctx.device_state.get("navigating"):
         words = hearfix.fold(_BARE_NOISE.sub(" ", text.lower()))
@@ -1112,7 +1102,9 @@ async def route(ctx: TurnContext, d: Decision, text: str) -> Reply:
         params.setdefault(slot, phone._clean(text))
         if not params.get(slot):
             params[slot] = phone._clean(text)
-        if intent in phone.SELF_ONLY_INTENTS:
+        if intent == "music_play":
+            d = Decision(intent, source="model", backend="gemma", confidence=1.0)
+        elif intent in phone.SELF_ONLY_INTENTS:
             # Người dùng vừa trả lời đúng câu hỏi điểm đến/bài hát và sẽ nghe đọc lại + có cửa sổ huỷ: hỏi thêm
             # "... phải không?" là hai câu hỏi cho một lệnh chỉ mở ứng dụng trên máy của chính họ.
             d = Decision(intent, source="confirmed", backend="gemma", confidence=1.0)
@@ -1133,9 +1125,11 @@ async def route(ctx: TurnContext, d: Decision, text: str) -> Reply:
 
     stop = _dropped_stop(ctx, d, text)
     if stop is not None:
-        # Tên chức năng thiếu động từ: xác nhận trước khi dừng.
+        # Tên chức năng đang chạy mà thiếu động từ ("Dẫn đường", "Nhạc"): dừng luôn, không hỏi lại (09/12). Dừng nhầm
+        # thì nói lại lệnh mở.
         ctx.cancel_speculation()
-        return _ask_back(ctx, Decision(stop), {}, "D")
+        logger.info("thiếu động từ khi việc đang chạy: dừng luôn %s", stop)
+        return await _lane_d(ctx, Decision(stop, source="confirmed", backend="gemma", confidence=1.0), text)
     if (d.intent == "chat" and not d.needs_web and conversation.is_followup(d.followup)
             and _CONTINUE_SCENE.fullmatch(text.strip()) and ctx.capture is not None
             and ctx.capture.book.latest_image() is not None

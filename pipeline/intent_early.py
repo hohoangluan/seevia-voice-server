@@ -333,10 +333,12 @@ class EarlyIntent:
         if rule is not None and rule[0] == "chat":
             return Decision("chat", needs_web=needs_web_rule(text), source="keyword-chat")
 
-        if rule is None and len(re.findall(r"\w+", text)) <= 2:
-            if self.allow_short_reply:
-                return Decision("chat", source="context-reply")
-            return Decision("", source="no_speech")
+        # Câu ≤ 2 từ không khớp luật: tiếng ồn quán cà phê hay thành "Anh đi", "Đi", "Các bạn" (kính 11/12). Vẫn cho qua
+        # bộ phân loại để lệnh ngắn thật ("Gọi mẹ", "Thời tiết", "Tả cảnh") chạy, nhưng KHÔNG cho đổi trạng thái
+        # (bật/tắt cảnh báo, chỉ đường, nhạc) và không trò chuyện dự phòng khi bộ phân loại hỏng.
+        short = rule is None and len(re.findall(r"\w+", text)) <= 2
+        if short and self.allow_short_reply:
+            return Decision("chat", source="context-reply")
 
         task = self._classified.get(text)
         source = "model-cache" if task is not None else "model"
@@ -368,6 +370,8 @@ class EarlyIntent:
             if (intent in _STATE_CHANGES and rule is not None and rule[0] not in _STATE_CHANGES
                     and not confident_state_change(decision)):
                 return Decision(*rule, source="keyword")
+            if short and intent in _STATE_CHANGES:
+                return Decision("", source="no_speech")
             return decision
 
         if rule is not None:
@@ -385,6 +389,8 @@ class EarlyIntent:
         # trả "hệ thống bận" cho một câu chat hợp lệ tệ hơn để Gemma trả lời —
         # làn A không có tác dụng phụ, câu vô nghĩa thì Gemma tự nói chưa hiểu.
         # Làn D (gọi điện...) vẫn chỉ đi khi có nhãn chắc chắn.
+        if short:
+            return Decision("", source="no_speech")
         return Decision("chat", source="fallback-chat", seconds=time.monotonic() - started)
 
     async def _hedged(self, text: str, cached: asyncio.Task | None):

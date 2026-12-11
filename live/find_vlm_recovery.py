@@ -10,9 +10,7 @@ from live.find_detector import Box
 from live.find_grounding import OpticalTrack, _gray
 
 _LOOKBACK_S = 0.5
-_RETRY_S = 3.0
 _TRACK_S = 3.0
-_MAX_ATTEMPTS = 5
 _SCAN = ("Chưa thấy, xoay đầu chậm sang trái.", "Chưa thấy, xoay đầu chậm sang phải.")
 
 
@@ -57,6 +55,7 @@ class Recovery:
         self.command = command
         self.next_probe = started + (config.FIND_VLM_AFTER_S if known else 0)
         self.attempts = 0
+        self.hint_at = float("-inf")
         self.task: asyncio.Task | None = None
         self.source = b""
         self.candidates: deque[tuple[float, float, bytes]] = deque(maxlen=12)
@@ -82,7 +81,7 @@ class Recovery:
             if self.task.done():
                 return await self._finish(captured)
             return None
-        if self.attempts >= _MAX_ATTEMPTS or captured < self.next_probe - _LOOKBACK_S:
+        if self.attempts >= config.FIND_VLM_MAX_ATTEMPTS or captured < self.next_probe - _LOOKBACK_S:
             return None
         score = await asyncio.to_thread(_sharpness, frame)
         if score >= 0:
@@ -104,17 +103,20 @@ class Recovery:
         source, self.source = self.source, b""
         newer = list(self.newer)
         self.newer.clear()
-        self.next_probe = captured + _RETRY_S
+        self.next_probe = captured + config.FIND_VLM_RETRY_S
         if result is not None and result.box is not None:
             track, moved = await asyncio.to_thread(_seed, source, newer, result.box)
             if moved is not None:
                 self.track, self.track_until = track, captured + _TRACK_S
                 return moved
+        if captured - self.hint_at < config.FIND_VLM_HINT_GAP_S:
+            return None  # Kết quả tới liên tục: chỉ nhắc xoay đầu thưa, không đọc mỗi lượt.
         if result is not None and result.outside and await asyncio.to_thread(_same_view, source, newer[-1]):
             self.hint = find_vlm.OUTSIDE[result.outside]
         else:
             self.hint = _SCAN[self.scan_right]
             self.scan_right = not self.scan_right
+        self.hint_at = captured
         return None
 
     async def reset(self) -> None:
@@ -126,4 +128,4 @@ class Recovery:
             self.task.cancel()
             await asyncio.gather(self.task, return_exceptions=True)
             self.task = None
-            self.next_probe = time.monotonic() + _RETRY_S
+            self.next_probe = time.monotonic() + config.FIND_VLM_RETRY_S

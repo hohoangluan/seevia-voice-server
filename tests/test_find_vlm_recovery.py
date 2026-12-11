@@ -59,6 +59,9 @@ def test_wait_for_detector_selects_sharpest_and_tracks_result(monkeypatch):
 
 @pytest.mark.parametrize("outside", [None, "left"])
 def test_unknown_object_starts_immediately_retries_with_new_frames_and_stops_at_five(monkeypatch, outside):
+    monkeypatch.setattr(config, "FIND_VLM_RETRY_S", 3.0)
+    monkeypatch.setattr(config, "FIND_VLM_MAX_ATTEMPTS", 5)
+    monkeypatch.setattr(config, "FIND_VLM_HINT_GAP_S", 0.0)
     requests = []
 
     async def locate(frame, command):
@@ -127,5 +130,41 @@ def test_discard_outside_direction_from_previous_camera_view(monkeypatch):
         different = cv2.imencode(".jpg", np.full((180, 240), 240, dtype=np.uint8))[1].tobytes()
         assert await recovery.update(different, now + 0.2) is None
         assert recovery.hint == "Chưa thấy, xoay đầu chậm sang phải."
+
+    asyncio.run(check())
+
+
+def test_default_is_continuous_one_request_at_a_time_and_sparse_hints(monkeypatch):
+    monkeypatch.setattr(config, "FIND_VLM_AFTER_S", 0.0)
+    monkeypatch.setattr(config, "FIND_VLM_RETRY_S", 0.0)
+    monkeypatch.setattr(config, "FIND_VLM_MAX_ATTEMPTS", 30)
+    monkeypatch.setattr(config, "FIND_VLM_HINT_GAP_S", 4.0)
+    running, peak, requests = 0, 0, []
+
+    async def locate(frame, command):
+        nonlocal running, peak
+        running += 1
+        peak = max(peak, running)
+        requests.append(frame)
+        await asyncio.sleep(0)
+        running -= 1
+        return find_vlm.Location()
+
+    monkeypatch.setattr(find_vlm, "locate", locate)
+
+    async def check():
+        now = time.monotonic()
+        recovery = find_vlm_recovery.Recovery("Tìm cốc", now, known=True)
+        hints = []
+        for i in range(20):  # 20 khung cách nhau 0,25 s = 5 s
+            await recovery.update(_jpeg(i), now + i * 0.25)
+            if recovery.task is not None:
+                await recovery.task
+            if recovery.hint:
+                hints.append(recovery.hint)
+                recovery.hint = None
+        assert len(requests) >= 8 and peak == 1
+        assert len(hints) == 2  # đầu tiên + sau 4 s, không đọc mỗi lượt
+        assert hints[0] != hints[1]
 
     asyncio.run(check())

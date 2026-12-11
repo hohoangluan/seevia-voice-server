@@ -369,7 +369,10 @@ FIND_VLM_BASE_URL = get("FIND_VLM_BASE_URL", "http://127.0.0.1:20128/v1").rstrip
 FIND_VLM_MODEL = get("FIND_VLM_MODEL", "ag/gemini-3.1-flash-lite")
 FIND_VLM_API_KEY = get("FIND_VLM_API_KEY", get("LLM_ALT_API_KEY", ""))
 FIND_VLM_TIMEOUT_S = float(get("FIND_VLM_TIMEOUT_S", "6"))
-FIND_VLM_AFTER_S = float(get("FIND_VLM_AFTER_S", "2.5"))
+FIND_VLM_AFTER_S = float(get("FIND_VLM_AFTER_S", "0"))  # chờ detector bấy nhiêu giây rồi mới gọi VLM (0 = gọi ngay)
+FIND_VLM_RETRY_S = float(get("FIND_VLM_RETRY_S", "0"))  # nghỉ giữa hai lượt VLM; lượt sau chỉ gửi khi lượt trước đã xong
+FIND_VLM_MAX_ATTEMPTS = int(get("FIND_VLM_MAX_ATTEMPTS", "30"))
+FIND_VLM_HINT_GAP_S = float(get("FIND_VLM_HINT_GAP_S", "4"))  # khoảng tối thiểu giữa hai lời nhắc xoay đầu
 FIND_VLM = get("FIND_VLM", "0") == "1"
 # Đường phụ có trả logprobs / tôn trọng response_format json_schema không (9router: không cả hai).
 LLM_ALT_LOGPROBS = get("LLM_ALT_LOGPROBS", "0") in ("1", "true", "yes")

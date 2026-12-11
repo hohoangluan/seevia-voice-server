@@ -345,6 +345,46 @@ def test_live_ocr_exits_once_no_text_is_announced(monkeypatch, late_text):
     assert not any(msg["t"] == "capture" for msg in box.texts)
 
 
+@pytest.mark.parametrize("has_live_text", [False, True])
+def test_ocr_does_not_reread_buffer_already_reported_blank(monkeypatch, has_live_text):
+    """Capture không về: dùng VGA có chữ, hoặc kết thúc mà không gọi model lại."""
+    import numpy as np
+
+    blank, text = b"blank", b"text"
+    monkeypatch.setattr(config, "OCR_ALIGN_TIMEOUT_S", 0.06)
+    monkeypatch.setattr(config, "OCR_GOOD_FRAMES", 100)
+    monkeypatch.setattr(config, "OCR_CAPTURE_WAIT_S", 0.01)
+    monkeypatch.setattr(ocr_live, "_jpeg_size", lambda _: (640, 480))
+    monkeypatch.setattr(ocr_live.text_align.Aligner, "cue_wait", lambda _: 0.0)
+    monkeypatch.setattr(ocr_live.image_quality, "lane_b_reject_reason", lambda *_: None)
+    monkeypatch.setattr(ocr_live.text_align, "decode_gray",
+                        lambda frame: (np.full((480, 640), frame == text, dtype=np.uint8), 640))
+    monkeypatch.setattr(ocr_live.text_align, "detector", lambda: SimpleNamespace(
+        detect=lambda gray: [(150, 180, 490, 230)] if gray[0, 0] else []))
+    box = _Box(monkeypatch, fallback=blank)
+    box.session.params["fallback_no_text"] = True
+    inputs = []
+    monkeypatch.setattr(ocr_live, "spoken", lambda jpeg, *_: inputs.append(jpeg) or ["Chữ trên khung mới."])
+
+    async def request_capture(*args):
+        return ocr_live.time.monotonic() - 4.0
+
+    monkeypatch.setattr(ocr_live, "_request_capture", request_capture)
+
+    async def run():
+        processed = asyncio.Event()
+        monkeypatch.setattr(ocr_live.text_align.Aligner, "step_gray", lambda *_: processed.set())
+        task = asyncio.create_task(ocr_live.run(box.ws, box.session))
+        _frames(box, text if has_live_text else blank)
+        await asyncio.wait_for(processed.wait(), 1.0)
+        _frames(box, blank)
+        await asyncio.wait_for(task, 2.0)
+
+    asyncio.run(run())
+    assert inputs == ([text] if has_live_text else [])
+    assert box.events == ["Chữ trên khung mới." if has_live_text else ocr_live.NO_TEXT, EXIT_READ, "end"]
+
+
 def test_alignment_ceiling_with_no_image_announces_exit(monkeypatch):
     """Hết trần căn khung, không có ảnh nào đọc được -> trước đây im lặng; giờ báo thoát."""
     box = _Box(monkeypatch)

@@ -25,7 +25,7 @@ import config
 from lanes.ocr_live import _Mailbox, receive_frames
 from live import ego_motion, hazard, protocol
 from live.session import LiveSession, OutboxLine, sessions
-from pipeline import speech, usage_sessions
+from pipeline import image_quality, speech, usage_sessions
 
 logger = logging.getLogger("blind_assist")
 
@@ -36,6 +36,8 @@ _slots: WeakValueDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = Weak
 
 
 def _decode(jpeg: bytes) -> np.ndarray | None:
+    if not jpeg:
+        return None
     return cv2.imdecode(np.frombuffer(jpeg, dtype=np.uint8), cv2.IMREAD_COLOR)
 
 
@@ -49,10 +51,16 @@ def process_frame(
     """
     bgr = _decode(jpeg)
     if bgr is None:
-        return hazard.Hazard(0), [], (0, 0)
+        return hazard.Hazard(0, image_rejection=image_quality.SCENE_UNCLEAR), [], (0, 0)
+    size = (bgr.shape[1], bgr.shape[0])
+    # Khung mờ/tối vẫn chạy YOLO và luật cảnh báo: bỏ khung làm tụt recall vật cản (Obstacle-Dataset 76,7 % -> 75,5 %)
+    # mà không bớt bíp nào trong replay 11/12. Cổng chỉ dùng để báo "đang không nhìn rõ".
+    reason = image_quality.scene_reject_reason(cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY))
     ego = meter.measure(bgr) if meter is not None else None
     detections = det.detect(bgr)
-    return tracker.assess(detections, t, ego), detections, (bgr.shape[1], bgr.shape[0])
+    result = tracker.assess(detections, t, ego)
+    result.image_rejection = reason
+    return result, detections, size
 
 
 def _det_frame(result: hazard.Hazard, detections: list[hazard.Detection], size: tuple[int, int], sent: bool) -> dict:
@@ -69,6 +77,36 @@ def _det_frame(result: hazard.Hazard, detections: list[hazard.Detection], size: 
 
 HAZARD_QUIET_S = 1.5  # sau hazard mức >= 2, chừng này giây im lặng mới được nói tiếp
 _HIGH_LEVEL = 2
+_VISIBILITY_NOTICE = "Cảnh báo đang không nhìn rõ phía trước."
+_VISIBILITY_AFTER_S = 3.0
+_VISIBILITY_REPEAT_S = 30.0
+_VISIBILITY_FRAME_GAP_S = 1.5
+STATIC_SPEECH = (_VISIBILITY_NOTICE,)
+
+
+class _Visibility:
+    def __init__(self) -> None:
+        self._since: float | None = None
+        self._last_frame = -float("inf")
+        self._last_notice = -float("inf")
+
+    def observe(self, rejected: bool, arrived: float) -> OutboxLine | None:
+        gap = arrived - self._last_frame
+        self._last_frame = arrived
+        if not rejected:
+            self._since = None
+            return None
+        if self._since is None or gap > _VISIBILITY_FRAME_GAP_S:
+            self._since = arrived
+        since = self._since
+        if arrived - since < _VISIBILITY_AFTER_S or arrived - self._last_notice < _VISIBILITY_REPEAT_S:
+            return None
+        self._last_notice = arrived
+        return OutboxLine(
+            _VISIBILITY_NOTICE,
+            current=lambda: self._since == since and time.monotonic() - self._last_frame <= _VISIBILITY_FRAME_GAP_S,
+            expires_at=arrived + _VISIBILITY_REPEAT_S,
+        )
 
 
 class _HazardClock:
@@ -141,6 +179,7 @@ async def run(ws: WebSocket, session: LiveSession) -> None:
     talker = asyncio.create_task(_speak_outbox(ws, session, clock))
     debug = getattr(ws, "debug", None)  # chỉ có trên LiveSocket của phiên bật debug (demo)
     tracker, anti = hazard.make_tracker(), hazard.make_anti()
+    visibility = _Visibility()
     meter = ego_motion.EgoMeter() if config.HAZARD_LOGIC == "predict" else None
     loop = asyncio.get_running_loop()
     slots = _slots.get(loop)
@@ -166,8 +205,10 @@ async def run(ws: WebSocket, session: LiveSession) -> None:
                     _FRAME_POOL, ctx.run, process_frame, det, tracker, frame, box.taken_at, meter)
             if box.closed or session.closed.is_set():
                 break
-            if size[0]:
-                session.latest_nav_frame = (box.taken_at, frame)
+            session.latest_nav_frame = (box.taken_at, frame)
+            rejected = result.image_rejection is not None
+            if notice := visibility.observe(rejected, box.taken_at):
+                session.outbox.put(notice)
             if result.level >= _HIGH_LEVEL:
                 clock.mark()  # TRƯỚC khi gửi: audio outbox phải dừng ngay, hazard đi trước
             alert = anti.decide(result)

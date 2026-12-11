@@ -142,7 +142,7 @@ def test_flat_image_still_blocked_for_money(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "intent", [Intent.OCR, Intent.FIND, Intent.MONEY, Intent.SPACE, Intent.HAZARD]
+    "intent", [Intent.OCR, Intent.FIND, Intent.MONEY]
 )
 def test_darkness_still_blocks_every_image_intent(intent, monkeypatch):
     """Đo thật trên ảnh tờ 5.000đ làm tối đi: Gemini đọc thành '2 nghìn đồng',
@@ -185,5 +185,30 @@ def test_vision_gate_skips_unused_sharpness(monkeypatch):
         raise AssertionError("Laplacian dư thừa làm chậm làn A/B")
 
     monkeypatch.setattr(image_quality, "_sharpness", unused)
-    assert image_quality.reject_reason(Intent.HAZARD, _flat(2)) == image_quality._TOO_DARK
+    assert image_quality.reject_reason(Intent.HAZARD, _flat(2)) == image_quality.SCENE_DARK
     assert image_quality.lane_b_reject_reason("ocr", _flat(240)) is None
+
+
+@pytest.mark.parametrize("intent", sorted(image_quality.SCENE_INTENTS))
+def test_scene_cannot_use_dark_or_undecodable_input(intent):
+    assert image_quality.reject_reason(intent, _flat(8)) == image_quality.SCENE_DARK
+    assert image_quality.reject_reason(intent, b"truncated jpeg") == image_quality.SCENE_UNCLEAR
+
+
+def test_scene_gate_measures_blur_and_clipping_even_at_normal_brightness():
+    def scene(luma):
+        return _jpeg_bytes(np.tile(luma, (240, 1)))
+
+    blurred = scene(np.linspace(50, 155, 320))
+    glare = scene(np.clip(np.linspace(-240, 500, 320), 0, 255))
+    assert image_quality.reject_reason(Intent.HAZARD, blurred) == image_quality.SCENE_BLUR
+    assert image_quality.reject_reason(Intent.HAZARD, glare) == image_quality.SCENE_GLARE
+
+
+def test_scene_gate_accepts_white_wall_and_paper_with_small_print():
+    paper = np.full((240, 320), 255, dtype=np.uint8)
+    paper[116:119, 125:185] = 30
+    assert image_quality.scene_reject_reason(np.full((240, 320), 226, dtype=np.uint8)) is None
+    assert image_quality.scene_reject_reason(paper) is None
+    # Tả cảnh/hỏi ảnh giữ cổng cũ (chỉ tối/chói cực đoan), không chặn theo độ nét.
+    assert image_quality.reject_reason(Intent.ASK, _jpeg_bytes(paper)) in (None, image_quality._TOO_BRIGHT)

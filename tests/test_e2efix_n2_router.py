@@ -1,6 +1,7 @@
 """Hồi quy router và Decision sau E2E kính 08/12."""
 
 import asyncio
+import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -8,7 +9,7 @@ import pytest
 
 from lanes import phone
 from models.clef import client as clef
-from pipeline import conversation, final_router, hearfix, intent_early
+from pipeline import conversation, final_router, hearfix, image_quality, intent_early
 from pipeline.intent_early import Decision
 from pipeline.reply import Reply
 
@@ -353,7 +354,6 @@ def test_e2e09_short_reference_requires_visual_context_for_ask(ctx, lanes, prior
 
 @pytest.mark.parametrize("frame_age", [0.0, 2.0, None])
 def test_hazard_question_uses_only_fresh_live_frame(ctx, monkeypatch, frame_age):
-    import time
     from live.session import sessions
 
     active = sessions.claim(sessions.create(ctx.device, "nav").token)
@@ -391,6 +391,40 @@ def test_hazard_question_uses_only_fresh_live_frame(ctx, monkeypatch, frame_age)
         assert sessions.active(ctx.device) is active
     finally:
         sessions.release(active)
+
+
+@pytest.mark.parametrize("intent", sorted(image_quality.SCENE_INTENTS))
+@pytest.mark.parametrize("usable_source", ["nav", "turn", None])
+def test_lane_a_checks_both_scene_sources_before_speaking(ctx, monkeypatch, intent, usable_source):
+    from live.session import sessions
+    from tests.test_image_quality import _flat
+
+    usable, dark = _flat(130), _flat(8)
+    session = sessions.claim(sessions.create(ctx.device, "nav").token)
+    session.latest_nav_frame = (time.monotonic(), usable if usable_source == "nav" else dark)
+    turn = usable if usable_source == "turn" else dark
+    ctx.image.return_value = SimpleNamespace(jpeg=turn, arrived_at=time.monotonic(), llm_jpeg=lambda: turn)
+    monkeypatch.setattr(final_router, "_sync", lambda _ctx, stream: stream)
+
+    async def answer(label, text, image, **kwargs):
+        assert image == usable
+        yield "Bên trái có ghế."
+
+    monkeypatch.setattr(final_router.general, "answer", answer)
+
+    async def run():
+        reply = await final_router._lane_a(ctx, Decision(intent), "Mô tả phía trước.")
+        assert (reply.intent, reply.lane) == (intent, "A")
+        if usable_source is None:
+            assert reply.speech == [image_quality.SCENE_DARK]
+            assert reply.outcome == "rejected_image"
+        else:
+            assert [p async for p in reply.speech] == ["Bên trái có ghế."]
+
+    try:
+        asyncio.run(run())
+    finally:
+        sessions.release(session)
 
 
 def test_go_stop_closes_manual_obstacle_mode_and_stops_route(ctx, monkeypatch):

@@ -132,7 +132,7 @@ def _live_hazards(monkeypatch, boxes):
 
     monkeypatch.setattr(hazard, "detector", lambda: FakeYolo())
     session = sessions.create("aa:bb", "nav")
-    frame = bytes([1]) + _jpeg(320, 240)
+    frame = bytes([1]) + _jpeg(320, 240, background=128)
     got = []
     with client.websocket_connect(f"/v2/live?token={session.token}") as ws:
         ws.send_text(json.dumps({"t": "hello", "device": "aa:bb", "cue_version": 2}))

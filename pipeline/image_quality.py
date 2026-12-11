@@ -12,7 +12,7 @@ nào tách được "ảnh mờ" khỏi "ảnh bình thường của máy này" 
 phần lớn request hợp lệ — nên ngưỡng ở đây chỉ bắt outlier cực đoan, KHÔNG đảm
 bảo ảnh đủ nét để đọc đúng mọi chi tiết.
 
-Tính ở nguyên độ phân giải gốc, không resize: đo thử cho thấy resize (kể cả
+Với cổng đọc tiền, tính ở nguyên độ phân giải gốc: đo thử cho thấy resize (kể cả
 Lanczos chất lượng cao) tự làm mượt đúng phần nhiễu tần số cao mà Laplacian
 variance cần đo, khiến ảnh mờ thật (7.25 ở gốc) trông như bình thường (200 sau
 khi resize về 640) — resize sai một bước là mất tín hiệu.
@@ -24,6 +24,7 @@ lần so với convolution float64 thật (đo thử: 79.45 vs 7.25 trên cùng 
 import io
 import logging
 
+import cv2
 import numpy as np
 from PIL import Image, ImageStat
 
@@ -36,9 +37,19 @@ _TOO_DARK = "Quá tối. Bạn ra chỗ sáng hơn rồi nói lại nhé."
 _TOO_BRIGHT = "Quá sáng. Bạn tránh đèn chiếu thẳng vào kính rồi nói lại nhé."
 _TOO_BLURRY = "Ảnh bị mờ. Bạn giữ yên đầu rồi nói lại nhé."
 _NO_IMAGE = "Chưa nhận được ảnh từ kính. Bạn nói lại nhé."
+SCENE_DARK = "Tối quá, tôi không nhìn rõ phía trước."
+SCENE_GLARE = "Chói quá, tôi không nhìn rõ phía trước."
+SCENE_BLUR = "Mờ quá, tôi không nhìn rõ phía trước."
+SCENE_UNCLEAR = "Tôi không nhìn rõ phía trước."
 
 # Câu cố định của module này, để `pipeline/phrases.py` dựng sẵn audio.
-STATIC_SPEECH: tuple[str, ...] = (_TOO_DARK, _TOO_BRIGHT, _TOO_BLURRY, _NO_IMAGE)
+STATIC_SPEECH = (
+    _TOO_DARK, _TOO_BRIGHT, _TOO_BLURRY, _NO_IMAGE,
+    SCENE_DARK, SCENE_GLARE, SCENE_BLUR, SCENE_UNCLEAR,
+)
+# Chỉ câu hỏi vật cản: tả cảnh/hỏi ảnh vẫn trả lời được (và tự nói mờ) trên ảnh hơi mờ; cổng mới loại oan 8/244
+# ảnh dùng được, không đáng cho hai intent không liên quan an toàn.
+SCENE_INTENTS = frozenset({Intent.HAZARD})
 
 # Intent thật sự đọc ảnh. Các intent còn lại (`chat` và 9 action điều khiển điện
 # thoại) vẫn nhận tham số `image` nhưng bỏ qua nó, nên chất lượng ảnh không đổi
@@ -52,7 +63,7 @@ _READS_IMAGE = frozenset({
 # Giữ lại vì đây là intent duy nhất mà câu trả lời sai đắt hơn hẳn câu "chụp
 # lại" — đọc nhầm 500 nghìn thành 20 nghìn là mất tiền thật.
 #
-# Các intent khác cố ý KHÔNG chặn theo độ nét, vì có bằng chứng ngược: ảnh bức
+# Cổng Laplacian này dành riêng cho tiền, vì có bằng chứng ngược: ảnh bức
 # tường trắng (request410, sharpness 0.92) bị cổng này từ chối bằng câu "giữ
 # chắc tay" — chẩn đoán sai, ảnh nét bình thường, chỉ là chủ thể phẳng. Thả cho
 # đi tiếp thì cả ba handler trả lời đúng và có ích hơn hẳn:
@@ -106,6 +117,49 @@ def check(sharpness: float, brightness: float, need_sharpness: bool = True) -> s
     return None
 
 
+def scene_reject_reason(gray: np.ndarray | None) -> str | None:
+    """Cổng chung cho ảnh lượt và khung nav đã giải mã, theo luma 8-bit."""
+    if gray is None or min(gray.shape) < 3:
+        return SCENE_UNCLEAR
+    brightness = cv2.mean(gray)[0]
+    if brightness < config.IMAGE_MIN_BRIGHTNESS:
+        return SCENE_DARK
+
+    # Chuẩn hóa thang không gian về QVGA cho thước đo cảnh. Hạ nhiễu JPEG và
+    # nhiễu hàng trước khi đo gradient, vì nhiễu cao tần có thể giả làm chi tiết.
+    height, width = gray.shape
+    if width > 320:
+        gray = cv2.resize(gray, (320, max(3, round(height * 320 / width))), interpolation=cv2.INTER_AREA)
+    hist = cv2.calcHist([gray], [0], None, [256], [0, 256]).ravel().cumsum()
+    low, high = np.searchsorted(hist, (0.1 * gray.size, 0.9 * gray.size))
+    contrast = high - low
+    shadows = hist[29] / gray.size
+    clipped = 1 - hist[244] / gray.size
+    if shadows > 0.8 and contrast < 38:
+        return SCENE_DARK
+    if clipped > 0.98 and hist[229] == 0 and brightness > config.IMAGE_MAX_BRIGHTNESS:
+        return SCENE_GLARE
+    if contrast < 12:
+        # Tường trơn và giấy trắng vẫn tả được. Độ tương phản thấp tự nó
+        # không chứng minh mất nét, kể cả khi chữ chỉ chiếm một vùng nhỏ.
+        return None
+
+    _, deviation = cv2.meanStdDev(gray)
+    smooth = cv2.GaussianBlur(gray, (5, 5), 0)
+    edges_x = cv2.Sobel(smooth, cv2.CV_32F, 1, 0)
+    edges_y = cv2.Sobel(smooth, cv2.CV_32F, 0, 1)
+    sharpness = (cv2.norm(edges_x, cv2.NORM_L2SQR) + cv2.norm(edges_y, cv2.NORM_L2SQR)) / (
+        gray.size * max(1.0, float(deviation[0, 0]) ** 2)
+    )
+    if clipped > 0.25 and shadows > 0.2 and sharpness < 0.55:
+        return SCENE_GLARE
+    # Tăng sàn ở ảnh thiếu sáng và ít tương phản, nơi nhiễu hàng giả nét.
+    # Sàn thấp hơn cho ảnh sáng hoặc tương phản mạnh để giữ vật có mảng màu trơn.
+    if sharpness < (1.35 if brightness < 115 and contrast < 110 else 0.28):
+        return SCENE_BLUR
+    return None
+
+
 def reject_reason(intent: str, image_bytes: bytes | None) -> str | None:
     """Câu từ chối ảnh cho `intent`, hoặc None nếu request được đi tiếp.
 
@@ -124,6 +178,13 @@ def reject_reason(intent: str, image_bytes: bytes | None) -> str | None:
         logger.info("intent=%s nhưng không có ảnh", intent)
         return _NO_IMAGE
 
+    if intent in SCENE_INTENTS:
+        gray = cv2.imdecode(np.frombuffer(image_bytes, dtype=np.uint8), cv2.IMREAD_GRAYSCALE)
+        reason = scene_reject_reason(gray)
+        if reason:
+            logger.info("ảnh cảnh intent=%s -> từ chối: %s", intent, reason)
+        return reason
+
     need_sharpness = intent in _NEEDS_SHARPNESS
     measured = measure(image_bytes, need_sharpness=need_sharpness)
     if measured is None:
@@ -140,7 +201,10 @@ def reject_reason(intent: str, image_bytes: bytes | None) -> str | None:
     return reason
 
 
-_REASON_CODES = {_TOO_DARK: "dark", _TOO_BRIGHT: "bright", _TOO_BLURRY: "blurry", _NO_IMAGE: "no_image"}
+_REASON_CODES = {
+    _TOO_DARK: "dark", _TOO_BRIGHT: "bright", _TOO_BLURRY: "blurry", _NO_IMAGE: "no_image",
+    SCENE_DARK: "dark", SCENE_GLARE: "bright", SCENE_BLUR: "blurry", SCENE_UNCLEAR: "unreadable",
+}
 
 
 def reason_code(reason: str) -> str:

@@ -129,10 +129,10 @@ def _turn(turn_id, headers=None):
     )
 
 
-def _jpeg(w, h, text_lines=False) -> bytes:
+def _jpeg(w, h, text_lines=False, *, background=255) -> bytes:
     import cv2
 
-    img = np.full((h, w, 3), 255, np.uint8)
+    img = np.full((h, w, 3), background, np.uint8)
     if text_lines:
         for i, y in enumerate(range(int(h * 0.35), int(h * 0.65), max(30, h // 12))):
             cv2.putText(img, "Chuong %d noi dung sach rat dai" % i, (int(w * 0.15), y),
@@ -322,7 +322,7 @@ def test_nav_live_sends_hazard_for_close_vehicle(world, monkeypatch, size, fps, 
     monkeypatch.setattr(config, "HAZARD_CAM_SIZE", size)
     monkeypatch.setattr(config, "HAZARD_CAM_FPS", fps)
     session = sessions.create("aa:bb", "nav")
-    frame = bytes([1]) + _jpeg(320, 240)
+    frame = bytes([1]) + _jpeg(320, 240, background=128)
     with client.websocket_connect(f"/v2/live?token={session.token}") as ws:
         ws.send_text(json.dumps({"t": "hello", "device": "aa:bb", "cue_version": 2}))
         assert json.loads(ws.receive_text()) == {"t": "cam", "size": size, "fps": fps, "quality": quality, "mode": "nav"}

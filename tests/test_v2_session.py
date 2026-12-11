@@ -367,6 +367,10 @@ def test_button_press_without_speech_stops_music_but_speech_is_classified(world)
         _send_turn(ws, "V")
         _recv_until_end(ws, "V")
         assert [n for n, _ in calls["actions"]] == ["music_volume"]
+        rec.text = "Anh đi"  # Không được biến chữ bịa thành thao tác bấm không lời.
+        _send_turn(ws, "noise")
+        assert _recv_until_end(ws, "noise")[0]["cues"] == ["no_speech"]
+        assert [n for n, _ in calls["actions"]] == ["music_volume"]
         # Chỉ bấm nút (không lời): dừng nhạc như cũ.
         _silent_turn(world)
         _send_turn(ws, "S")

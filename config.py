@@ -684,6 +684,7 @@ INTENT_AUX = get("INTENT_AUX", "rules")
 INTENT_LLM_TIMEOUT_S = float(get("INTENT_LLM_TIMEOUT_S", "0.8"))
 # Trần chờ intent cuối (cả lượt dự phòng); quá trần thì luật từ khoá / làn chat.
 INTENT_DECIDE_TIMEOUT_S = float(get("INTENT_DECIDE_TIMEOUT_S", "1.5"))
+ALERT_MIN_CONF = float(get("ALERT_MIN_CONF", "0.85"))
 
 # ── Cứu lệnh STT nghe sai (pipeline/hearfix.py, V2) ──
 # Chỉ chạy khi bộ phân loại cho `chat`. Ngưỡng xác suất của mô hình gần âm: >= STRONG chạy luôn (lệnh không tác dụng phụ /

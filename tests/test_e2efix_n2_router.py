@@ -74,15 +74,11 @@ def label(intent, **kwargs):
     return Decision(intent, source="model", backend="clef", confidence=0.99, **kwargs)
 
 
-def test_n21_missing_alert_verb_does_the_only_possible_switch(ctx, monkeypatch):
-    # 09/12: thiếu động từ thì làm việc duy nhất làm được (đang tắt -> bật, đang bật -> tắt), không hỏi lại.
-    monkeypatch.setattr(final_router.sessions, "close_device", Mock())
-    ctx.device_state["alerting"] = False
+@pytest.mark.parametrize("alerting", [False, True])
+def test_alert_start_direction_is_preserved_at_high_confidence(ctx, alerting):
+    ctx.device_state["alerting"] = alerting
     reply = asyncio.run(final_router.route(ctx, label("alert_on"), "Cảnh báo vật cản"))
     assert reply.live == "nav" and list(reply.speech) == [final_router.SAFE_MODE_ON]
-    ctx.device_state["alerting"] = True
-    reply = asyncio.run(final_router.route(ctx, label("alert_on"), "Cảnh báo vật cản"))
-    assert reply.live is None and list(reply.speech) == [final_router.SAFE_MODE_OFF]
 
 
 @pytest.mark.parametrize("text", [
@@ -100,9 +96,8 @@ def test_n22_negation_and_conflict_never_enable(ctx, text):
 
 
 def test_n22_decision_off_idle_without_verb(ctx):
-    # Đang tắt, thiếu động từ: chỉ bật được -> bật luôn (vô hại, bíp báo đã bật).
     reply = asyncio.run(final_router.route(ctx, label("alert_off"), "Cảnh báo"))
-    assert reply.live == "nav" and list(reply.speech) == [final_router.SAFE_MODE_ON]
+    assert reply.live is None and list(reply.speech) == [final_router.ALERT_ALREADY_OFF]
 
 
 def test_n22_contextual_stop_clears_active_alert(ctx, monkeypatch):
@@ -267,9 +262,10 @@ def test_e2e09_fuzzy_alert_does_not_override_qualifiers(ctx, lanes, text):
     assert reply.live is None
 
 
-def test_e2e09_chat_about_unspecified_alert_turns_it_on(ctx, lanes):
+def test_ambiguous_alert_request_asks_which_direction(ctx, lanes):
     reply = asyncio.run(final_router.route(ctx, label("chat"), "Chế độ cảnh báo chướng ngại vật"))
-    assert reply.live == "nav" and list(reply.speech) == [final_router.SAFE_MODE_ON]
+    assert reply.live is None and reply.reprompt == ["clarify_alert"]
+    assert list(reply.speech) == [final_router.ALERT_CHOICE]
     lanes["a"].assert_not_awaited()
 
 

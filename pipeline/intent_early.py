@@ -118,21 +118,23 @@ _RULES: tuple[tuple[re.Pattern, str, str], ...] = tuple(
     (re.compile(rf"(?<!\w)(?:{pattern})(?!\w)"), intent, mode)
     for pattern, intent, mode in (
         (_NON_COMMAND, "chat", ""),
+        (r"^từ chối[.!?]*$", "chat", ""),
         (r"cấp cứu|gọi xe cứu thương|khẩn cấp|cứu tôi|cứu với|sos", "emergency_call", ""),
         # STT hay nghe "tắt" thành "tắc/tất/tát" (cùng âm không dấu thanh): vẫn là tắt, không phải bật.
         (r"(?:tắt|tắc|tất|tát|ngắt|huỷ|hủy|dừng|ngừng|thôi)(?: chức năng)? cảnh báo|ngừng nhắc vật cản|"
          r"đừng (?:báo|nhắc) (?:vật cản|chướng ngại)", "alert_off", ""),
         # STT hay nghe "vật cản" thành "bất cản/vất cản/bậc cản" và làm rơi chữ "bật": vẫn là bật chế độ, không phải
         # hỏi hazard (luật `vật cản` ở dưới dẫn sang hazard). Đứng sau alert_off nên "tắt cảnh báo bất cản" vẫn là tắt.
-        (r"bật cảnh báo|mở cảnh báo|(?:bật |mở )?cảnh báo (?:vật|bất|vất|bậc) cản", "alert_on", ""),
+        (r"(?:bật|mở|nhận|kích hoạt) (?:lại )?(?:chức năng |chế độ )?cảnh báo|"
+         r"cảnh báo (?:vật|bất|vất|bậc) cản", "alert_on", ""),
         (r"dừng chỉ đường|tắt chỉ đường|dừng dẫn đường|tắt dẫn đường", "nav_stop", ""),
         (r"dẫn đường|chỉ đường|dẫn tôi|đưa tôi tới|đưa tôi đến|tìm đường|^(?:hãy )?đi (?:tới|đến)", "nav_start", ""),
-        (r"tắt nhạc|dừng nhạc|ngừng nhạc|dừng nghe nhạc|ngừng nghe nhạc", "music_stop", ""),
-        (r"âm lượng|to lên|nhỏ lại|vặn to|vặn nhỏ", "music_volume", ""),
-        (r"nghe nhạc|phát nhạc|mở nhạc|bài hát|mở bài", "music_play", ""),
+        (r"(?:tắt|dừng|ngừng|ngưng) (?:nghe )?nhạc|ngưng hát", "music_stop", ""),
+        (r"âm lượng|to lên|nhỏ lại|vặn to|vặn nhỏ|tăng tiếng|giảm tiếng", "music_volume", ""),
+        (r"nghe nhạc|phát nhạc|mở nhạc|bật nhạc|bài hát|mở bài|đổi bài|^nhạc(?: đi)?[.!?]*$", "music_play", ""),
         # Tin nhắn đứng TRƯỚC "gọi cho" và "đọc" (ocr): "đọc tin nhắn" không được thành ocr, "gửi tin nhắn cho mẹ"
         # chứa "nhắn cho". `message_read` đứng trước `message_send` vì "đọc tin nhắn cho tôi" cũng chứa "nhắn cho".
-        (r"đọc (?:tin nhắn|lời nhắn)|(?:có|xem|nghe|kiểm tra) (?:tin nhắn|lời nhắn)|"
+        (r"^tin nhắn[.!?]*$|đọc (?:tin nhắn|lời nhắn)|(?:có|xem|nghe|kiểm tra) (?:tin nhắn|lời nhắn)|"
          r"có (?:ai|ai đó) nhắn|có nhắn gì|nhắn gì (?:không|chưa)", "message_read", ""),
         # STT hay nghe "Nhắn cho" thành "Nhanh cho": chỉ nhận ở ĐẦU câu để "gọi nhanh cho bố" vẫn là contact_call.
         (r"^nhanh cho|nhắn tin|nhắn cho|nhắn giúp|nhắn giùm|nhắn lại cho|nhắn với|gửi (?:tin nhắn|tin|lời nhắn)", "message_send", ""),
@@ -233,6 +235,29 @@ def keyword_rule(text: str) -> tuple[str, str] | None:
     return None
 
 
+_SHORT_STOP = re.compile(r"(?:(?:tắt|ngắt|dừng|ngừng)(?: đi| lại| ngay)?|rừng đi|dừng dẫn)")
+_STATE_CHANGES = {"alert_on", "alert_off", "nav_start", "nav_stop", "music_play", "music_stop", "music_volume"}
+
+
+def contextual_stop(text: str, state: dict) -> str | None:
+    if not _SHORT_STOP.fullmatch(" ".join(text.lower().split()).strip(" .!?…")):
+        return None
+    if state.get("walking_navigation"):
+        return "nav_stop"
+    if state.get("music_playing"):
+        return "music_stop"
+    if state.get("navigating"):
+        return "nav_stop"
+    if state.get("alerting"):
+        return "alert_off"
+    return None
+
+
+def confident_state_change(decision: Decision) -> bool:
+    return (decision.source in ("model", "model-cache") and decision.backend in ("clef", "gemma")
+            and decision.confidence_known and decision.confidence >= config.ALERT_MIN_CONF)
+
+
 class EarlyIntent:
     """Theo dõi partial của MỘT lượt, giữ đoán sớm và kết quả phân loại đã có."""
 
@@ -244,6 +269,7 @@ class EarlyIntent:
         self._stable_since = 0.0
         self._classified: dict[str, asyncio.Task] = {}
         self._calls = 0
+        self.allow_short_reply = False
 
     def _set_guess(self, intent: str, mode: str, source: str) -> None:
         if self.guess != (intent, mode):
@@ -300,9 +326,17 @@ class EarlyIntent:
         if clock_answer(text):
             return Decision("chat", source="keyword-clock")
 
+        if stop := contextual_stop(text, self.device_state):
+            return Decision(stop, source="keyword-stop")
+
         rule = keyword_rule(text)
         if rule is not None and rule[0] == "chat":
             return Decision("chat", needs_web=needs_web_rule(text), source="keyword-chat")
+
+        if rule is None and len(re.findall(r"\w+", text)) <= 2:
+            if self.allow_short_reply:
+                return Decision("chat", source="context-reply")
+            return Decision("", source="no_speech")
 
         task = self._classified.get(text)
         source = "model-cache" if task is not None else "model"
@@ -323,7 +357,7 @@ class EarlyIntent:
                 intent, mode = rule
             if rule is not None and rule[0] == "find" and _EXPLICIT_FIND.search(text.strip().lower()):
                 intent, mode = rule
-            return Decision(
+            decision = Decision(
                 intent, mode, result.needs_web, source,
                 result.confidence, time.monotonic() - started,
                 backend=getattr(result, "source", "") or "",
@@ -331,6 +365,10 @@ class EarlyIntent:
                 followup=getattr(result, "followup", None),
                 go_action=getattr(result, "go_action", None),
             )
+            if (intent in _STATE_CHANGES and rule is not None and rule[0] not in _STATE_CHANGES
+                    and not confident_state_change(decision)):
+                return Decision(*rule, source="keyword")
+            return decision
 
         if rule is not None:
             # An toàn: luật từ khoá KHÔNG BAO GIỜ được kích hoạt hành động có tác dụng

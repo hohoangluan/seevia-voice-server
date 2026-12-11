@@ -146,6 +146,9 @@ async def _decide(ctx: TurnContext, early: EarlyIntent, text: str) -> Decision:
         return Decision(local, source="phone-book")
     if phone.has_contact_question(ctx.device) and not keyword_rule(text) and not phone.explicit_contact_intent(text):
         return Decision("chat", source="contact-reply")
+    early.allow_short_reply = (
+        phone.has_pending(ctx.device) or phone.is_bare_reply(text) or final_router.answers_alert_choice(ctx)
+    )
     return await early.decide(text)
 
 
@@ -266,7 +269,7 @@ async def run(
                 if (text and any(device_state.get(key) for key in _STOPPABLE_MODES)
                         and not (keyword_rule(text) or is_location_question(text) or clock_answer(text)
                                  or phone.has_pending(device) or phone.has_contact_question(device)
-                                 or final_router._answers_alert_choice(ctx)
+                                 or final_router.answers_alert_choice(ctx)
                                  or sim_ringing and sim_ringing() and phone.ringing_intent(text))):
                     text = ""
                 if transcriber.fallback_info is not None:

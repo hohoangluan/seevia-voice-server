@@ -41,6 +41,7 @@ _client = net.LoopClient(lambda: net.async_client(
 # Thứ tự đường thử. `warm()` xếp lại theo độ trễ đo được; lỗi thì đẩy xuống cuối.
 _order: list[str] = list(config.LLM_BASE_URLS)
 _ping_task: asyncio.Task | None = None
+_alt_ping_task: asyncio.Task | None = None
 
 # Nhánh phụ (Gemini): client + đường riêng, không chung pool/CA với Gemma. `_alt_order` rỗng = tắt.
 _alt_client = net.LoopClient(lambda: net.async_client(
@@ -733,16 +734,21 @@ async def _ping_alt() -> None:
 
 async def warm() -> None:
     """Đo mọi đường, xếp đường nhanh nhất lên đầu, giữ kết nối nóng. Bỏ Gemma (`gemma_off`) -> chỉ nhánh phụ."""
-    global _ping_task
-    if gemma_off():
+    global _ping_task, _alt_ping_task
+    uses_alt = _branches()[1] is not None and "alt" in _routes().values()
+    if uses_alt:
         for base in list(_alt_order):
             try:
                 logger.info("LLM phụ %s (%s): %.0f ms", base, config.LLM_ALT_MODEL, await _probe_alt(base) * 1000)
             except Exception as exc:  # noqa: BLE001
                 logger.warning("LLM phụ %s lỗi %r", base, exc)
+    if gemma_off():
         if _ping_task is None:
             _ping_task = asyncio.get_running_loop().create_task(net.keep_warm("llm-alt", _ping_alt))
         return
+    if uses_alt and _alt_ping_task is None:
+        # Nhánh phụ chạy việc chính, nhánh chính chỉ dự phòng (12/12: AI Studio + Cloudflare): giữ nóng cả hai.
+        _alt_ping_task = asyncio.get_running_loop().create_task(net.keep_warm("llm-alt", _ping_alt))
     bases = list(_order)
     results = await asyncio.gather(*(_probe(b) for b in bases), return_exceptions=True)
     timed = sorted((r, b) for r, b in zip(results, bases) if isinstance(r, float))
@@ -759,8 +765,9 @@ async def warm() -> None:
 
 
 async def close() -> None:
-    global _ping_task
-    if _ping_task is not None:
-        _ping_task.cancel()
-        _ping_task = None
+    global _ping_task, _alt_ping_task
+    for task in (_ping_task, _alt_ping_task):
+        if task is not None:
+            task.cancel()
+    _ping_task = _alt_ping_task = None
     await _client.aclose()

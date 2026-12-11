@@ -136,6 +136,7 @@ def live_find(world, monkeypatch):
     recognizer.text = "TÌM CHÌA KHOÁ"
     labels["tìm chìa khoá"] = clef.ClefResult("find", 0.98)
     monkeypatch.setattr(find_live, "available", lambda: True)
+    monkeypatch.setattr(find_live, "_has_detector", lambda: True)
     monkeypatch.setattr(config, "FIND_VLM", False)
     monkeypatch.setattr(config, "LIVE_MAX_FPS", 0)
     spoken = []
@@ -270,6 +271,7 @@ def test_find_sends_frames_and_boxes_to_the_monitor_page(monkeypatch):
         pass
 
     monkeypatch.setattr(find_live, "detect", lambda *args: [_box(scale=0.5)])
+    monkeypatch.setattr(find_live, "_has_detector", lambda: True)
     monkeypatch.setattr(ocr_live, "speak_ws", speak)
 
     async def go():

@@ -45,7 +45,7 @@ def _route(text, intent, state=None):
     return asyncio.run(final_router.route(ctx, d, text))
 
 
-# ── a. "Cảnh báo" trơ: 09/12 người dùng chốt làm luôn việc duy nhất làm được, không hỏi lại ─────────────
+# ── a. Tên chế độ thiếu động từ: xét nhãn tin cậy hoặc hỏi lại ─────────────
 
 def _closed(monkeypatch):
     closed = []
@@ -54,21 +54,21 @@ def _closed(monkeypatch):
 
 
 @pytest.mark.parametrize("text", ["Cảnh báo", "cảnh báo.", "Cảnh báo vật cản", "Cảnh báo bất cản", "Cảnh báo đi ạ"])
-def test_bare_alert_word_while_alerting_turns_it_off(text, monkeypatch):
+def test_bare_alert_word_with_a_confident_start_keeps_alert_on(text, monkeypatch):
     closed = _closed(monkeypatch)
     reply = _route(text, "alert_on", {"alerting": True})
-    assert reply.live is None and list(reply.speech) == [final_router.SAFE_MODE_OFF]
-    assert closed == [(DEV, "nav")] and not phone.has_pending(DEV)
-
-
-@pytest.mark.parametrize("text, model_intent", [
-    ("Cảnh báo", "alert_on"),
-    ("Cảnh báo vật cản", "hazard"),
-    ("Mất cảnh báo vật cản", "alert_off"),
-])
-def test_bare_alert_word_while_off_turns_it_on(text, model_intent):
-    reply = _route(text, model_intent, {"alerting": False})
     assert reply.live == "nav" and list(reply.speech) == [final_router.SAFE_MODE_ON]
+    assert not closed and not phone.has_pending(DEV)
+
+
+@pytest.mark.parametrize("text, model_intent, live, speech", [
+    ("Cảnh báo", "alert_on", "nav", final_router.SAFE_MODE_ON),
+    ("Cảnh báo vật cản", "hazard", None, final_router.ALERT_CHOICE),
+    ("Mất cảnh báo vật cản", "alert_off", None, final_router.ALERT_ALREADY_OFF),
+])
+def test_bare_alert_word_while_off_uses_the_classified_direction(text, model_intent, live, speech):
+    reply = _route(text, model_intent, {"alerting": False})
+    assert reply.live == live and list(reply.speech) == [speech]
 
 
 @pytest.mark.parametrize("text", ["Bật cảnh báo vật cản", "Mở cảnh báo"])
@@ -77,16 +77,17 @@ def test_explicit_alert_on_is_never_second_guessed(text):
     assert reply.live == "nav" and list(reply.speech) == [final_router.SAFE_MODE_ON]
 
 
-@pytest.mark.parametrize("text, model_intent", [
-    ("Cảnh báo vật cản", "hazard"),
-    ("Cảnh báo vật cản", "alert_off"),
-    ("Mất cảnh báo vật cản", "alert_off"),
-    ("Bất cảnh báo vật cản", "alert_on"),
+@pytest.mark.parametrize("text, model_intent, speech, ends_alert", [
+    ("Cảnh báo vật cản", "hazard", phone.STOP_QUESTIONS["alert_off"], False),
+    ("Cảnh báo vật cản", "alert_off", final_router.SAFE_MODE_OFF, True),
+    ("Mất cảnh báo vật cản", "alert_off", final_router.SAFE_MODE_OFF, True),
+    ("Bất cảnh báo vật cản", "alert_on", final_router.SAFE_MODE_ON, False),
 ])
-def test_ambiguous_final_turns_off_while_alerting(text, model_intent, monkeypatch):
+def test_ambiguous_final_only_stops_with_a_confident_stop(text, model_intent, speech, ends_alert, monkeypatch):
     closed = _closed(monkeypatch)
     reply = _route(text, model_intent, {"alerting": True})
-    assert list(reply.speech) == [final_router.SAFE_MODE_OFF] and closed == [(DEV, "nav")]
+    assert list(reply.speech) == [speech]
+    assert closed == ([(DEV, "nav")] if ends_alert else [])
 
 
 def test_conflicting_alert_words_still_ask(monkeypatch):
@@ -114,13 +115,14 @@ def test_no_after_the_question_keeps_the_alert(monkeypatch):
     assert list(reply.speech) == [final_router.KEEP_MESSAGE] and not closed
 
 
-def test_bare_nav_and_music_words_stop_when_running(monkeypatch):
+def test_bare_nav_and_music_words_ask_before_stopping(monkeypatch):
     spoken = []
     monkeypatch.setattr(phone, "speech", lambda intent, text, params: iter(spoken.append(intent) or ["ok"]))
     nav = _route("Dẫn đường", "nav_start", {"navigating": True})
     music_q = _route("Nhạc", "music_play", {"music_playing": True})
     assert (nav.intent, music_q.intent) == ("nav_stop", "music_stop")
-    assert spoken == ["nav_stop", "music_stop"]
+    assert nav.reprompt == music_q.reprompt == ["confirm"]
+    assert not spoken
 
 
 def test_stop_questions_are_prerendered_phrases():

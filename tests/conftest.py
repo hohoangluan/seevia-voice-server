@@ -1,10 +1,18 @@
+import os
 from contextlib import contextmanager
 from unittest.mock import patch
 
 import pytest
 
-import config
-from pipeline import tts
+# Cấu hình LLM của test không theo `.env` thật (12/12 bản thật đổi sang Cloudflare/AI Studio làm 6 test hỏng): ghim
+# bản test đã viết theo — nhánh chính Gemma vLLM, mọi việc qua nhánh phụ, không dự phòng. Đặt TRƯỚC `import config`
+# (biến môi trường thắng `.env`). Test cần cấu hình khác tự monkeypatch.
+for _key, _value in (("LLM_PROVIDER", "vllm"), ("LLM_ALT_PROVIDER", ""), ("LLM_ROUTE", "*=alt"),
+                     ("LLM_FALLBACK", "0"), ("LLM_ALT_FIRST_TOKEN_S", "0")):
+    os.environ[_key] = _value
+
+import config  # noqa: E402
+from pipeline import tts  # noqa: E402
 
 # .env thật (08/12) trỏ VISIONCARE_HOST_URL vào AB thật 18001: test không được gọi tới đó (từng GET
 # /api/v1/requests/req-late lên AB thật, kể cả từ thread chờ kết quả chạy quá thời gian của test -> phải đặt cho cả

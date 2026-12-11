@@ -665,3 +665,40 @@ def test_stream_chat_assembles_tool_fragments(monkeypatch, alt):
 
     assert asyncio.run(run()) == []
     assert tools == [{"function": {"name": "web_search", "arguments": '{"query":"giá vàng"}'}}]
+
+
+def _slow_alt_handler(seen):
+    async def handler(req):
+        seen.append(req.url.host)
+        if _is_alt(req):
+            await asyncio.sleep(1.0)  # AI Studio gói miễn phí: có lượt chờ 9–23 s
+        body = json.loads(req.content)
+        if body.get("stream"):
+            return httpx.Response(200, content=_sse({"choices": [{"delta": {"content": "dự phòng"}}]}))
+        return httpx.Response(200, json={"choices": [{"message": {"content": "dự phòng"}}]})
+    return handler
+
+
+@pytest.mark.parametrize("streaming", [True, False])
+def test_slow_alt_first_token_falls_back(monkeypatch, alt, calls, streaming):
+    monkeypatch.setattr(client.config, "LLM_ROUTE", "*=alt")
+    monkeypatch.setattr(client.config, "LLM_ALT_FIRST_TOKEN_S", 0.2)
+    seen = []
+    _mock(monkeypatch, _slow_alt_handler(seen))
+
+    async def run():
+        if streaming:
+            return "".join([piece async for piece in client.stream_chat([client.user_message("chào")])])
+        return await client.complete([client.user_message("chào")], max_tokens=5)
+
+    assert asyncio.run(run()) == "dự phòng"
+    assert seen == ["localhost", "llm.uit.edu.vn"]
+
+
+def test_first_token_deadline_off_waits_for_alt(monkeypatch, alt, calls):
+    monkeypatch.setattr(client.config, "LLM_ROUTE", "*=alt")
+    monkeypatch.setattr(client.config, "LLM_ALT_FIRST_TOKEN_S", 0)
+    seen = []
+    _mock(monkeypatch, _slow_alt_handler(seen))
+    assert asyncio.run(client.complete([client.user_message("chào")], max_tokens=5)) == "dự phòng"
+    assert seen == ["localhost"]

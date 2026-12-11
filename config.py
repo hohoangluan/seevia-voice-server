@@ -397,6 +397,9 @@ LLM_ROUTE = get("LLM_ROUTE", "")
 # Nhánh được chọn hỏng TRƯỚC chữ đầu (mọi đường lỗi, 429/5xx) → thử nhánh kia, chỉ với các mục đích dưới đây.
 # classify (trần 0,8 s → Clef), money (không xác suất = luôn từ chối), stt_pick (đã có lùi `conf`) không dự phòng.
 LLM_FALLBACK = get("LLM_FALLBACK", "1") not in ("0", "false", "no")
+# Trần chờ chữ đầu của nhánh phụ khi còn nhánh dự phòng (0 = tắt). AI Studio gói miễn phí có lượt 9–23 s (đo 10/12, 12/12):
+# quá trần thì bỏ, sang nhánh kia thay vì để kính im.
+LLM_ALT_FIRST_TOKEN_S = float(get("LLM_ALT_FIRST_TOKEN_S", "0"))
 LLM_FALLBACK_PURPOSES = tuple(
     p.strip() for p in get("LLM_FALLBACK_PURPOSES", "answer,ocr,extract,other").split(",") if p.strip()
 )

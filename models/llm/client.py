@@ -252,6 +252,13 @@ def _plan(purpose: str) -> list[_Branch]:
     return [first]
 
 
+def _first_token_deadline(branch: _Branch, index: int, plan: list[_Branch]) -> float:
+    """Trần chờ chữ đầu: chỉ cho nhánh phụ khi còn nhánh sau để chuyển sang."""
+    if branch.is_alt and index + 1 < len(plan):
+        return config.LLM_ALT_FIRST_TOKEN_S
+    return 0.0
+
+
 # Nhánh phụ không ép được tập nhãn: dặn bằng lời. Đo 26-27/11 (gold_test 149 câu): gửi y Gemma ("Trả nhãn.", 8 token)
 # Gemini 3.x Flash-Lite chỉ đúng 31-32 % (mở đầu "Dựa vào…", "```json", "<label>"), GPT 3 %; dặn dưới đây: 96-97 %.
 _ALT_CHOICE_TAIL = "\nChỉ trả đúng tên MỘT nhãn trong: {labels}. Không giải thích, không JSON, không dấu nháy."
@@ -370,8 +377,18 @@ async def _stream_chat(
                     turn_audit.event_current("llm_first_output", streaming=False)
                 yield content.rstrip() + "\n"
                 return
+            deadline = _first_token_deadline(branch, i, plan)
             async with contextlib.aclosing(_stream_once(branch, messages, max_tokens, on_logprobs, purpose, ledger,
                                                         branch_extra, produced, on_tool_calls)) as stream:
+                if deadline:
+                    try:
+                        async with asyncio.timeout(deadline):
+                            first = await anext(stream)
+                    except StopAsyncIteration:
+                        return
+                    except TimeoutError:
+                        raise LLMError(f"chưa có chữ đầu sau {deadline:g}s") from None
+                    yield first
                 async for delta in stream:
                     yield delta
             return
@@ -481,7 +498,14 @@ async def _complete_with_branch(messages: list[dict], max_tokens: int | None = N
     failures: list[str] = []
     for i, branch in enumerate(plan):
         try:
-            return await _complete_once(branch, messages, max_tokens, purpose, ledger, extra), branch
+            deadline = _first_token_deadline(branch, i, plan)
+            if not deadline:
+                return await _complete_once(branch, messages, max_tokens, purpose, ledger, extra), branch
+            try:
+                async with asyncio.timeout(deadline):
+                    return await _complete_once(branch, messages, max_tokens, purpose, ledger, extra), branch
+            except TimeoutError:
+                raise LLMError(f"chưa trả lời sau {deadline:g}s") from None
         except LLMError as exc:
             failures.append(f"{branch.name}: {exc}")
             if i + 1 < len(plan):

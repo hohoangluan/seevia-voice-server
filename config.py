@@ -364,6 +364,13 @@ LLM_ALT_BASE_URLS = tuple(u.strip().rstrip("/") for u in get("LLM_ALT_BASE_URLS"
 LLM_ALT_API_KEY = get("LLM_ALT_API_KEY", "")
 LLM_ALT_MODEL = get("LLM_ALT_MODEL", "ag/gemini-3.5-flash-lite")
 LLM_ALT_CONNECT_TIMEOUT_S = float(get("LLM_ALT_CONNECT_TIMEOUT_S", "2.0"))
+# Tìm đồ dùng đường ảnh riêng của 9router, kể cả khi LLM chung đi qua nhà cung cấp khác.
+FIND_VLM_BASE_URL = get("FIND_VLM_BASE_URL", "http://127.0.0.1:20128/v1").rstrip("/")
+FIND_VLM_MODEL = get("FIND_VLM_MODEL", "ag/gemini-3.1-flash-lite")
+FIND_VLM_API_KEY = get("FIND_VLM_API_KEY", get("LLM_ALT_API_KEY", ""))
+FIND_VLM_TIMEOUT_S = float(get("FIND_VLM_TIMEOUT_S", "6"))
+FIND_VLM_AFTER_S = float(get("FIND_VLM_AFTER_S", "2.5"))
+FIND_VLM = get("FIND_VLM", "0") == "1"
 # Đường phụ có trả logprobs / tôn trọng response_format json_schema không (9router: không cả hai).
 LLM_ALT_LOGPROBS = get("LLM_ALT_LOGPROBS", "0") in ("1", "true", "yes")
 LLM_ALT_SCHEMA = get("LLM_ALT_SCHEMA", "0") in ("1", "true", "yes")

@@ -74,8 +74,10 @@ def pick_objects(n: int):
 
 async def run_find(a):
     from lanes import general
-    mod = load_prompt(a.prompts_dir, "find_object")
-    general.find_object._PROMPT = mod._PROMPT
+    from live import find_vlm
+    from models import llm
+
+    old_prompt = load_prompt(a.prompts_dir, "find_object")._PROMPT if a.prompts_dir else None
     rows = pick_objects(a.n)
     tr = await translate_all([o for _, o in rows], os.path.join(os.path.dirname(a.out), "find_obj_vi.json"))
     absent = [(img, rows[(i + 7) % len(rows)][1]) for i, (img, _) in enumerate(rows)]
@@ -87,8 +89,20 @@ async def run_find(a):
         jpeg = await asyncio.to_thread(cam_jpeg, os.path.join(VZ, "val", img), 800)
         text = f"{obj} ở đâu"
         async with sem:
-            r = await L.timed_stream(lambda: general.answer("find", text, jpeg))
-        out.append({"kind": kind, "img": img, "obj": obj, "text": r["text"], "refused": bool(REFUSE.search(r["text"])),
+            if old_prompt is None:
+                async def answer():
+                    result = await find_vlm.locate(jpeg, text)
+                    yield find_vlm.line(result) if result is not None else find_vlm.UNAVAILABLE
+            else:
+                def answer():
+                    task = old_prompt.format(command_text=text)
+                    user = f'{task}\n\nNgười dùng nói: "{text}"\nTrả lời dựa vào ảnh hiện tại. Nếu không thấy chi tiết được hỏi, hãy nói rõ.'
+                    return general.short_first_sentence(llm.stream_chat([
+                        {"role": "system", "content": general._VISION_SYSTEM}, llm.user_message(user, jpeg),
+                    ], complete_gemini=True))
+            r = await L.timed_stream(answer)
+        refused = bool(REFUSE.search(r["text"])) or r["text"] == find_vlm.UNAVAILABLE
+        out.append({"kind": kind, "img": img, "obj": obj, "text": r["text"], "refused": refused,
                     "ttft": r.get("ttft_ms"), "total": r.get("total_ms"), "words": len(r["text"].split())})
 
     await asyncio.gather(*(one(*j) for j in jobs))

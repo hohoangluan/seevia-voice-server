@@ -198,6 +198,10 @@ giữ suy luận cũ từ trạng thái reply và kích thước. VH mặc đị
 firmware hiện tại. Sau khi nạp firmware hiểu `mode`, có thể chọn `HAZARD_CAM_SIZE=vga` (q12),
 `HAZARD_CAM_FPS` theo cấu hình. OCR giữ VGA/5 fps/q12.
 
+Tìm đồ trên `WS /v2/session` mở `cam` VGA/12 fps/q12 với `mode:"ocr"`. Kính nhận ADPCM `0x02` để nghe hướng
+và nhận `end` khi đã tới gần, hết giờ hoặc dừng phiên. Tìm đồ qua `/process` hoặc `/v2/turn` chỉ định vị trên ảnh
+của lượt và trả một câu, không trả `X-Live` cho lệnh này.
+
 Chuỗi mẫu:
 
 ```

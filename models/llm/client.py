@@ -188,6 +188,28 @@ class _Branch:
 _PRIMARY, _ALT = _Branch("primary"), _Branch("alt")
 
 
+class _FindBranch(_Branch):
+    @property
+    def order(self) -> list[str]:
+        return [config.FIND_VLM_BASE_URL]
+
+    @property
+    def model(self) -> str:
+        return config.FIND_VLM_MODEL
+
+    def headers(self) -> dict:
+        return {"Authorization": f"Bearer {config.FIND_VLM_API_KEY}"} if config.FIND_VLM_API_KEY else {}
+
+    def demote(self, base: str) -> None:
+        pass  # Chỉ có một URL, độc lập với thứ tự của nhánh alt chung.
+
+
+async def complete_find(messages: list[dict]) -> str:
+    choice = await _complete_once(_FindBranch("alt"), messages, 120, "find", llm_usage.current_ledger(),
+                                  {"temperature": 0.0})
+    return choice["message"].get("content") or ""
+
+
 def _branches() -> tuple[_Branch, _Branch | None]:
     return _PRIMARY, (_ALT if _alt_order else None)
 

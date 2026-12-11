@@ -150,6 +150,8 @@ def _speculate(ctx: TurnContext, early: EarlyIntent, text: str) -> None:
     if not config.SPECULATIVE_FINAL or guess is None:
         return
     intent, mode = guess
+    if intent == "find":
+        return
     if (intent == "chat" and config.ASK_WEB_TOOL) or (intent == "hazard" and ctx.device_state.get("alerting")):
         return  # lượt thật mới có tool tra cứu hoặc ảnh mới nhất của phiên nav
     loop = asyncio.get_running_loop()
@@ -213,6 +215,7 @@ async def run(
     book = conversation.ledger(device)
     ctx.context_turns = book.turns()
     ctx.single_shot = single_shot
+    ctx.transport = transport
     ctx.sim_ringing = sim_ringing
     ctx.device_state = device_state or {}
     prewarmer.live_ok = not single_shot

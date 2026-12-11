@@ -84,6 +84,7 @@ class TurnContext:
         self.loop = loop
         # `/process` (firmware cũ): một lần HTTP, không WS -> làn B/C không mở live.
         self.single_shot = False
+        self.transport = "ws"
         # Trạng thái kính lúc bắt đầu lượt (music_playing, navigating, alerting).
         self.device_state: dict = {}
         self.sim_ringing: Callable[[], bool] | None = None
@@ -473,12 +474,30 @@ async def _web_answer(d: Decision, text: str, history: list[dict] | None = None,
 async def _lane_b(ctx: TurnContext, d: Decision, text: str) -> Reply:
     if d.intent == "find":
         from lanes import find_live
+        from live import find_vlm
 
-        if not ctx.single_shot and find_live.available():
-            ctx.cancel_speculation()
+        ctx.cancel_speculation()
+        if not ctx.single_shot and ctx.transport == "ws":
+            if not find_live.available():
+                return Reply(speech=[find_vlm.UNAVAILABLE], intent="find", lane="B",
+                             outcome="technical_error", error_code="FIND_UNAVAILABLE")
             session = ctx.prewarmer.session("ocr", {"find_text": text})
             return Reply(live="ocr", live_token=session.token, intent="find", lane="B")
-        return await _lane_a(ctx, d, text)
+        entry = await ctx.image()
+        if entry is None:
+            return Reply(cues=["no_image"], intent="find", lane="B")
+        jpeg = await asyncio.to_thread(entry.llm_jpeg)
+        if ctx.capture is not None:
+            ctx.capture.image = (entry.arrived_at, jpeg)
+        result = await find_vlm.locate(jpeg, text)
+        if result is None:
+            return Reply(speech=[find_vlm.UNAVAILABLE], intent="find", lane="B",
+                         outcome="technical_error", error_code="FIND_VLM_ERROR")
+        if result.box is None:
+            outcome = "uncertain" if result.outside else "failed"
+            return Reply(speech=[find_vlm.line(result)], intent="find", lane="B", outcome=outcome,
+                         error_code="NOT_FOUND", keeps_open=True)
+        return Reply(speech=[find_vlm.line(result)], intent="find", lane="B")
     if d.intent == "ocr" and conversation.is_followup(d.followup):
         last = conversation.last_ocr(ctx.context_turns)
         if last and _REPEAT_OCR.match(text.strip()):

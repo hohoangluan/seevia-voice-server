@@ -499,12 +499,13 @@ async def _usable_image(*images: bytes | None) -> tuple[bytes | None, str | None
 
 
 async def _finish_read(ws, box, session, image, reason, mode, attempt_id, outcome, *,
-                       announce_exit=False, no_text_announced=False) -> None:
+                       announce_exit=False, no_text=False) -> None:
     try:
         if box.closed or session.closed.is_set():
             return
-        if no_text_announced:
+        if no_text:
             outcome.update(status="failed", error_code="NO_TEXT")
+            await speak_ws(ws, [NO_TEXT])
         elif reason is not None:
             outcome.update(status="rejected_image", error_code=image_quality.reason_code(reason), keeps_open=True)
             await speak_ws(ws, [reason])
@@ -555,6 +556,9 @@ async def run(ws: WebSocket, session: LiveSession) -> None:
             image, reason = await _usable_image(hi_res, fallback)
             await _finish_read(ws, box, session, image, reason, mode, attempt_id, outcome)
             return
+        fallback_no_text = session.params.get("fallback_no_text", False)
+        if fallback_no_text:
+            fallback = None  # Ảnh lượt đã được model đọc và trả NO_TEXT.
         good_fallback, fallback_reason = await _usable_image(fallback)
         aligner = text_align.Aligner(opening_cue=True)  # câu mở đầu đã gửi cùng reply
         det = text_align.detector()
@@ -568,7 +572,7 @@ async def run(ws: WebSocket, session: LiveSession) -> None:
         hi_res: bytes | None = None
         seen_text = False       # đã có khung nào thấy chữ chưa (hết trần mà chưa thấy thì xin UXGA cũng vô ích)
         blank_since = None
-        no_text_announced = False
+        no_text = False
         lit = False             # ảnh lượt hỏng nhưng camera live đã ra khung đủ sáng
         min_width = 1000        # khung rộng từ đây coi là ảnh `capture`; đặt lại theo cỡ thật khi xin chụp
         last_size = text_align.CAPTURE_SIZES[-1][0]
@@ -608,7 +612,8 @@ async def run(ws: WebSocket, session: LiveSession) -> None:
             gray, native_w = decoded
             boxes = await asyncio.to_thread(det.detect, gray)
             if fallback_reason is None:
-                best_vga = frame
+                if not fallback_no_text or boxes:
+                    best_vga = frame
             elif (await _usable_image(frame))[0] is not None:
                 lit = True  # camera đã sáng lại: chưa thấy chữ thì vẫn gợi ý căn khung như thường
                 if boxes:
@@ -618,16 +623,15 @@ async def run(ws: WebSocket, session: LiveSession) -> None:
             if boxes:
                 seen_text = True
                 last_size = capture_size_for(boxes, gray.shape[1], gray.shape[0], native_w)
-            elif not seen_text and not no_text_announced and fallback_reason is None:
+            elif not seen_text and fallback_reason is None:
                 # Phản hồi sớm khi camera vẫn đều đặn gửi khung kiểm được.
                 # Một khung trống rồi mất tín hiệu không phải bằng chứng không có chữ.
                 at = box.taken_at
                 if blank_since is None or blank_since < box.taken_stream_since:
                     blank_since = at
                 if at - blank_since >= _NO_TEXT_EARLY_S:
-                    no_text_announced = True
+                    no_text = True
                     logger.info("OCR live: %.1fs khung liên tục không thấy chữ", at - blank_since)
-                    await speak_ws(ws, [NO_TEXT])
                     # Không còn chữ để đọc: thoát chế độ đọc chữ ngay, tắt camera live (người dùng chốt 09/12) thay vì
                     # giữ camera VGA tới hết trần căn khung. Muốn đọc tiếp thì nói lại "đọc chữ".
                     break
@@ -658,15 +662,12 @@ async def run(ws: WebSocket, session: LiveSession) -> None:
                 capture_sent, capture_deadline = True, capture_started + 3.0 + config.OCR_CAPTURE_WAIT_S
 
         box.expect(0)
-        if lit and not seen_text and hi_res is None and not box.closed and not session.closed.is_set():
-            no_text_announced = True  # đã đủ sáng mà không có chữ: đừng đổ cho "quá tối"
-            await speak_ws(ws, [NO_TEXT])
-        if no_text_announced and not seen_text and hi_res is None:
-            await _finish_read(ws, box, session, None, None, mode, attempt_id, outcome,
-                               announce_exit=True, no_text_announced=True)
+        if box.closed or session.closed.is_set():
             return
         image = pick_image(hi_res, fallback, best_vga)
-        if box.closed or session.closed.is_set():
+        if no_text or (lit and not seen_text and hi_res is None) or (fallback_no_text and image is None):
+            await _finish_read(ws, box, session, None, None, mode, attempt_id, outcome,
+                               announce_exit=True, no_text=True)
             return
         if image is None:  # hết trần mà không có ảnh nào: đừng im lặng như bị treo
             outcome.update(status="failed", error_code="NO_IMAGE")

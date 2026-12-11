@@ -234,6 +234,9 @@ class DeviceSession:
         """Móc của `device_ctx.announce`: gọi từ thread TTS, chuyển về event loop."""
         spoken = self._spoken.get(turn)
         if spoken is not None:
+            active = self._turn
+            if not spoken and active is not None and active.id == turn and active.marks is not None:
+                active.marks.mark("first_tts_text", first_only=True)
             spoken.append(text)  # append là nguyên tử, và xảy ra trước khi khối audio của câu tới loop
         self._evloop.call_soon_threadsafe(self.emit_debug, {"t": "say", "turn": turn, "text": text})
 

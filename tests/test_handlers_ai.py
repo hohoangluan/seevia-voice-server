@@ -1,6 +1,7 @@
 from handlers import ocr, find_object, read_money, describe_space, describe_hazard
 from handlers.text_utils import has_vietnamese
 from models import vlm
+from pipeline import image_quality
 
 IMG = b"fake image"
 
@@ -53,7 +54,21 @@ def test_find_and_space_and_money_stream_text_pieces(monkeypatch):
     monkeypatch.setattr(
         vlm, "generate_stream", lambda prompt, image=None: iter(["kết ", "quả"])
     )
-    for h in (find_object, describe_space, describe_hazard, read_money):
+    for h in (find_object, describe_space, read_money):
         pieces = list(h.handle(IMG, "lệnh bất kỳ"))
         assert pieces == ["kết ", "quả"], f"{h.__name__} không stream từng mảnh"
+
+
+def test_legacy_hazard_handler_gates_before_using_the_model(monkeypatch):
+    def model(*args, **kwargs):
+        raise AssertionError("Ảnh hỏng không được gửi tới VLM")
+
+    monkeypatch.setattr(vlm, "generate_stream", model)
+    assert list(describe_hazard.handle(IMG, "Có vật cản không?")) == [image_quality.SCENE_UNCLEAR]
+
+
+def test_legacy_hazard_handler_checks_output_before_speaking(monkeypatch):
+    monkeypatch.setattr(image_quality, "reject_reason", lambda *_: None)
+    monkeypatch.setattr(vlm, "generate_stream", lambda *args, **kw: iter(["Lối đi thông ", "thoáng."]))
+    assert list(describe_hazard.handle(IMG, "Có vật cản không?")) == [image_quality.SCENE_UNCLEAR]
 

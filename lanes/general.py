@@ -15,6 +15,7 @@ import config
 from handlers import ask_image, chat, describe_hazard, find_object, read_money
 from lanes import chat_guard, repeat_guard
 from models import llm
+from pipeline.speech import clean_model_stream
 
 logger = logging.getLogger("blind_assist")
 
@@ -185,6 +186,14 @@ async def answer(intent: str, text: str, image: bytes | None = None,
     ))
     if intent == "chat":
         stream = chat_guard.safe_sentences(stream)
+    if intent == "hazard":
+        # Lời trấn an có thể nằm ở mảnh đầu, còn lý do không thấy lối đi lại
+        # nằm ở mảnh sau. Kiểm cả đáp án ngắn trước khi nhả audio đầu tiên.
+        raw = "".join([piece async for piece in clean_model_stream(stream)])
+        text = describe_hazard.checked_answer(_MARKUP.sub("", raw))
+        yield text + "\n"
+        logger.info("làn A %s xong %.2fs (%d ký tự)", intent, time.monotonic() - started, len(text))
+        return
     async for piece in short_first_sentence(stream):
         size += len(piece)
         yield piece

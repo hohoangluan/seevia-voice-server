@@ -311,6 +311,15 @@ def _sync(ctx: TurnContext, agen: AsyncIterator[str]):
     return speech.sync_iter(agen, ctx.loop)
 
 
+async def _fresh_nav_image(ctx: TurnContext, intent: str) -> tuple[tuple[float, bytes] | None, str | None]:
+    live = sessions.active(ctx.device)
+    frame = live.latest_nav_frame if live is not None and live.mode == "nav" else None
+    if frame is None or time.monotonic() - frame[0] > _NAV_FRAME_MAX_AGE_S:
+        return None, None
+    reason = await asyncio.to_thread(image_quality.reject_reason, intent, frame[1])
+    return (None, reason) if reason is not None else (frame, None)
+
+
 async def _lane_a(ctx: TurnContext, d: Decision, text: str) -> Reply:
     if d.intent == "ocr":  # reread
         last = conversation.last_ocr(ctx.context_turns) or ocr_live.last_text(ctx.device)
@@ -320,32 +329,36 @@ async def _lane_a(ctx: TurnContext, d: Decision, text: str) -> Reply:
 
     history = conversation.context_for(d.intent, d.followup, ctx.context_turns)
     image = None
-    live = sessions.active(ctx.device) if d.intent == "hazard" else None
-    frame = live.latest_nav_frame if live is not None and live.mode == "nav" else None
-    if frame is not None:
-        arrived, jpeg = frame
-        if time.monotonic() - arrived <= _NAV_FRAME_MAX_AGE_S:
-            reason = await asyncio.to_thread(image_quality.reject_reason, d.intent, jpeg)
-            if reason is None:
-                image = jpeg
-                if ctx.capture is not None:
-                    ctx.capture.image = (arrived, image)
-    used_live = image is not None
-    if image is None and d.intent in general.VISION_INTENTS:
-        entry = await ctx.image()
-        use_prior = d.intent != "hazard" and conversation.is_followup(d.followup) and bool(history)
-        if entry is None and not use_prior:
-            return Reply(cues=["no_image"], intent=d.intent, lane="A")
-        if entry is not None:
+    used_live = False
+    if d.intent in general.VISION_INTENTS:
+        # Câu hỏi vật cản cần góc nhìn mới nhất. Câu hỏi cảnh/chi tiết ưu tiên
+        # ảnh lượt độ phân giải cao, rồi mới thử khung QVGA của phiên nav.
+        selected, reason = None, None
+        scene = d.intent in image_quality.SCENE_INTENTS
+        if d.intent == "hazard":
+            selected, reason = await _fresh_nav_image(ctx, d.intent)
+            used_live = selected is not None
+        if selected is None and (entry := await ctx.image()) is not None:
             reason = await asyncio.to_thread(image_quality.reject_reason, d.intent, entry.jpeg)
-            if reason is not None and not use_prior:
-                usage.signal("image_rejected", image_quality.reason_code(reason))
-                return Reply(speech=[reason], intent=d.intent, lane="A", outcome="rejected_image", keeps_open=True)
             if reason is None:
-                image = await asyncio.to_thread(entry.llm_jpeg)
-                if ctx.capture is not None:
-                    ctx.capture.image = (entry.arrived_at, image)
-        if image is None and use_prior and ctx.capture is not None:
+                selected = (entry.arrived_at, await asyncio.to_thread(entry.llm_jpeg))
+        if selected is None and scene and d.intent != "hazard":
+            selected, nav_reason = await _fresh_nav_image(ctx, d.intent)
+            used_live = selected is not None
+            reason = reason or nav_reason
+        use_prior = d.intent != "hazard" and conversation.is_followup(d.followup) and bool(history)
+        if selected is not None:
+            image = selected[1]
+            if ctx.capture is not None:
+                ctx.capture.image = selected
+        elif reason is not None and (scene or not use_prior):
+            ctx.cancel_speculation()
+            usage.signal("image_rejected", image_quality.reason_code(reason))
+            return Reply(speech=[reason], intent=d.intent, lane="A", outcome="rejected_image", keeps_open=True)
+        elif not use_prior:
+            ctx.cancel_speculation()
+            return Reply(cues=["no_image"], intent=d.intent, lane="A")
+        elif ctx.capture is not None:
             image = ctx.capture.book.latest_image()
 
     if d.intent == "chat":

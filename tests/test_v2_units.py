@@ -400,6 +400,18 @@ def test_first_sentence_cut_at_punctuation():
     assert "".join(out[1:]).strip() == "bên phải là cửa."
 
 
+@pytest.mark.parametrize(("chunks", "expected"), [
+    (("Lối đi trước mặt thông ", "thoáng. Ảnh hướng lên trần."), "Tôi không nhìn rõ phía trước."),
+    (("Chưa thấy chướng ngại vật. ", "Có thể bước tới."), "Tôi không nhìn rõ phía trước."),
+    (("Trong phần lối đi tôi nhìn rõ, ", "chưa thấy vật cản."), "Trong phần lối đi tôi nhìn rõ, chưa thấy vật cản."),
+    (("Có một ", "cái bàn ở hướng 12 giờ."), "Có một cái bàn ở hướng 12 giờ."),
+])
+def test_hazard_checks_the_whole_answer_before_streaming_audio(chunks, expected, monkeypatch):
+    monkeypatch.setattr(general.llm, "stream_chat", lambda *a, **kw: _chunks(*chunks))
+    answer = _collect(general.answer("hazard", "Có vật cản không?", b"jpg"))
+    assert answer == [expected + "\n"]
+
+
 def test_first_sentence_cut_at_max_words_and_strips_markdown():
     words = "một hai ba bốn năm sáu bảy tám chín mười"
     out = _collect(general.short_first_sentence(_chunks("**" + words + " "), max_words=8))

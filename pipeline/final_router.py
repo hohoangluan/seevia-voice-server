@@ -534,6 +534,10 @@ async def _lane_b(ctx: TurnContext, d: Decision, text: str) -> Reply:
 async def _try_read(ctx: TurnContext, jpeg: bytes, mode: str) -> tuple[Reply | None, bool]:
     """Bộ dò chữ không thấy hộp nào trên ảnh lượt nhưng nó bỏ sót ~6 % ảnh có chữ rõ (đo 2026-10-22): đọc thử luôn.
     Khi vào căn khung, đánh dấu ảnh đã được model xác nhận không có chữ để khỏi gửi lại cùng ảnh."""
+    # Ảnh lượt tối/mờ (kính đang đi đường: camera vừa đổi độ phân giải, chưa kịp phơi sáng): câu từ chối của cổng
+    # ảnh không phải chữ đọc được -> vào căn khung live để lấy khung mới.
+    if await asyncio.to_thread(image_quality.lane_b_reject_reason, "ocr", jpeg) is not None:
+        return None, False
     agen = ocr_live.spoken(jpeg, mode, ctx.device)
     try:
         first = await agen.__anext__()

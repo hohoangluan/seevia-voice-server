@@ -59,7 +59,9 @@ CONF_TAIL = (
 )
 _CONF_RE = re.compile(r"\[\[[^\d\]]*(\d{1,3})")
 STATIC_SPEECH: tuple[str, ...] = (EXIT_READ, EXIT_MONEY, READ_FAILED, NO_TEXT)
-_FRAME_RECOVERY_S = 2.0
+# Ảnh lượt tối/mờ: chờ khung live đủ sáng chừng này. Đo trên kính 11/12: đổi độ phân giải xong cảm biến còn ra khung
+# tối ~1 s, bấm nút lúc đang đi đường có khi tới ~4 s.
+_FRAME_RECOVERY_S = 5.0
 _HOLD_FLASH_S = 0.65  # clip v2: 9802 mẫu ở 16 kHz, thêm một ít thời gian khởi phát
 
 def last_text(device: str) -> str | None:
@@ -567,11 +569,12 @@ async def run(ws: WebSocket, session: LiveSession) -> None:
         seen_text = False       # đã có khung nào thấy chữ chưa (hết trần mà chưa thấy thì xin UXGA cũng vô ích)
         blank_since = None
         no_text_announced = False
+        lit = False             # ảnh lượt hỏng nhưng camera live đã ra khung đủ sáng
         min_width = 1000        # khung rộng từ đây coi là ảnh `capture`; đặt lại theo cỡ thật khi xin chụp
         last_size = text_align.CAPTURE_SIZES[-1][0]
         while not box.closed and not session.closed.is_set():
             now = time.monotonic()
-            recovering = fallback_reason is not None and not seen_text
+            recovering = fallback_reason is not None and not seen_text and not lit
             if recovering and now >= recovery_deadline:
                 break
             if not capture_sent and now >= deadline:
@@ -606,8 +609,10 @@ async def run(ws: WebSocket, session: LiveSession) -> None:
             boxes = await asyncio.to_thread(det.detect, gray)
             if fallback_reason is None:
                 best_vga = frame
-            elif boxes and (await _usable_image(frame))[0] is not None:
-                best_vga = frame  # giữ khung đọc được nếu chụp lại không thành công
+            elif (await _usable_image(frame))[0] is not None:
+                lit = True  # camera đã sáng lại: chưa thấy chữ thì vẫn gợi ý căn khung như thường
+                if boxes:
+                    best_vga = frame  # giữ khung đọc được nếu chụp lại không thành công
             elif recovering or boxes:
                 continue  # ảnh lượt hỏng: chờ khung live khác có chữ và đủ sáng
             if boxes:
@@ -653,6 +658,9 @@ async def run(ws: WebSocket, session: LiveSession) -> None:
                 capture_sent, capture_deadline = True, capture_started + 3.0 + config.OCR_CAPTURE_WAIT_S
 
         box.expect(0)
+        if lit and not seen_text and hi_res is None and not box.closed and not session.closed.is_set():
+            no_text_announced = True  # đã đủ sáng mà không có chữ: đừng đổ cho "quá tối"
+            await speak_ws(ws, [NO_TEXT])
         if no_text_announced and not seen_text and hi_res is None:
             await _finish_read(ws, box, session, None, None, mode, attempt_id, outcome,
                                announce_exit=True, no_text_announced=True)

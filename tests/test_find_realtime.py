@@ -9,7 +9,7 @@ import pytest
 
 import config
 from lanes import find_live, ocr_live
-from live import find_grounding
+from live import device_session, find_grounding, protocol
 from live.find_detector import Box
 from live.session import sessions
 from models import clef, llm
@@ -207,3 +207,37 @@ def test_websocket_cancel_while_detector_running(live_find, monkeypatch, stop):
     finally:
         release.set()
     assert spoken == []
+
+
+def test_find_sends_frames_and_boxes_to_the_monitor_page(monkeypatch):
+    seen, frames = [], [b"frame-1", b"frame-2", b"frame-3"]
+
+    class Frames:
+        closed, taken_at = False, 0.0
+
+        async def take(self, timeout):
+            self.taken_at = find_live.time.monotonic()
+            return frames.pop(0)
+
+    async def speak(ws, phrases):
+        pass
+
+    monkeypatch.setattr(find_live, "detect", lambda *args: [_box(scale=0.5)])
+    monkeypatch.setattr(ocr_live, "speak_ws", speak)
+
+    async def go():
+        session = SimpleNamespace(closed=asyncio.Event())
+        ws = SimpleNamespace(debug=seen.append)
+        return await find_live._follow(ws, Frames(), session, "key", find_live.Guidance(), None)
+
+    assert asyncio.run(go())[0] == "success"
+    assert [f[protocol.DEBUG_JPEG] for f in seen] == [b"frame-1", b"frame-2", b"frame-3"]
+    assert seen[0]["t"] == "det" and seen[0]["sent"] is False and seen[0]["hazard"] is None
+    assert seen[0]["boxes"] == [{"kind": "key", "score": 0.8, "box": [0.25, 0.25, 0.75, 0.75], "level": 0}]
+
+
+@pytest.mark.parametrize(("params", "ocr", "find"), [({"find_text": "tìm cốc"}, False, True), ({}, True, False)])
+def test_mode_frame_tells_find_apart_from_reading(monkeypatch, params, ocr, find):
+    monkeypatch.setattr(device_session.sessions, "active", lambda device: SimpleNamespace(mode="ocr", params=params))
+    frame = device_session.DeviceSession._mode_frame(SimpleNamespace(device="d-mode", walking=None))
+    assert frame["ocr"] is ocr and frame.get("find", False) is find

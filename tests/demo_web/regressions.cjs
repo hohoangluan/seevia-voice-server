@@ -566,3 +566,68 @@ test("U10: reply dựng được ngữ cảnh khi trace đã qua trước lúc m
   assert.match(b.$("history").textContent, /Bắt đầu xem giữa lượt.*Câu trả lời đang phát/s);
   assert.equal(b.$("history").querySelectorAll(".lat").length, 0);
 });
+
+test("Chip đọc ảnh lượt mất khi khung đi đường thay hình", async () => {
+  const b = boot("app");
+  b.json({ t: "turn_start", turn: "read" });
+  jpeg(b, 4, "direct");
+  b.json({ t: "ocr", phase: "read", turn: "read", w: 640, h: 480, boxes: [] });
+  await b.flush();
+  assert.ok(!b.$("ocr-chip").hidden);
+  jpeg(b, 4, "walk");
+  b.json({ t: "det", w: 320, h: 240, boxes: [], sent: false });
+  await b.flush();
+  assert.ok(b.$("ocr-chip").hidden);
+});
+
+test("Kết quả gọi, nhắn qua SIM đổi trạng thái; câu đọc lại chưa phải là xong", () => {
+  const cases = [
+    ["contact_call", "Đang gọi cho Mẹ.", /Xong/],
+    ["message_send", "Đã gửi.", /Xong/],
+    ["call_answer", "Đã nghe máy.", /Xong/],
+    ["call_reject", "Đã từ chối cuộc gọi.", /Xong/],
+    ["emergency_call", "Đang gọi khẩn cấp tới Mẹ, đã gửi tin nhắn vị trí.", /Xong/],
+    ["music_volume", "Âm lượng đã ở mức cao nhất.", /Xong/],
+    ["contact_call", "Có nhiều người trùng tên. Bạn nói rõ cả họ và tên nhé.", /Lỗi/],
+    ["message_send", "Chưa nhắn được vì ứng dụng chưa có quyền gửi tin nhắn.", /Lỗi/],
+    ["call_answer", "Không còn cuộc gọi nào đang đổ chuông.", /Lỗi/],
+    ["message_read", "Điện thoại chưa cấp quyền đọc tin nhắn.", /Lỗi/],
+    ["contact_call", "Chưa nối được với điện thoại. Bạn thử lại sau ít phút nhé.", /Lỗi/],
+  ];
+  for (const [intent, said, state] of cases) {
+    const b = boot("app");
+    b.json({ t: "turn_start", turn: "a" });
+    b.json({ t: "trace", turn: "a", lane: "D", intent, request_id: "r1" });
+    b.json({ t: "reply_end", turn: "a" });
+    b.json({ t: "say", turn: "result-r1", text: said });
+    b.json({ t: "reply_end", turn: "result-r1" });
+    assert.match(b.$("ph-tasks").textContent, state, said);
+  }
+  const b = boot("app");
+  b.json({ t: "turn_start", turn: "a" });
+  b.json({ t: "trace", turn: "a", lane: "D", intent: "contact_call", request_id: "r1" });
+  b.json({ t: "say", turn: "a", text: "Đang gọi cho Mẹ." });
+  b.json({ t: "reply_end", turn: "a" });
+  assert.doesNotMatch(b.$("ph-tasks").textContent, /Xong/);
+  assert.match(b.$("ph-tasks").textContent, /Gọi điện/);
+});
+
+test("Thanh chế độ có Tìm đồ, ô cuộc gọi chỉ hiện khi có cuộc gọi", () => {
+  const b = boot("app");
+  const chip = (name) => b.$("modes").querySelectorAll(".mode").find((li) => li.dataset.mode === name);
+  b.json({ t: "mode", ocr: false, find: true });
+  assert.equal(chip("find").dataset.on, "1");
+  assert.equal(chip("ocr").dataset.on, "0");
+  assert.ok(chip("call").hidden);
+  b.json({ t: "end" });
+  assert.equal(chip("find").dataset.on, "0");
+});
+
+test("Cue trong lượt hiện chữ tiếng Việt, tên lệnh điện thoại không để mã", () => {
+  const b = boot("app");
+  b.json({ t: "turn_start", turn: "a" });
+  b.json({ t: "reply", turn: "a", cues: ["system_busy", "no_speech", "phone_pending"] });
+  assert.doesNotMatch(b.$("timeline").textContent, /system_busy|no_speech|phone_pending/);
+  b.json({ t: "trace", turn: "a", lane: "D", intent: "call_answer" });
+  assert.match(b.$("ph-tasks").textContent, /Nghe máy/);
+});

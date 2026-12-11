@@ -243,8 +243,11 @@ class DeviceSession:
         live = sessions.active(self.device)
         state = device_state()
         walking = self.walking
+        # Tìm đồ mượn phiên live "ocr" của kính; trang giám sát cần phân biệt để không sáng nhầm ô đọc chữ.
+        finding = live is not None and live.mode == "ocr" and "find_text" in live.params
         return {"t": "mode", "obstacle": live is not None and live.mode == "nav",
-                "ocr": live is not None and live.mode == "ocr",
+                "ocr": live is not None and live.mode == "ocr" and not finding,
+                **({"find": True} if finding else {}),
                 "navigation": walking.debug() if walking is not None else None,
                 "navigating": bool(state.get("navigating") or walking and walking.active), "music": bool(state.get("music_playing")),
                 "call": None}  # Giữ trường tương thích cho client debug cũ.

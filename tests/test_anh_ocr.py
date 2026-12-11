@@ -210,11 +210,11 @@ class _Warmer:
         return SimpleNamespace(token="tok-1")
 
 
-def _route(plan, monkeypatch, spoken=None, collect=False):
+def _route(plan, monkeypatch, spoken=None, collect=False, jpeg=b"turn-image"):
     ctx = SimpleNamespace(device="dev-b", single_shot=False, loop=None, prewarmer=_Warmer(plan))
 
     async def image():
-        return SimpleNamespace(jpeg=b"turn-image")
+        return SimpleNamespace(jpeg=jpeg)
 
     ctx.image = image
     if spoken is not None:
@@ -270,6 +270,15 @@ def test_lane_b_detector_miss_goes_live_on_llm_error(monkeypatch):
 
     reply, _ = _route(text_align.ReadPlan("try"), monkeypatch, spoken=boom)
     assert reply.live == "ocr"
+
+
+def test_lane_b_dark_turn_image_takes_new_frames_instead_of_refusing(monkeypatch):
+    """Kính thật 11/12: bấm nút lúc đang đi đường, ảnh lượt đen vì camera vừa đổi độ phân giải."""
+    out = io.BytesIO()
+    Image.new("L", (800, 600), 7).save(out, format="JPEG")
+    reply, ctx = _route(text_align.ReadPlan("try"), monkeypatch, jpeg=out.getvalue())
+    assert reply.live == "ocr" and reply.cues == ["ocr_start"] and not reply.speech
+    assert ctx.prewarmer.calls[0][1]["fallback_jpeg"] == out.getvalue()
 
 
 def test_lane_b_tiny_text_goes_to_alignment(monkeypatch):

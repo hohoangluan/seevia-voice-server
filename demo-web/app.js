@@ -237,6 +237,8 @@ const PHONE_INTENTS = {
   nav_stop: ["Dừng chỉ đường", "i-route"],
   contact_call: ["Gọi điện", "i-phone", (p) => p.contact_name],
   call: ["Gọi điện", "i-phone", (p) => p.contact_name || p.contact],
+  call_answer: ["Nghe máy", "i-phone"],
+  call_reject: ["Từ chối cuộc gọi", "i-phone"],
   emergency_call: ["Gọi khẩn cấp", "i-siren"],
   message_send: ["Nhắn tin", "i-msg", (p) => [p.contact_name, p.text].filter(Boolean).join(": ")],
   message_read: ["Đọc tin nhắn", "i-msg"],
@@ -250,12 +252,15 @@ const resultTurn = (turn) => /^result-(?!msg-|call-)(.+?)(?:\.\d+)?$/.exec(turn 
 
 // Câu cố định từ handlers/result_speech.py. Bản VH cũ chỉ gửi câu nói;
 // câu mở đầu, lời nhắc, hoặc câu chưa biết không đủ để đánh dấu thành công.
-function spokenState(text) {
+// `fromPhone`: câu thuộc lượt `result-*`. "Đang gọi cho X." cũng là câu đọc lại lúc mới gửi lệnh nên chỉ
+// tính là xong khi nó đến từ kết quả của điện thoại.
+function spokenState(text, fromPhone = false) {
+  if (fromPhone && /^Đang gọi (?:cho|khẩn cấp tới) /i.test(text)) return "done";
   if (/^Đã h(?:uỷ|ủy)[.!]?$/i.test(text)) return "cancelled";
   if (/^(Điện thoại vẫn đang làm|Vẫn đang chờ điện thoại trả lời|Sắp xong rồi, bạn chờ thêm chút nữa|Điện thoại chưa trả lời, mình vẫn đang chờ)/i.test(text)) return "doing";
   if (/^Điện thoại chưa trả lời[.!]/i.test(text)) return "late";
-  if (/^(Không kết nối được với điện thoại|Không tìm thấy|Chưa (?:gọi|gửi|dừng|chỉnh|chỉ đường|mở|làm) được|Đã mở ứng dụng nhạc nhưng chưa phát được)/i.test(text)) return "error";
-  if (/^(Đã dừng phát nhạc\.|Đã dừng chỉ đường\.|(?:Đã )?Bắt đầu dẫn đường\b|Đã thay đổi âm lượng\.|Âm lượng hiện ở mức \d+ phần trăm\.|Đã tìm được bài .+, đang phát\.)/i.test(text)) return "done";
+  if (/^(Không (?:kết nối được với điện thoại|tìm thấy|còn cuộc gọi|lấy được vị trí|có chỉ đường nào)|Chưa (?:gọi|gửi|nhắn|đọc|nghe máy|từ chối|nối|dừng|chỉnh|chỉ đường|mở|làm) được|Chưa (?:cài người thân|liên kết tài khoản)|Đã mở ứng dụng nhạc nhưng chưa phát được|Có nhiều người trùng tên|Tài khoản nhạc đang dùng|(?:Ứng dụng|Điện thoại) chưa (?:được )?cấp quyền|Điện thoại (?:cần cập nhật|nhận lệnh quá muộn)|Kính chưa ghép)/i.test(text)) return "error";
+  if (/^(Đã gửi\.$|Đã nghe máy\.|Đã từ chối cuộc gọi\.|Âm lượng (?:đã|vẫn) ở mức |Đã dừng phát nhạc\.|Đã dừng chỉ đường\.|(?:Đã )?Bắt đầu dẫn đường\b|Đã thay đổi âm lượng\.|Âm lượng hiện ở mức \d+ phần trăm\.|Đã tìm được bài .+, đang phát\.)/i.test(text)) return "done";
   return null;
 }
 const LATE_MS = 25000;
@@ -332,7 +337,7 @@ const tasks = (() => {
         t.speech = [];
       }
       t.speech.push(text);
-      const state = spokenState(text);
+      const state = spokenState(text, !!request);
       if (request || state) {
         t.result = t.speech.join(" ");
         // Câu chờ có thể là cả lượt result riêng; hiện ngay, kể cả chưa có reply_end.
@@ -344,7 +349,7 @@ const tasks = (() => {
       const request = resultTurn(turn);
       const t = request ? findRequest(request) : findTurn(turn);
       if (!t || t.speechTurn !== turn || !t.speech.length) return;
-      const state = t.speech.map(spokenState).filter(Boolean).at(-1);
+      const state = t.speech.map((s) => spokenState(s, !!request)).filter(Boolean).at(-1);
       if (state && state !== t.state) setState(t, state);
       t.speech = [];
     },
@@ -770,14 +775,17 @@ function showMode(f) {
   if (modeFrame.ocr && !f.ocr) ocrChip(null);
   modeFrame = f;
   renderNavigation();
-  const on = { obstacle: !!f.obstacle, ocr: !!f.ocr, nav: !!f.navigating, music: !!f.music, call: Object.hasOwn(CALL_PHASE, f.call) };
+  const on = { obstacle: !!f.obstacle, ocr: !!f.ocr, find: !!f.find, nav: !!f.navigating, music: !!f.music, call: Object.hasOwn(CALL_PHASE, f.call) };
   for (const li of document.querySelectorAll("#modes .mode")) {
     const k = li.dataset.mode;
     li.dataset.on = on[k] ? "1" : "0";
     const label = on[k] ? "Bật" : "Tắt";
     const state = li.querySelector(".mode-state");
     if (state.textContent !== label) state.textContent = label;
-    if (k === "call") $("call-who").textContent = on.call ? ` · ${CALL_PHASE[f.call]}` : "";
+    if (k === "call") {
+      li.hidden = !on.call; // gọi qua SIM: server không báo trạng thái cuộc gọi, đừng để một ô luôn "Tắt"
+      $("call-who").textContent = on.call ? ` · ${CALL_PHASE[f.call]}` : "";
+    }
   }
   const names = [...document.querySelectorAll('#modes .mode[data-on="1"] .mode-name')].map((e) => e.textContent.trim());
   const sig = names.join("|");
@@ -975,6 +983,16 @@ const CUE_VI = {
   nav_alert_off: ["Tắt chế độ di chuyển an toàn", "i-shield"],
   ocr_no_text: ["Không thấy chữ", "i-eye"],
   ocr_nothing_to_reread: ["Chưa có gì để đọc lại", "i-eye"],
+  shutter: ["Tiếng chụp ảnh", "i-camera"],
+  no_image: ["Chưa nhận được ảnh", "i-camera"],
+  no_speech: ["Không nghe thấy tiếng nói", "i-help"],
+  system_busy: ["Hệ thống đang bận", "i-warn"],
+  phone_pending: ["Đang chờ điện thoại", "i-clock"],
+  ask_contact_name: ["Hỏi tên người nhận", "i-help"],
+  ask_destination: ["Hỏi nơi muốn đến", "i-help"],
+  ask_song: ["Hỏi tên bài hát", "i-help"],
+  stop_now: ["Dừng lại ngay", "i-warn"],
+  emergency_started: ["Bắt đầu gọi khẩn cấp", "i-siren"],
 };
 
 const CAPTURE_WIDTHS = { qqvga: 160, qvga: 320, hqvga: 240, vga: 640, svga: 800, xga: 1024, sxga: 1280, uxga: 1600 };
@@ -1469,6 +1487,7 @@ const session = {
         break;
       case "det":
       case "ocr": {
+        if (f.t === "det") ocrChip(null); // hình đã sang khung đi đường / tìm đồ: chip đọc chữ không còn đúng
         if (f.t === "ocr") {
           if (f.turn && f.turn !== cur.id) break;
           if (isCapturedFrame(f)) {
@@ -1498,7 +1517,7 @@ const session = {
         capture.end();
         stats.clear();
         stats.render();
-        showMode({ ...modeFrame, obstacle: false, ocr: false });
+        showMode({ ...modeFrame, obstacle: false, ocr: false, find: false });
         break;
       case "call_state":
         if (f.state === "active") replyAudioTurn = null;

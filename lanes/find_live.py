@@ -185,6 +185,18 @@ async def _guide(ws, box, session, command: str, guidance: Guidance) -> tuple[st
             await recovery.reset()
 
 
+def _debug_frame(ws, frame: bytes, target: str, boxes: list[Box]) -> None:
+    """Khung vừa dò + hộp tìm được cho trang giám sát (cùng dạng `det` của đi đường, mức 0, không phải cảnh báo)."""
+    debug = getattr(ws, "debug", None)
+    if debug is None:
+        return
+    w, h = ocr_live._jpeg_size(frame)
+    debug({"t": "det", "w": w, "h": h, "hazard": None, "sent": False,
+           "boxes": [{"kind": target, "score": round(b.score, 3), "level": 0,
+                      "box": [round(v, 4) for v in (b.x1, b.y1, b.x2, b.y2)]} for b in boxes],
+           protocol.DEBUG_JPEG: frame})
+
+
 async def _follow(ws, box, session, target: str, guidance: Guidance,
                   recovery: find_grounding.Recovery | None) -> tuple[str, str | None, str]:
     while not box.closed and not session.closed.is_set():
@@ -204,6 +216,7 @@ async def _follow(ws, box, session, target: str, guidance: Guidance,
                 detected = await recovery.update(frame, captured)
         if box.closed or session.closed.is_set() or time.monotonic() - captured > _MAX_FRAME_AGE_S:
             continue
+        _debug_frame(ws, frame, target, detected)
         guidance.observe(detected, captured)
         state = guidance.announcement(time.monotonic())
         if state == "near":

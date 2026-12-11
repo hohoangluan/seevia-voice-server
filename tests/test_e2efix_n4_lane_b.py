@@ -136,6 +136,56 @@ def test_dark_turn_and_capture_keep_the_earlier_usable_live_frame(monkeypatch):
     assert sent == ["cam", "end"]
 
 
+def _run_after_dark_turn(monkeypatch, frames, boxes):
+    """Ảnh lượt tối, rồi camera gửi `frames` = [(giây chờ, jpeg)]; đồng hồ giả. Trả (ảnh đã đọc, câu đã nói)."""
+    now, read, said, queue = [100.0], [], [], list(frames)
+
+    async def take(box, timeout):
+        if not queue:
+            now[0] += timeout
+            return None
+        wait, jpeg = queue.pop(0)
+        now[0] += wait
+        box.taken_at = box.taken_stream_since = now[0]
+        return jpeg
+
+    async def silence(*_):
+        pass
+
+    async def fake_speak(ws, text):
+        said.extend(text)
+
+    async def fake_read(ws, session, jpeg, mode, attempt_id):
+        read.append(jpeg)
+
+    # Chỉ đổi đồng hồ của làn đọc chữ; asyncio vẫn dùng đồng hồ thật.
+    monkeypatch.setattr(ocr_live, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr(ocr_live._Mailbox, "take", take)
+    monkeypatch.setattr(ocr_live, "speak_ws", fake_speak)
+    monkeypatch.setattr(ocr_live, "_speak_read", fake_read)
+    monkeypatch.setattr(text_align, "detector", lambda: SimpleNamespace(detect=lambda gray: boxes(gray)))
+    monkeypatch.setattr(text_align.Aligner, "step_gray", lambda *_: None)
+    session = LiveSession("tok", "n4-dark-turn", "ocr", {"fallback_jpeg": _jpeg(8)})
+    asyncio.run(ocr_live.run(LiveSocket(silence, silence), session))
+    return read, said
+
+
+def test_dark_turn_waits_for_the_camera_to_expose_again(monkeypatch):
+    """Đo trên kính 11/12: sau khi đổi độ phân giải, khung còn tối tới ~4 s."""
+    dark, bright = _jpeg(8, width=640), _jpeg(180, width=640)
+    frames = [(1.0, dark), (1.0, dark), (1.0, dark), (1.0, bright)]
+    read, _ = _run_after_dark_turn(monkeypatch, frames, lambda gray: [(1, 1, 30, 30)] if gray.mean() > 100 else [])
+    assert read == [bright]
+
+
+def test_dark_turn_then_bright_frames_without_text_does_not_say_too_dark(monkeypatch):
+    bright = _jpeg(180, width=640)
+    read, said = _run_after_dark_turn(monkeypatch, [(1.0, bright)] * 20, lambda gray: [])
+    assert read == []
+    assert ocr_live.NO_TEXT in said
+    assert image_quality.reject_reason("ocr", _jpeg(8)) not in said
+
+
 @pytest.mark.parametrize("failure", [llm.LLMError("model"), TimeoutError("mạng")])
 @pytest.mark.parametrize("one_shot", [False, True])
 def test_ocr_live_model_failure_says_retry_and_sends_end(monkeypatch, failure, one_shot):

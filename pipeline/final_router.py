@@ -333,33 +333,35 @@ async def _lane_a(ctx: TurnContext, d: Decision, text: str) -> Reply:
     if d.intent in general.VISION_INTENTS:
         # Câu hỏi vật cản cần góc nhìn mới nhất. Câu hỏi cảnh/chi tiết ưu tiên
         # ảnh lượt độ phân giải cao, rồi mới thử khung QVGA của phiên nav.
-        selected, reason = None, None
+        nav_frame, reason = None, None
         scene = d.intent in image_quality.SCENE_INTENTS
         if d.intent == "hazard":
-            selected, reason = await _fresh_nav_image(ctx, d.intent)
-            used_live = selected is not None
-        if selected is None and (entry := await ctx.image()) is not None:
+            nav_frame, reason = await _fresh_nav_image(ctx, d.intent)
+        if nav_frame is None and (entry := await ctx.image()) is not None:
             reason = await asyncio.to_thread(image_quality.reject_reason, d.intent, entry.jpeg)
             if reason is None:
-                selected = (entry.arrived_at, await asyncio.to_thread(entry.llm_jpeg))
-        if selected is None and scene and d.intent != "hazard":
-            selected, nav_reason = await _fresh_nav_image(ctx, d.intent)
-            used_live = selected is not None
+                image = await asyncio.to_thread(entry.llm_jpeg)
+                if ctx.capture is not None:
+                    ctx.capture.image = (entry.arrived_at, image)
+        if image is None and scene and d.intent != "hazard":
+            nav_frame, nav_reason = await _fresh_nav_image(ctx, d.intent)
             reason = reason or nav_reason
-        use_prior = d.intent != "hazard" and conversation.is_followup(d.followup) and bool(history)
-        if selected is not None:
-            image = selected[1]
+        used_live = nav_frame is not None
+        if nav_frame is not None:
+            image = nav_frame[1]
             if ctx.capture is not None:
-                ctx.capture.image = selected
-        elif reason is not None and (scene or not use_prior):
-            ctx.cancel_speculation()
-            usage.signal("image_rejected", image_quality.reason_code(reason))
-            return Reply(speech=[reason], intent=d.intent, lane="A", outcome="rejected_image", keeps_open=True)
-        elif not use_prior:
-            ctx.cancel_speculation()
-            return Reply(cues=["no_image"], intent=d.intent, lane="A")
-        elif ctx.capture is not None:
-            image = ctx.capture.book.latest_image()
+                ctx.capture.image = nav_frame
+        if image is None:
+            use_prior = d.intent != "hazard" and conversation.is_followup(d.followup) and bool(history)
+            if reason is not None and (scene or not use_prior):
+                ctx.cancel_speculation()
+                usage.signal("image_rejected", image_quality.reason_code(reason))
+                return Reply(speech=[reason], intent=d.intent, lane="A", outcome="rejected_image", keeps_open=True)
+            if not use_prior:
+                ctx.cancel_speculation()
+                return Reply(cues=["no_image"], intent=d.intent, lane="A")
+            if ctx.capture is not None:
+                image = ctx.capture.book.latest_image()
 
     if d.intent == "chat":
         # Thống kê tỷ lệ cần tra web: mẫu số = lượt chat đã tới bước quyết định này; chủ đề chỉ là nhãn.

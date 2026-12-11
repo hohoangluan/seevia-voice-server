@@ -15,7 +15,7 @@ from starlette.websockets import WebSocketDisconnect
 
 import config
 from lanes import ocr_live
-from live import find_grounding, protocol
+from live import find_grounding, find_vlm, find_vlm_recovery, protocol
 from live.find_detector import Box, Detector, unambiguous_box
 from live.session import sessions
 from models import llm
@@ -24,15 +24,16 @@ from services import llm_usage
 
 logger = logging.getLogger("blind_assist")
 
-_START = re.compile(r"^(?:(?:hãy |xin |làm ơn )?tìm|kiếm) (?:(?:giúp|giùm|cho|tôi|mình|em) )*")
+_START = re.compile(r"^(?:(?:hãy |xin |làm ơn )?tìm|kiếm)(?: (?:giúp|giùm|cho|tôi|mình|em))*(?: |$)")
 _CLASSIFIER = re.compile(r"^(?:cái|chiếc|cây|quả|con) ")
 _LOCATION = re.compile(r" (?:(?:đang |ở |để )?đâu|ở chỗ nào)(?: rồi)?$")
 _POSSESSIVE = re.compile(r" (?:của )?(?:tôi|mình|em)$")
 _END = re.compile(r" (?:với|nhé|đi|giúp (?:tôi|mình|em))$")
+_CUP_LABELS = "cup, drinking glass"
 _NAMES = {
     "chìa khóa": "key", "chìa khoá": "key", "chùm chìa khóa": "keyring with keys",
     "điện thoại": "cell phone", "ví": "wallet", "bóp": "wallet", "chai nước": "water bottle",
-    "chai": "bottle", "cốc": "cup", "ly": "cup", "tách": "cup", "chén": "bowl", "bát": "bowl",
+    "chai": "bottle", "cốc": _CUP_LABELS, "ly": _CUP_LABELS, "tách": "cup", "chén": "bowl", "bát": "bowl",
     "thìa": "spoon", "muỗng": "spoon", "nĩa": "fork", "kéo": "scissors",
     "sách": "book", "quyển sách": "book", "đồng hồ": "clock", "đồng hồ đeo tay": "wristwatch",
     "ghế": "chair", "kính": "eyeglasses", "kính mắt": "eyeglasses", "điều khiển": "remote control",
@@ -46,10 +47,9 @@ _MAX_FRAME_AGE_S = 0.35
 _TRACK_GAP_S = 0.6
 _STABLE_FRAMES = 3
 _NOT_FOUND = "Hết thời gian tìm đồ."
-_UNAVAILABLE = "Chưa thể tìm đồ lúc này."
 _NO_TARGET = "Bạn nói rõ tên đồ muốn tìm nhé."
 _LINES = {
-    "left": "Lệch trái.", "right": "Lệch phải.", "center": "Ở giữa phía trước.",
+    **find_vlm.DIRECTIONS,
     "closer": "Gần hơn rồi.", "near": "Ngay trước mặt, đưa tay ra.",
     "closer_left": "Gần hơn rồi, lệch trái.", "closer_right": "Gần hơn rồi, lệch phải.",
     "scan_left": "Chưa thấy, xoay đầu chậm sang trái.",
@@ -64,17 +64,26 @@ def _weights() -> tuple[Path, Path]:
 
 
 def available() -> bool:
-    return config.get("FIND_LIVE", "1") != "0" and all(path.is_file() for path in _weights())
+    return config.get("FIND_LIVE", "1") != "0" and (config.FIND_VLM or _has_detector())
+
+
+def _has_detector() -> bool:
+    return all(path.is_file() for path in _weights())
 
 
 def timeout_s() -> float:
     return min(45.0, max(30.0, float(config.get("FIND_LIVE_TIMEOUT_S", "40"))))
 
 
-async def target_prompt(command: str) -> str | None:
+def target_name(command: str) -> str:
     command = " ".join(unicodedata.normalize("NFC", command).casefold().split()).strip(" .?!,\"“”")
     name = _END.sub("", _START.sub("", command))
-    name = _CLASSIFIER.sub("", _POSSESSIVE.sub("", _LOCATION.sub("", name)))
+    name = _POSSESSIVE.sub("", _LOCATION.sub("", name))
+    return _CLASSIFIER.sub("", name + " ").strip()
+
+
+async def target_prompt(command: str) -> str | None:
+    name = target_name(command)
     if name in _NAMES:
         return _NAMES[name]
     if not name:
@@ -147,21 +156,18 @@ class Guidance:
             if 0.42 <= box.center_x <= 0.58 and 0.27 <= (box.y1 + box.y2) / 2 <= 0.73 and box.area >= 0.18:
                 state = "near"
             else:
-                if box.center_x < 0.40:
-                    state = "left"
-                elif box.center_x > 0.60:
-                    state = "right"
-                else:
-                    state = "center"
+                state = find_vlm.direction(box)
                 if box.area >= self.reference_area * 1.35:
                     state = "closer" if state == "center" else f"closer_{state}"
         if state != self.pending:
             self.pending, self.count = state, 0
         self.count += 1
 
-    def announcement(self, now: float) -> str | None:
+    def announcement(self, now: float, *, allow_scan: bool = True) -> str | None:
         state = self.pending
         if state is None or self.count < _STABLE_FRAMES or now - self.spoken_at < _SPEECH_GAP_S:
+            return None
+        if not allow_scan and state.startswith("scan_"):
             return None
         if state == self.last_said or (state.startswith("scan_") and (self.last_said or "").startswith("scan_")):
             return None
@@ -173,16 +179,28 @@ class Guidance:
 
 async def _guide(ws, box, session, command: str, guidance: Guidance) -> tuple[str, str | None, str]:
     await ws.send_text(protocol.cam("vga", _FPS, quality=12, mode="ocr"))
-    target = await target_prompt(command)
-    if target is None:
+    started = time.monotonic()
+    name = target_name(command)
+    if not name:
         return "uncertain", "FIND_NO_TARGET", _NO_TARGET
+    target = _NAMES.get(name)
+    if target is None and not config.FIND_VLM:
+        target = await target_prompt(command)
+        if target is None:
+            return "uncertain", "FIND_NO_TARGET", _NO_TARGET
     folder = find_grounding.model_folder()
-    recovery = find_grounding.Recovery(folder, target) if folder else None
+    recovery = find_grounding.Recovery(folder, target) if folder and target else None
+    fallback = (
+        find_vlm_recovery.Recovery(command, started, known=bool(target and _has_detector()))
+        if config.FIND_VLM else None
+    )
     try:
-        return await _follow(ws, box, session, target, guidance, recovery)
+        return await _follow(ws, box, session, target, guidance, recovery, fallback)
     finally:
         if recovery is not None:
             await recovery.reset()
+        if fallback is not None:
+            await fallback.reset()
 
 
 def _debug_frame(ws, frame: bytes, target: str, boxes: list[Box]) -> None:
@@ -197,32 +215,58 @@ def _debug_frame(ws, frame: bytes, target: str, boxes: list[Box]) -> None:
            protocol.DEBUG_JPEG: frame})
 
 
-async def _follow(ws, box, session, target: str, guidance: Guidance,
-                  recovery: find_grounding.Recovery | None) -> tuple[str, str | None, str]:
+async def _follow(ws, box, session, target: str | None, guidance: Guidance,
+                  recovery: find_grounding.Recovery | None,
+                  fallback: find_vlm_recovery.Recovery | None = None) -> tuple[str, str | None, str]:
+    use_detector = target is not None and _has_detector()
     while not box.closed and not session.closed.is_set():
         frame = await box.take(0.2)
         if frame is None or box.closed or session.closed.is_set():
             continue
         captured = box.taken_at
-        try:
-            detected = await asyncio.to_thread(detect, frame, target, captured)
-        except Exception as exc:
-            logger.warning("Bộ dò tìm đồ gặp lỗi %s", type(exc).__name__)
-            return "technical_error", "FIND_ERROR", _UNAVAILABLE
+        detected = []
+        if use_detector:
+            try:
+                detected = await asyncio.to_thread(detect, frame, target, captured)
+            except Exception as exc:
+                logger.warning("Bộ dò tìm đồ gặp lỗi %s", type(exc).__name__)
+                if fallback is None:
+                    return "technical_error", "FIND_ERROR", find_vlm.UNAVAILABLE
+                use_detector = False
+                fallback.next_probe = captured
         if recovery is not None:
             if detected:
                 await recovery.reset()
             elif guidance.misses >= _STABLE_FRAMES or recovery.track is not None or recovery.task is not None:
                 detected = await recovery.update(frame, captured)
+        if time.monotonic() - captured > _MAX_FRAME_AGE_S:
+            continue
+        if fallback is not None:
+            native = unambiguous_box(detected)
+            confirmed = (native is not None and guidance.box is not None
+                         and native.iou(guidance.box) >= 0.25 and guidance.count >= _STABLE_FRAMES)
+            tracked = await fallback.update(frame, captured, confirmed=confirmed)
+            if tracked is not None:
+                matches = [candidate for candidate in detected if candidate.iou(tracked) >= 0.25]
+                if matches:
+                    await fallback.reset()
+                    detected = matches
+                else:
+                    detected = [tracked]
         if box.closed or session.closed.is_set() or time.monotonic() - captured > _MAX_FRAME_AGE_S:
             continue
-        _debug_frame(ws, frame, target, detected)
+        _debug_frame(ws, frame, target or "find", detected)
         guidance.observe(detected, captured)
-        state = guidance.announcement(time.monotonic())
+        now = time.monotonic()
+        state = guidance.announcement(now, allow_scan=fallback is None)
         if state == "near":
             return "success", None, _LINES[state]
         if state is not None:
             await ocr_live.speak_ws(ws, [_LINES[state]])
+        elif fallback is not None and fallback.hint and not detected and now - guidance.spoken_at >= _SPEECH_GAP_S:
+            line, fallback.hint = fallback.hint, None
+            guidance.spoken_at, guidance.last_said = now, None
+            await ocr_live.speak_ws(ws, [line])
     return "cancelled", "live_closed", ""
 
 
@@ -240,7 +284,7 @@ async def run(ws, session, command: str) -> None:
             await asyncio.sleep(max(0, _SPEECH_GAP_S + guidance.spoken_at - time.monotonic()))
         except (ImportError, OSError, RuntimeError, ValueError) as exc:
             logger.warning("Tìm đồ live gặp lỗi %s", type(exc).__name__)
-            result = "technical_error", "FIND_ERROR", _UNAVAILABLE
+            result = "technical_error", "FIND_ERROR", find_vlm.UNAVAILABLE
         if not box.closed and not session.closed.is_set():
             outcome, code, line = result
             if line:

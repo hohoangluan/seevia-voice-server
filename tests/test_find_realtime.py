@@ -3,13 +3,14 @@
 import asyncio
 import queue
 import threading
+import time
 from types import SimpleNamespace
 
 import pytest
 
 import config
 from lanes import find_live, ocr_live
-from live import device_session, find_grounding, protocol
+from live import device_session, find_grounding, find_vlm, protocol
 from live.find_detector import Box
 from live.session import sessions
 from models import clef, llm
@@ -102,20 +103,31 @@ def test_vietnamese_targets_preserve_distinguishing_words(monkeypatch):
     monkeypatch.setattr(llm, "complete", complete)
     assert asyncio.run(find_live.target_prompt("Tìm chìa khoá")) == "key"
     assert asyncio.run(find_live.target_prompt("Điện thoại tôi đâu?")) == "cell phone"
+    assert asyncio.run(find_live.target_prompt("Tìm cái cốc")) == "cup, drinking glass"
+    assert asyncio.run(find_live.target_prompt("Tìm cái ly")) == "cup, drinking glass"
+    assert asyncio.run(find_live.target_prompt("Tìm giúp tôi cái")) is None
     assert prompts == []
     assert asyncio.run(find_live.target_prompt("Tìm hộp kính màu đỏ")) == "red spectacles case"
     assert "hộp kính màu đỏ" in str(prompts)
 
 
-@pytest.mark.parametrize(("single_shot", "ready"), [(True, True), (False, False)])
-def test_find_preserves_one_shot_without_live(single_shot, ready, monkeypatch):
-    async def old_find(ctx, decision, text):
-        return text
+def test_find_without_live_support_reports_unavailable(monkeypatch):
+    monkeypatch.setattr(find_live, "available", lambda: False)
+    ctx = final_router.TurnContext("find-test", "turn", None, None)
+    reply = asyncio.run(final_router._lane_b(ctx, Decision("find"), "Tìm cái cốc"))
+    assert (reply.lane, reply.live, reply.error_code) == ("B", None, "FIND_UNAVAILABLE")
+    assert reply.speech == [find_vlm.UNAVAILABLE]
 
-    monkeypatch.setattr(find_live, "available", lambda: ready)
-    monkeypatch.setattr(final_router, "_lane_a", old_find)
-    ctx = SimpleNamespace(single_shot=single_shot)
-    assert asyncio.run(final_router._lane_b(ctx, Decision("find"), "Tìm cái cốc")) == "Tìm cái cốc"
+
+def test_vlm_can_open_camera_without_local_weights(monkeypatch):
+    monkeypatch.setattr(find_live, "_has_detector", lambda: False)
+    monkeypatch.setenv("FIND_LIVE", "1")
+    monkeypatch.setattr(config, "FIND_VLM", False)
+    assert not find_live.available()
+    monkeypatch.setattr(config, "FIND_VLM", True)
+    assert find_live.available()
+    monkeypatch.setenv("FIND_LIVE", "0")
+    assert not find_live.available()
 
 
 @pytest.fixture
@@ -124,6 +136,7 @@ def live_find(world, monkeypatch):
     recognizer.text = "TÌM CHÌA KHOÁ"
     labels["tìm chìa khoá"] = clef.ClefResult("find", 0.98)
     monkeypatch.setattr(find_live, "available", lambda: True)
+    monkeypatch.setattr(config, "FIND_VLM", False)
     monkeypatch.setattr(config, "LIVE_MAX_FPS", 0)
     spoken = []
 
@@ -163,6 +176,39 @@ def test_websocket_find_near_then_end(live_find, monkeypatch):
         assert ws.receive_json()["t"] == "end"
         _sync(ws)
         assert sessions.active("find-live-test") is None
+    assert spoken == ["Ngay trước mặt, đưa tay ra."]
+
+
+def test_websocket_unknown_description_gets_guidance_without_translation(live_find, monkeypatch):
+    import cv2
+    import numpy as np
+
+    rec, labels, spoken = live_find
+    rec.text = "TÌM VÍ MÀU NÂU"
+    labels["tìm ví màu nâu"] = clef.ClefResult("find", 0.98)
+    monkeypatch.setattr(config, "FIND_VLM", True)
+    monkeypatch.setattr(find_live, "timeout_s", lambda: 2.0)
+    called = []
+
+    async def locate(frame, command):
+        called.append(command.lower())
+        return find_vlm.Location(_box(scale=0.5))
+
+    async def unexpected(*args, **kwargs):
+        pytest.fail("Tên lạ phải vào thẳng VLM ảnh")
+
+    monkeypatch.setattr(find_vlm, "locate", locate)
+    monkeypatch.setattr(find_live, "target_prompt", unexpected)
+    frame = np.random.default_rng(3).integers(40, 180, size=(180, 240), dtype=np.uint8)
+    jpeg = cv2.imencode(".jpg", frame)[1].tobytes()
+    with client.websocket_connect("/v2/session") as ws:
+        _start(ws)
+        for _ in range(10):
+            ws.send_bytes(b"\x04" + jpeg)
+            time.sleep(0.06)
+        assert ws.receive_bytes() == b"\x02audio"
+        assert ws.receive_json()["t"] == "end"
+    assert called == ["tìm ví màu nâu"]
     assert spoken == ["Ngay trước mặt, đưa tay ra."]
 
 

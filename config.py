@@ -512,6 +512,7 @@ SPECULATIVE_FINAL = get("SPECULATIVE_FINAL", "1") != "0"
 # VAD Silero (pipeline/vad.py, Task 2b): cắt im lặng, chốt sớm khi hết câu, no_speech
 # ngay khi cả lượt không có tiếng. Tắt: VAD_ENABLED=0.
 VAD_ENABLED = get("VAD_ENABLED", "1") != "0"
+BUTTON_STOP_MAX_MS = int(get("BUTTON_STOP_MAX_MS", "800"))
 VAD_MODEL_PATH = get("VAD_MODEL_PATH", "./models/vad/silero_vad.onnx")
 VAD_END_SILENCE_S = float(get("VAD_END_SILENCE_S", "0.35"))
 VAD_THRESHOLD = float(get("VAD_THRESHOLD", "0.5"))

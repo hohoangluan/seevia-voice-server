@@ -105,7 +105,7 @@ Text sai JSON/thiếu `t`/loại lạ, binary rỗng/loại lạ -> `{"t":"error
 **Mọi khung text server gửi cho kính (không bật `debug`) ngắn hơn 1536 byte** ở đường lượt lệnh; trường lạ thì kính bỏ qua.
 
 **Lượt không nghe ra tiếng nói**: `reply` có `cues:["no_speech"]`, `audio:null`, `stt:""`, rồi `reply_end`; không có khối `0x02` nào. Kính
-phải phát clip `no_speech` từ flash. Đây không phải lỗi giao thức. (Bấm không nói khi đang phát nhạc/chỉ đường thì là "dừng", mục 5.)
+phải phát clip `no_speech` từ flash. Xem mục 5 về cách bấm nhanh để dừng.
 
 Kính có `cue_version` thấp hơn server: `reply.cues` là `[]` và cue được **đọc thành tiếng** trong audio (kính cũ vẫn nghe đủ).
 
@@ -156,7 +156,9 @@ Với lệnh có tác dụng phụ (gọi điện, khẩn cấp, gửi chỉ đ�
    thường; người dùng trả lời bằng **lượt kế tiếp** ("đúng", "có", "không", "thôi"...).
    Chỉ câu ngắn (<= 3 từ, toàn từ đồng ý/từ chối) mới tính; câu khác bị coi là lượt mới. Hết hạn sau 30 s. Câu trả lời cho một câu hỏi
    thiếu thông tin ("Bạn muốn đi đâu?", hạn 60 s) cũng được hỏi xác nhận lại trước khi chạy.
-5. **Bấm nút không nói** khi đang phát nhạc hoặc đang chỉ đường = "dừng" (dừng nhạc / dừng chỉ đường, kèm `end` nếu nav live đang chạy).
+5. **Bấm nút không nói** khi đang phát nhạc, chỉ đường hoặc cảnh báo vật cản: chỉ dừng nếu
+   `t_release_ms - t_press_ms < BUTTON_STOP_MAX_MS` (mặc định 800 ms). Thiếu mốc thì dùng độ dài audio đã nhận.
+   Giữ nút lâu hơn mà không nghe ra lời thì trả `no_speech` và giữ hoạt động đang chạy.
    Bấm rồi nói thì lượt được phân loại bình thường.
 
 ## 6. Live: OCR và chỉ đường (nav)

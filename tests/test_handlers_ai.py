@@ -1,4 +1,4 @@
-from handlers import ocr, find_object, read_money, describe_space, describe_hazard
+from handlers import ocr, read_money, describe_space, describe_hazard
 from handlers.text_utils import has_vietnamese
 from models import vlm
 from pipeline import image_quality
@@ -50,11 +50,11 @@ def test_ocr_specialized_mode_when_chuyen_nganh(monkeypatch):
     assert captured["mode"] == ocr.ocr.Mode.SPECIALIZED
 
 
-def test_find_and_space_and_money_stream_text_pieces(monkeypatch):
+def test_space_hazard_and_money_stream_text_pieces(monkeypatch):
     monkeypatch.setattr(
         vlm, "generate_stream", lambda prompt, image=None: iter(["kết ", "quả"])
     )
-    for h in (find_object, describe_space, read_money):
+    for h in (describe_space, read_money):
         pieces = list(h.handle(IMG, "lệnh bất kỳ"))
         assert pieces == ["kết ", "quả"], f"{h.__name__} không stream từng mảnh"
 

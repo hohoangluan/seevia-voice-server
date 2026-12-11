@@ -35,28 +35,34 @@ def unambiguous_box(boxes: list[Box]) -> Box | None:
     return best
 
 
+def prompt_labels(target: str) -> list[str]:
+    return [label.strip() for label in target.split(",")]
+
+
 class Detector:
     """Một model dùng lại cho nhiều prompt. Bên gọi tuần tự hoá set_classes + predict."""
 
-    def __init__(self, weights: Path, text_weights: Path | None = None, *, size: int = 640) -> None:
+    def __init__(self, weights: Path, text_weights: Path | None = None, *,
+                 size: int = 640, device: str = "cuda:0") -> None:
         if not weights.is_file() or (text_weights is not None and not text_weights.is_file()):
             raise FileNotFoundError("Thiếu bộ trọng số tìm đồ")
         import torch
         from ultralytics import YOLOE, YOLOWorld
 
-        if not torch.cuda.is_available():
+        self.device = torch.device(device)
+        if self.device.type == "cuda" and not torch.cuda.is_available():
             raise RuntimeError("Tìm đồ realtime cần GPU CUDA")
         from ultralytics.data.augment import LetterBox
 
         self.target = None
-        self.device = torch.device("cuda:0")
         self.letterbox = LetterBox(new_shape=(size, size), auto=True, stride=32)
         self.world = text_weights is None
         if self.world:
             model = YOLOWorld(str(weights)).model
         else:
             model = YOLOE(str(weights)).model
-        self.model = model.to(self.device).eval().fuse(verbose=False).half()
+        self.model = model.to(self.device).eval().fuse(verbose=False)
+        self.model = self.model.half() if self.device.type == "cuda" else self.model.float()
         if text_weights is not None:
             from ultralytics.nn.text_model import MobileCLIPTS
 
@@ -67,12 +73,14 @@ class Detector:
             return
         import torch
 
+        labels = prompt_labels(target)
         with torch.inference_mode():
             if self.world:
-                self.model.set_classes([target], cache_clip_model=True)
+                self.model.set_classes(labels, cache_clip_model=True)
             else:
-                embeddings = self.model.get_text_pe([target], cache_clip_model=True)
-                self.model.set_classes([target], embeddings)
+                embeddings = self.model.get_text_pe(labels, cache_clip_model=True)
+                self.model.set_classes(labels, embeddings)
+        self.num_classes = len(labels)
         self.target = target
 
     def detect(self, jpeg: bytes, target: str, confidence: float) -> list[Box]:
@@ -92,12 +100,13 @@ class Detector:
         # Dùng cùng nn.Module khi đổi prompt. Predictor mặc định giữ một bản sao model riêng.
         with torch.inference_mode():
             self.set_target(target)
-            tensor = torch.from_numpy(rgb).to(self.device).half().unsqueeze(0) / 255.0
+            dtype = next(self.model.parameters()).dtype
+            tensor = torch.from_numpy(rgb).to(device=self.device, dtype=dtype).unsqueeze(0) / 255.0
             prediction = self.model(tensor)
             # YOLOE segment trả ((prediction, prototypes), features). Chỉ dùng hộp.
             if not self.world:
                 prediction = prediction[0][0]
-            det = nms.non_max_suppression(prediction, confidence, nc=1, max_det=8,
+            det = nms.non_max_suppression(prediction, confidence, nc=self.num_classes, max_det=8,
                                           end2end=getattr(self.model, "end2end", False))[0]
             det[:, :4] = ops.scale_boxes(image.shape[:2], det[:, :4], (h, w))
             det[:, [0, 2]] /= w

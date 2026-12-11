@@ -55,11 +55,10 @@ NOT_MEASURED: dict[str, str] = {
 # Mỗi lần kích hoạt là một việc riêng, không bao giờ ghép vào tác vụ trước (spec §6.12).
 INDEPENDENT = frozenset({"emergency_call"})
 # Câu ĐẦU của lời đáp làn A có ảnh nói "không thấy / không đọc được" -> lượt `failed` (câu đã gợi ý chụp lại nên tác
-# vụ còn mở). Tìm đồ: "không thấy <vật>" là không tìm ra. Hỏi ảnh / mô tả / vật cản: chỉ khi ảnh không đủ để trả lời
+# vụ còn mở). Hỏi ảnh / mô tả / vật cản: chỉ khi ảnh không đủ để trả lời
 # ("không thấy rõ", "không đọc được"); "không thấy vật cản / không thấy ai" là một câu trả lời thật, vẫn `success`.
-_NOT_FOUND = re.compile(r"^(?:tôi |mình )?(?:không|chưa) (?:nhìn )?thấy")
 _UNREADABLE = re.compile(r"^(?:tôi |mình )?(?:không|chưa) (?:thể )?(?:nhìn|thấy|đọc|xác định)(?: được)?(?: rõ| được)")
-_JUDGED = {"find": (_NOT_FOUND, "NOT_FOUND"), "ask": (_UNREADABLE, "UNREADABLE"),
+_JUDGED = {"ask": (_UNREADABLE, "UNREADABLE"),
            "space": (_UNREADABLE, "UNREADABLE"), "hazard": (_UNREADABLE, "UNREADABLE")}
 JUDGED_INTENTS = frozenset(_JUDGED)
 # Lượt chờ `played` tối đa trước khi biết độ dài audio (chặn trên; `audio_sent` thu hẹp lại).

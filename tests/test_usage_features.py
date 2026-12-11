@@ -204,19 +204,16 @@ def test_chat_needs_web_rate_inputs(monkeypatch, events):
     assert "thời tiết" not in json.dumps(events, ensure_ascii=False)
 
 
-# ── tìm đồ / mô tả / hỏi ảnh / hỏi vật cản ──────────────────────────────────────────────────
+# ── mô tả / hỏi ảnh / hỏi vật cản ──────────────────────────────────────────────────
 
 @pytest.mark.parametrize("intent,first,status,code", [
-    ("find", "Tôi không thấy rõ chìa khoá, vui lòng chụp lại gần hơn.", "failed", "NOT_FOUND"),
-    ("find", "Không thấy cái ví trong ảnh.", "failed", "NOT_FOUND"),
-    ("find", "Chìa khoá ở bên trái, cách khoảng một bước.", "success", None),
     ("ask", "Không đọc được ngày, chữ bị mờ.", "failed", "UNREADABLE"),
     ("ask", "Không thấy ai trước mặt bạn.", "success", None),  # một câu trả lời thật, không phải ảnh hỏng
     ("space", "Tôi không nhìn rõ, ảnh quá tối.", "failed", "UNREADABLE"),
     ("hazard", "Không thấy vật cản phía trước, đường thông.", "success", None),
     ("hazard", "Không nhìn rõ phía trước, ảnh bị mờ.", "failed", "UNREADABLE"),
 ])
-def test_find_not_found_is_failed(monkeypatch, events, intent, first, status, code):
+def test_unreadable_image_is_failed(monkeypatch, events, intent, first, status, code):
     async def fake_answer(intent_, text, image=None, search=None, search_failed=False, *, history=None):
         yield first + "\n"
         yield "Câu sau."
@@ -232,7 +229,7 @@ def test_find_not_found_is_failed(monkeypatch, events, intent, first, status, co
 
 
 def test_judge_only_reads_first_sentence():
-    assert usage_turn.judge("find", "Chìa khoá ở bên trái. Không thấy cái ví.") is None
+    assert usage_turn.judge("ask", "Có chìa khoá bên trái. Không nhìn rõ cái ví.") is None
     assert usage_turn.judge("chat", "Không thấy.") is None  # chat không chấm
 
 

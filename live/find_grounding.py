@@ -9,7 +9,7 @@ import time
 from functools import lru_cache
 
 import config
-from live.find_detector import Box, unambiguous_box
+from live.find_detector import Box, prompt_labels, unambiguous_box
 
 _VERIFY_S = 1.4
 _MAX_GROUND_AGE_S = 0.75
@@ -26,18 +26,20 @@ def model_folder() -> Path | None:
 
 
 class Grounder:
-    def __init__(self, folder: Path) -> None:
+    def __init__(self, folder: Path, *, device: str = "cuda:0") -> None:
         import torch
         from transformers import AutoModelForZeroShotObjectDetection, AutoProcessor
 
-        if not torch.cuda.is_available():
+        self.device = torch.device(device)
+        if self.device.type == "cuda" and not torch.cuda.is_available():
             raise RuntimeError("Dò lại đồ cần GPU CUDA")
+        self.dtype = torch.float16 if self.device.type == "cuda" else torch.float32
         self.processor = AutoProcessor.from_pretrained(folder, local_files_only=True)
         self.model = AutoModelForZeroShotObjectDetection.from_pretrained(
-            folder, local_files_only=True, dtype=torch.float16,
-        ).to("cuda:0").eval()
+            folder, local_files_only=True, dtype=self.dtype,
+        ).to(self.device).eval()
 
-    def detect(self, jpeg: bytes, target: str) -> list[Box]:
+    def detect(self, jpeg: bytes, target: str, confidence: float = 0.50) -> list[Box]:
         from PIL import Image, UnidentifiedImageError
         import torch
 
@@ -47,13 +49,13 @@ class Grounder:
         except (UnidentifiedImageError, OSError):
             return []
         w, h = image.size
-        label = "metal house key" if target == "key" else target
-        inputs = self.processor(images=image, text=label + ".", return_tensors="pt",
-                                size={"shortest_edge": 384, "longest_edge": 640}).to("cuda:0", torch.float16)
+        labels = ["metal house key"] if target == "key" else prompt_labels(target)
+        inputs = self.processor(images=image, text=labels, return_tensors="pt",
+                                size={"shortest_edge": 384, "longest_edge": 640}).to(self.device, self.dtype)
         with torch.inference_mode():
             predictions = self.model(**inputs)
             output = self.processor.post_process_grounded_object_detection(
-                predictions, inputs.input_ids, threshold=0.50, text_threshold=0.22, target_sizes=[(h, w)],
+                predictions, inputs.input_ids, threshold=confidence, text_threshold=0.22, target_sizes=[(h, w)],
             )[0]
         return [Box(max(0, x1 / w), max(0, y1 / h), min(1, x2 / w), min(1, y2 / h), score)
                 for (x1, y1, x2, y2), score in zip(output["boxes"].tolist(), output["scores"].tolist())

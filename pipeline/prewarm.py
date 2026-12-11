@@ -58,6 +58,8 @@ class Prewarmer:
         await llm.prewarm(general.prefix_messages(intent, image))
 
     def on_guess(self, intent: str, mode: str, source: str) -> None:
+        if intent == "find":
+            return
         lane = Decision(intent, mode).lane
         key = f"{lane}:{intent if lane == 'A' else ''}"
         if key in self._done:
@@ -70,7 +72,7 @@ class Prewarmer:
             if self.live_ok:
                 self.session("ocr")
                 self.assess_buffer()
-        elif lane == "B" and intent in ("money", "find"):
+        elif lane == "B" and intent == "money":
             self._spawn(self._warm_llm_vision(intent))
         elif lane == "C" and intent == "alert_on":
             if self.live_ok:

@@ -12,14 +12,14 @@ import time
 from collections.abc import AsyncIterator
 
 import config
-from handlers import ask_image, chat, describe_hazard, find_object, read_money
+from handlers import ask_image, chat, describe_hazard, read_money
 from lanes import chat_guard, repeat_guard
 from models import llm
 from pipeline.speech import clean_model_stream
 
 logger = logging.getLogger("blind_assist")
 
-VISION_INTENTS = frozenset({"space", "ask", "hazard", "find", "money"})
+VISION_INTENTS = frozenset({"space", "ask", "hazard", "money"})
 
 _VISION_SYSTEM = (
     "Bạn hỗ trợ người khiếm thị qua camera gắn trên kính. Câu trả lời sẽ được "
@@ -55,14 +55,12 @@ _CHAT_REFERENCE = re.compile(
 )
 
 
-def _vision_task(intent: str, text: str) -> str:
-    if intent in ("space", "ask"):
-        return ask_image._PROMPT
+def _vision_task(intent: str) -> str:
     if intent == "hazard":
         return describe_hazard._PROMPT
     if intent == "money":
         return read_money._PROMPT
-    return find_object._PROMPT.format(command_text=text)
+    return ask_image._PROMPT
 
 
 def _chat_system(search_failed: bool = False) -> str:
@@ -85,7 +83,7 @@ def messages(intent: str, text: str, image: bytes | None = None,
     history = history or []
     if intent in VISION_INTENTS and (image is not None or history):
         system = _VISION_SYSTEM
-        task = _vision_task(intent, text)
+        task = _vision_task(intent)
         if history:
             if image is not None:
                 system += " Chỉ dùng mô tả ảnh trước trong lịch sử để hiểu câu hỏi. Kiểm tra chi tiết trên ảnh được gửi kèm."

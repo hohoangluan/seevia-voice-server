@@ -20,12 +20,23 @@ if TYPE_CHECKING:
     from live.device_session import DeviceSession
 
 OFF_ROUTE = "Bạn đang đi lệch, đang tìm đường mới."
+LOCATING = "Đang chờ vị trí từ điện thoại."
 WAIT_FOR_GPS = "Chưa nhận được vị trí chính xác từ điện thoại."
 GPS_LOST = "Đã mất vị trí điện thoại. Dẫn đường đã dừng."
 NO_ROUTE = "Chưa tìm được đường đi bộ tới điểm đến."
 ARRIVED = "Đã tới nơi."
 STOPPED = "Đã dừng dẫn đường."
-STATIC_SPEECH = (OFF_ROUTE, WAIT_FOR_GPS, GPS_LOST, NO_ROUTE, ARRIVED, STOPPED)
+_LOCATION_ERRORS = {
+    "CURRENT_LOCATION_UNAVAILABLE": "Điện thoại chưa lấy được vị trí.",
+    "LOCATION_PERMISSION_DENIED": "Ứng dụng chưa được cấp quyền vị trí.",
+    "GLASSES_DEVICE_NOT_LINKED": "Kính chưa ghép với tài khoản.",
+    "DELIVERY_FAILED": "Chưa liên lạc được với ứng dụng trên điện thoại.",
+    "COMMAND_EXPIRED": "Điện thoại nhận yêu cầu vị trí quá muộn.",
+}
+STATIC_SPEECH = (OFF_ROUTE, LOCATING, WAIT_FOR_GPS, GPS_LOST, NO_ROUTE, ARRIVED, STOPPED,
+                 *_LOCATION_ERRORS.values())
+_LOCATION_NOTICE_S = 10
+_FIRST_FIX_TIMEOUT_S = 22
 _MAX_ACCURACY_M = 20
 logger = logging.getLogger("blind_assist")
 
@@ -85,16 +96,20 @@ class WalkingNavigation:
         self.status = status
         self.owner.emit_mode()
 
-    def _say(self, text: str, *, done: asyncio.Event | None = None, expires: bool = False) -> bool:
+    def _say(self, text: str, *, done: asyncio.Event | None = None, expires: bool = False,
+             locating: bool = False) -> bool:
+        epoch = self._cue_epoch
+
+        def current() -> bool:
+            return (self.owner.walking is self and epoch == self._cue_epoch
+                    and (not locating or self.active and self._last_fix is None))
+
+        line = OutboxLine(text, current, time.monotonic() + 10 if expires else None, done)
         live = sessions.active(self.owner.device)
         if live is not None and live.mode == "nav":
-            epoch = self._cue_epoch
-            live.outbox.put(OutboxLine(
-                text, lambda: self.owner.walking is self and epoch == self._cue_epoch,
-                time.monotonic() + 10 if expires else None, done,
-            ))
+            live.outbox.put(line)
             return True
-        self.owner._enqueue_result(f"{self.id}.{self._cue_epoch}.{time.monotonic_ns()}", text)
+        self.owner._enqueue_result(f"{self.id}.{epoch}.{time.monotonic_ns()}", text, valid=line.valid)
         return False
 
     async def _finish(self, status: str, text: str) -> None:
@@ -107,11 +122,10 @@ class WalkingNavigation:
             try:
                 await asyncio.wait_for(done.wait(), timeout=25)
             except TimeoutError:
-                self.owner._enqueue_result(f"{self.id}.final", text)
+                self._cue_epoch += 1  # bỏ bản còn xếp hàng live trước khi đọc lại
+                self.owner._enqueue_result(f"{self.id}.final", text, valid=lambda: self.owner.walking is self)
 
     async def _first_fix(self) -> LocationFix | None:
-        from handlers.result_speech import error_speech
-
         loop = asyncio.get_running_loop()
         failed = loop.create_future()
 
@@ -119,22 +133,29 @@ class WalkingNavigation:
             def notify() -> None:
                 if not failed.done() and result.get("request_state") in {"failed", "timed_out"}:
                     code = (result.get("error") or {}).get("code")
-                    failed.set_result(error_speech(code) if code in {
-                        "CURRENT_LOCATION_UNAVAILABLE", "LOCATION_PERMISSION_DENIED",
-                        "GLASSES_DEVICE_NOT_LINKED", "DELIVERY_FAILED", "COMMAND_EXPIRED",
-                    } else WAIT_FOR_GPS)
+                    failed.set_result(_LOCATION_ERRORS.get(code, WAIT_FOR_GPS))
             loop.call_soon_threadsafe(notify)
+
+        async def announce_wait() -> None:
+            await asyncio.sleep(_LOCATION_NOTICE_S)
+            if self._last_fix is None and not failed.done():
+                self._say(LOCATING, expires=True, locating=True)
 
         request_id = str(self.id)
         action_callbacks.register(request_id, "navigation_start", terminal)
-        await asyncio.to_thread(visioncare_client.call_service_api, "api/v1/service/navigation/start", {
-            "request_id": request_id, "provider": "self", "destination": {"address": self.query},
-        })
+        notice = asyncio.create_task(announce_wait())
         first = asyncio.create_task(self._inbox.get())
         try:
-            await asyncio.wait((first, failed), timeout=22, return_when=asyncio.FIRST_COMPLETED)
+            try:
+                async with asyncio.timeout(_FIRST_FIX_TIMEOUT_S):
+                    await asyncio.to_thread(visioncare_client.call_service_api, "api/v1/service/navigation/start", {
+                        "request_id": request_id, "provider": "self", "destination": {"address": self.query},
+                    })
+                    await asyncio.wait((first, failed), return_when=asyncio.FIRST_COMPLETED)
+            except TimeoutError:
+                pass
             if failed.done():
-                await self._finish("unavailable", failed.result() or WAIT_FOR_GPS)
+                await self._finish("unavailable", failed.result())
                 return None
             if first.done():
                 return first.result()
@@ -143,6 +164,8 @@ class WalkingNavigation:
         finally:
             failed.cancel()
             first.cancel()
+            notice.cancel()
+            await asyncio.gather(first, notice, return_exceptions=True)
 
     async def _destination(self, origin: walking_route.Point) -> poi.Place | None:
         if self.place is not None:
@@ -237,8 +260,9 @@ class WalkingNavigation:
                 return
             async with httpx.AsyncClient(timeout=2.0, trust_env=False) as client:
                 await self._follow(client, fix)
-        except visioncare_client.VisionCareAPIError:
-            await self._finish("unavailable", "Chưa kết nối được với điện thoại để lấy vị trí.")
+        except visioncare_client.VisionCareAPIError as exc:
+            reason = _LOCATION_ERRORS.get(visioncare_client.error_code(exc), _LOCATION_ERRORS["DELIVERY_FAILED"])
+            await self._finish("unavailable", reason)
         except walking_route.RouteUnavailable:
             await self._finish("unavailable", NO_ROUTE)
         except Exception:

@@ -31,6 +31,17 @@ def test_short_stop_uses_the_active_mode(text, mode, expected):
     assert (decision.intent, decision.source) == (expected, "keyword-stop")
 
 
+@pytest.mark.parametrize(("text", "intent"), [
+    ("Tin nhắn", "message_read"), ("Bật cảnh báo", "alert_on"), ("Mấy giờ", "chat"),
+])
+def test_clear_short_command_survives_without_model(monkeypatch, text, intent):
+    async def unavailable(*args):
+        return None
+
+    monkeypatch.setattr(intent_early.classifier, "classify", unavailable)
+    assert asyncio.run(EarlyIntent().decide(text)).intent == intent
+
+
 def test_low_confidence_switch_does_not_overrule_visual_keyword(monkeypatch):
     async def classify(*args):
         return ClefResult("alert_on", config.ALERT_MIN_CONF - 0.01, go_action="start")

@@ -143,11 +143,15 @@ def test_confirmed_guess_goes_through_normal_readback(monkeypatch):
     pending_action.cancel(DEV, "test")
 
 
-def test_act_runs_a_stop_command_directly(monkeypatch):
+def test_guessed_stop_waits_for_confirmation(monkeypatch):
     ran = []
     monkeypatch.setitem(phone.HANDLERS, "nav_stop", lambda image, text, params=None: iter(ran.append("stop") or ["Đã dừng chỉ đường."]))
     reply = _route("nhưng lộ trình này", Suggestion("act", "nav_stop", 0.9))
     assert reply.intent == "nav_stop" and reply.lane == "D"
+    assert reply.reprompt == ["confirm"] and not ran
+
+    ctx = final_router.TurnContext(DEV, "t2", None, None)
+    reply = asyncio.run(final_router.route(ctx, Decision("chat"), "Đúng"))
     assert "".join(reply.speech) == "Đã dừng chỉ đường." and ran == ["stop"]
 
 

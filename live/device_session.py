@@ -152,7 +152,7 @@ class DeviceSession:
         # câu của outbox nav live, cue đọc thay clip) giữ khoá này trọn câu rồi mới tới câu sau (FIFO).
         # Khung JSON (hazard/cue/end/pong...) không qua khoá: hazard vẫn tới ngay giữa hai khối audio.
         self._audio_lock = asyncio.Lock()
-        self._results: collections.deque[tuple[str, str]] = collections.deque()
+        self._results: collections.deque[tuple[str, str, Callable[[], bool] | None]] = collections.deque()
         self._result_task: asyncio.Task | None = None
         # Tin nhắn tới (C7): KHÔNG bị `_cancel_work` xoá (bấm nút không được làm mất tin); chỉ đọc khi kính rảnh.
         self._nav_suspended = False  # OCR live đã thay nav live: dựng lại nav khi OCR xong
@@ -234,6 +234,9 @@ class DeviceSession:
         """Móc của `device_ctx.announce`: gọi từ thread TTS, chuyển về event loop."""
         spoken = self._spoken.get(turn)
         if spoken is not None:
+            active = self._turn
+            if not spoken and active is not None and active.id == turn and active.marks is not None:
+                active.marks.mark("first_tts_text", first_only=True)
             spoken.append(text)  # append là nguyên tử, và xảy ra trước khi khối audio của câu tới loop
         self._evloop.call_soon_threadsafe(self.emit_debug, {"t": "say", "turn": turn, "text": text})
 
@@ -734,9 +737,12 @@ class DeviceSession:
             turn.audit.index({"transport": "ws", "transcript": turn.stt, "intent": turn.intent,
                               "cues": turn.cues, "spoken": turn.spoken})
 
-    async def _send_reply(self, turn: _Turn, reply: Reply, released: float) -> None:
+    async def _send_reply(self, turn: _Turn, reply: Reply, released: float,
+                          *, valid: Callable[[], bool] | None = None) -> None:
         try:
             async with self._audio_lock:  # không xen audio với lượt/kết quả/outbox khác
+                if valid is not None and not valid():
+                    return
                 if reply.intent == "message_read" and reply.private_speech:
                     await self._send_sms_reply(turn, reply, released)
                 else:
@@ -878,11 +884,11 @@ class DeviceSession:
         return duration
 
     # ---------- kết quả hành động do server chủ động đẩy ----------
-    def _enqueue_result(self, request_id: str, text: str) -> None:
+    def _enqueue_result(self, request_id: str, text: str, *, valid: Callable[[], bool] | None = None) -> None:
         """Chạy trên event loop (gọi từ thread nền qua `push_result`)."""
         if self._shut:
             return
-        self._results.append((request_id, text))
+        self._results.append((request_id, text, valid))
         self._kick_results()
 
     def _message_idle(self) -> bool:
@@ -1003,7 +1009,7 @@ class DeviceSession:
         device_ctx.say.set(self._say_hook)
         while not self._shut:
             if self._results:
-                request_id, text = self._results.popleft()
+                request_id, text, valid = self._results.popleft()
             elif self._announcement_ready():
                 item = self._phone_events.popleft()
                 event = item[1]
@@ -1022,7 +1028,7 @@ class DeviceSession:
                 break
             try:
                 await self._send_reply(_Turn(f"result-{request_id}"), Reply(speech=[text], intent="result", lane="D"),
-                                       time.monotonic())  # _send_reply đã phát khung mode sau khi đọc
+                                       time.monotonic(), valid=valid)
             except (WebSocketDisconnect, RuntimeError) as exc:
                 logger.info("v2 session %s: socket đứt khi đọc kết quả (%r)", self.session_id, exc)
                 return

@@ -512,6 +512,7 @@ SPECULATIVE_FINAL = get("SPECULATIVE_FINAL", "1") != "0"
 # VAD Silero (pipeline/vad.py, Task 2b): cắt im lặng, chốt sớm khi hết câu, no_speech
 # ngay khi cả lượt không có tiếng. Tắt: VAD_ENABLED=0.
 VAD_ENABLED = get("VAD_ENABLED", "1") != "0"
+BUTTON_STOP_MAX_MS = int(get("BUTTON_STOP_MAX_MS", "800"))
 VAD_MODEL_PATH = get("VAD_MODEL_PATH", "./models/vad/silero_vad.onnx")
 VAD_END_SILENCE_S = float(get("VAD_END_SILENCE_S", "0.35"))
 VAD_THRESHOLD = float(get("VAD_THRESHOLD", "0.5"))
@@ -683,6 +684,7 @@ INTENT_AUX = get("INTENT_AUX", "rules")
 INTENT_LLM_TIMEOUT_S = float(get("INTENT_LLM_TIMEOUT_S", "0.8"))
 # Trần chờ intent cuối (cả lượt dự phòng); quá trần thì luật từ khoá / làn chat.
 INTENT_DECIDE_TIMEOUT_S = float(get("INTENT_DECIDE_TIMEOUT_S", "1.5"))
+ALERT_MIN_CONF = float(get("ALERT_MIN_CONF", "0.85"))
 
 # ── Cứu lệnh STT nghe sai (pipeline/hearfix.py, V2) ──
 # Chỉ chạy khi bộ phân loại cho `chat`. Ngưỡng xác suất của mô hình gần âm: >= STRONG chạy luôn (lệnh không tác dụng phụ /

@@ -23,6 +23,7 @@ import httpx
 
 import config
 from models import net
+from pipeline import turn_audit
 from services import llm_usage
 
 logger = logging.getLogger("blind_assist")
@@ -343,6 +344,8 @@ async def _stream_chat(
                 content = message.get("content")
                 if not isinstance(content, str) or not content.strip():
                     raise LLMError(f"{branch.model} trả lời rỗng")
+                if purpose == "answer":
+                    turn_audit.event_current("llm_first_output", streaming=False)
                 yield content.rstrip() + "\n"
                 return
             async with contextlib.aclosing(_stream_once(branch, messages, max_tokens, on_logprobs, purpose, ledger,
@@ -413,6 +416,8 @@ async def _stream_once(
                             if not produced[0]:
                                 logger.info("LLM %s token đầu %.2fs (%s)", branch.model, time.monotonic() - started,
                                             base)
+                                if purpose == "answer":
+                                    turn_audit.event_current("llm_first_output", streaming=True)
                             produced[0] = True
                             out_chars += len(delta)
                             yield delta

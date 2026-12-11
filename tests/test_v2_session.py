@@ -316,6 +316,41 @@ def _silent_turn(world):  # noqa: F811
     world[0].text = ""
 
 
+def test_long_silence_keeps_alert_and_short_tap_ends_it(world):  # noqa: F811
+    from live.session import sessions
+
+    device = "ws-alert-tap"
+    rec, labels, _ = world
+    rec.text = "Bật cảnh báo"
+    labels["bật cảnh báo"] = clef.ClefResult("alert_on", 0.9)
+    with client.websocket_connect("/v2/session") as ws:
+        _hello(ws, device)
+        ws.receive_text()
+        _send_turn(ws, "on")
+        assert _recv_until_end(ws, "on")[0]["live"] == "nav"
+        assert json.loads(ws.receive_text())["t"] == "cam"
+        alert = sessions.active(device)
+        assert alert is not None
+
+        _silent_turn(world)
+        for name, held in (("long", 3000), ("limit", 800), ("tap", 300)):
+            ws.send_json({"t": "turn_start", "turn": name, "t_press_ms": 100})
+            ws.send_json({"t": "turn_end", "turn": name, "t_release_ms": 100 + held})
+            if name != "tap":
+                reply, _, _ = _recv_until_end(ws, name)
+                assert reply["cues"] == ["no_speech"]
+                assert sessions.active(device) is alert
+
+        frames = {}
+        while not {"end", "reply", "reply_end"} <= frames.keys():
+            msg = ws.receive()
+            if msg.get("text") is not None:
+                frame = json.loads(msg["text"])
+                frames[frame["t"]] = frame
+        assert frames["reply"]["intent"] == "alert_off"
+        assert sessions.active(device) is None
+
+
 def test_button_press_without_speech_stops_music_but_speech_is_classified(world):  # noqa: F811
     from handlers import action_flow
     from pipeline import device_ctx
@@ -331,6 +366,10 @@ def test_button_press_without_speech_stops_music_but_speech_is_classified(world)
         labels["tăng âm lượng lên"] = _gemma("music_volume")
         _send_turn(ws, "V")
         _recv_until_end(ws, "V")
+        assert [n for n, _ in calls["actions"]] == ["music_volume"]
+        rec.text = "Anh đi"  # Không được biến chữ bịa thành thao tác bấm không lời.
+        _send_turn(ws, "noise")
+        assert _recv_until_end(ws, "noise")[0]["cues"] == ["no_speech"]
         assert [n for n, _ in calls["actions"]] == ["music_volume"]
         # Chỉ bấm nút (không lời): dừng nhạc như cũ.
         _silent_turn(world)

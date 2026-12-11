@@ -46,6 +46,8 @@ def test_ws_turn_record_has_in_out_and_audio(world, audit_root):
     assert [event["frame"] for event in events if event["kind"] == "ws_out"] == frames
     assert {"spoken", "marks", "played"} <= {event["kind"] for event in events}
     assert next(event for event in events if event["kind"] == "played")["first_audio_ms"] == 2
+    marks = next(event["server_ms"] for event in events if event["kind"] == "marks")
+    assert marks["turn_end"] <= marks["reply"] <= marks["first_tts_text"] <= marks["first_audio"]
 
 
 def test_ws_cancelled_turn_still_indexed(world, audit_root, monkeypatch):

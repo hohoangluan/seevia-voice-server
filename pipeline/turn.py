@@ -32,6 +32,7 @@ from live.session import sessions
 from services import llm_usage, phone_contacts
 
 logger = logging.getLogger("blind_assist")
+_STOPPABLE_MODES = ("music_playing", "navigating", "walking_navigation", "alerting")
 
 
 @dataclass
@@ -45,13 +46,20 @@ class TurnResult:
     attempt_id: str | None = None  # lượt thống kê (pipeline/usage_turn.py); None = không đo
 
 
-def _button_stop(device_state: dict) -> bool:
-    """Nhạc đang phát / ĐT đang dẫn đường / đang bật cảnh báo vật cản: bấm nút KHÔNG kèm lời nói nghĩa là "dừng"."""
-    return bool(device_state.get("music_playing") or device_state.get("navigating") or device_state.get("alerting"))
+def _button_stop(device_state: dict, glasses: dict | None, audio_s: float) -> bool:
+    """Chỉ nhả nút nhanh mới có thể là lệnh dừng hoạt động đang chạy."""
+    if not any(device_state.get(key) for key in _STOPPABLE_MODES):
+        return False
+    press = glasses.get("t_press_ms") if glasses else None
+    release = glasses.get("t_release_ms") if glasses else None
+    held_ms = audio_s * 1000
+    if type(press) is int and type(release) is int and 0 <= press <= release:
+        held_ms = release - press
+    return held_ms < config.BUTTON_STOP_MAX_MS
 
 
 def _bypass(device: str, device_state: dict) -> Reply | None:
-    """Bấm nút không nói gì khi đang phát nhạc / dẫn đường -> dừng (giữ hành vi cũ cho nút bấm).
+    """Nhả nút nhanh, không nói gì khi đang phát nhạc / dẫn đường / cảnh báo -> dừng.
 
     Chỉ áp cho lượt KHÔNG có lời (no_speech). Lượt có lời đi qua bộ phân loại như thường — nó đã biết
     `music_playing`/`navigating` — nên "tăng âm lượng" lúc đang nghe nhạc là music_volume chứ không phải
@@ -138,6 +146,9 @@ async def _decide(ctx: TurnContext, early: EarlyIntent, text: str) -> Decision:
         return Decision(local, source="phone-book")
     if phone.has_contact_question(ctx.device) and not keyword_rule(text) and not phone.explicit_contact_intent(text):
         return Decision("chat", source="contact-reply")
+    early.allow_short_reply = (
+        phone.has_pending(ctx.device) or phone.is_bare_reply(text) or final_router.answers_alert_choice(ctx)
+    )
     return await early.decide(text)
 
 
@@ -187,8 +198,6 @@ async def run(
     llm_usage.start_turn()  # sổ token: prewarm/speculation chạy trước khi lượt có attempt_id
     started = time.monotonic()
     loop = asyncio.get_running_loop()
-
-    button_stop = _button_stop(device_state)
 
     prewarmer = Prewarmer(device, turn_id)
     # Mỗi lượt có ORT session Silero riêng. Nạp model ở worker để nhiều
@@ -244,18 +253,28 @@ async def run(
                 logger.exception("v2 turn %s: chốt sớm lỗi, làm lại", turn_id)
                 ef.key = None
 
+        button_stop = _button_stop(device_state, glasses, transcriber.seconds)
         level = transcriber.level_dbfs()
         if audit is not None:
             audit.event("vad", span=transcriber.span_key() if segmenter is not None else None, level_dbfs=level)
 
         if not transcriber.has_speech:
             # VAD không thấy tiếng. Im thật -> no_speech ngay; có âm (VAD bỏ sót lời méo qua loa/mic) -> giải cả đoạn,
-            # chỉ nhận khi đủ tin cậy. Đang nhạc/dẫn đường thì giữ "bấm không lời = dừng", không đoán chữ từ ồn.
+            # chỉ nhận khi đủ tin cậy. Nhả nút nhanh để dừng thì không đoán chữ từ ồn.
             text = ""
             if config.STT_VAD_FALLBACK and segmenter is not None and not button_stop:
                 text = await asyncio.to_thread(transcriber.fallback)
+                # Khi giữ nút lâu trong lúc đang chạy chế độ, chỉ nhận lệnh có mẫu
+                # rõ hoặc lời đáp đang chờ nếu VAD không xác nhận có tiếng nói.
+                if (text and any(device_state.get(key) for key in _STOPPABLE_MODES)
+                        and not (keyword_rule(text) or is_location_question(text) or clock_answer(text)
+                                 or phone.has_pending(device) or phone.has_contact_question(device)
+                                 or final_router.answers_alert_choice(ctx)
+                                 or sim_ringing and sim_ringing() and phone.ringing_intent(text))):
+                    text = ""
                 if transcriber.fallback_info is not None:
-                    heard, mean_lp, ok = transcriber.fallback_info
+                    heard, mean_lp, _ = transcriber.fallback_info
+                    ok = bool(text)
                     if audit is not None:
                         audit.event("stt_fallback", text=heard, mean_log_prob=mean_lp, accepted=ok)
                     logger.info("v2 turn %s: VAD báo im, giải cả đoạn -> '%s' (log-prob TB %s) %s", turn_id, heard,
@@ -294,8 +313,8 @@ async def run(
         if audit is not None:
             audit.event("stt_final", text=text)
         reply = None
-        if button_stop and not transcriber.rejected_audio and (decision.source == "no_speech" or not text.strip()):
-            reply = _bypass(device, device_state)  # chỉ bấm nút, không nói: dừng nhạc/chỉ đường
+        if button_stop and not transcriber.rejected_audio and not text.strip():
+            reply = _bypass(device, device_state)
             if reply is not None:
                 decision = Decision(reply.intent, source="bypass")
                 logger.info("v2 turn %s: bấm nút không lời -> %s", turn_id, reply.intent)

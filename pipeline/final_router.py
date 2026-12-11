@@ -227,7 +227,7 @@ def _dropped_stop(ctx: TurnContext, d: Decision, text: str) -> str | None:
     return rule[1] if rule[2].fullmatch(words) else None
 
 
-def _answers_alert_choice(ctx: TurnContext) -> bool:
+def answers_alert_choice(ctx: TurnContext) -> bool:
     """Lượt trước vừa hỏi "Bạn muốn bật hay tắt cảnh báo?"."""
     return bool(ctx.context_turns and ctx.context_turns[-1].status == "reprompt"
                 and not ctx.context_turns[-1].cancelled
@@ -240,7 +240,7 @@ def cancel_alert_choice(device: str) -> None:
 
 async def _route_alert(ctx: TurnContext, d: Decision, text: str) -> Reply | None:
     lowered = text.lower()
-    answered_choice = _answers_alert_choice(ctx)
+    answered_choice = answers_alert_choice(ctx)
     words = " ".join(_BARE_NOISE.sub(" ", lowered).split())
     words = _ALERT_REQUEST_PREFIX.sub("", words)
     if answered_choice:
@@ -259,7 +259,7 @@ async def _route_alert(ctx: TurnContext, d: Decision, text: str) -> Reply | None
     starts_on = on is not None and on.start() == 0
     starts_off = (
         (off and off.start() == 0) or (negation and negation.start() == 0)
-        or (d.intent == "alert_off" and alerting and _STOP_WITHOUT_OBJECT.fullmatch(words)
+        or (d.intent == "alert_off" and alerting and (_STOP_WITHOUT_OBJECT.fullmatch(words) or intent_early.contextual_stop(text, ctx.device_state) == "alert_off")
             and not (ctx.device_state.get("music_playing") or ctx.device_state.get("navigating")))
     )
     # Một đối tượng cụ thể mới đủ để cứu động từ STT nghe sai. Chỉ khớp cả câu
@@ -998,7 +998,7 @@ async def route(ctx: TurnContext, d: Decision, text: str) -> Reply:
 
     # Lời đáp có/không đứng một mình chỉ có nghĩa khi còn câu hỏi đang chờ.
     if (phone.is_bare_reply(text) and not phone.has_pending(ctx.device)
-            and not _answers_alert_choice(ctx)):
+            and not answers_alert_choice(ctx)):
         ctx.cancel_speculation()
         # Không phải một lần dùng (lệnh vừa huỷ đã được đếm ở lượt của nó).
         if pending_action.take_recent_cancel(ctx.device) and phone.is_no(text):

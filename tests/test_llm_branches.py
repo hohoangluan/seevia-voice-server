@@ -70,6 +70,31 @@ def _names(plan) -> list[str]:
     return [b.name for b in plan]
 
 
+@pytest.mark.parametrize("complete", [False, True])
+def test_first_answer_output_records_only_one_timing_event(monkeypatch, alt, complete):
+    monkeypatch.setattr(client.config, "LLM_ROUTE", "answer=alt")
+    events = []
+    monkeypatch.setattr(client.turn_audit, "event_current", lambda kind, **data: events.append((kind, data)))
+
+    def handler(req):
+        if complete:
+            return httpx.Response(200, json={"choices": [{"message": {"content": "Xin chào."}}]})
+        return httpx.Response(200, content=_sse(
+            {"choices": [{"delta": {"content": "Xin "}}]},
+            {"choices": [{"delta": {"content": "chào."}}]},
+        ))
+
+    _mock(monkeypatch, handler)
+
+    async def collect():
+        return "".join([chunk async for chunk in client.stream_chat(
+            [client.user_message("chào")], complete_gemini=complete,
+        )]).strip()
+
+    assert asyncio.run(collect()) == "Xin chào."
+    assert events == [("llm_first_output", {"streaming": not complete})]
+
+
 # ---- Task 1: kế hoạch, body, complete_raw, generate_choice ----------------------------------
 
 def test_alt_off_keeps_gemma_only(monkeypatch):

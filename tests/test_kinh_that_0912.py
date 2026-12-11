@@ -133,7 +133,7 @@ def test_fuzzy_yes_confirms_harmless_music():
 def test_press_without_speech_turns_alert_off(monkeypatch):
     closed = []
     monkeypatch.setattr(final_router.sessions, "close_device", lambda dev, mode=None: closed.append(mode))
-    assert turn._button_stop({"alerting": True})
+    assert turn._button_stop({"alerting": True}, {"t_press_ms": 0, "t_release_ms": 300}, 0.3)
     reply = turn._bypass(DEV, {"alerting": True})
     assert reply.intent == "alert_off" and list(reply.speech) == [final_router.SAFE_MODE_OFF] and closed == ["nav"]
 

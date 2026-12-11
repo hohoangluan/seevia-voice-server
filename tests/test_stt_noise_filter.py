@@ -149,6 +149,23 @@ def test_turn_fallback_rejects_low_confidence(monkeypatch):
     assert result.source == "no_speech" and classified == []
 
 
+def test_long_press_with_vad_silence_ignores_unmatched_text_during_active_mode(monkeypatch):
+    result, classified = _run_turn(monkeypatch, "DƯƠNG CHÍ PHƯỢNG", [-0.2] * 3, vad_speech=False,
+                                   device_state={"alerting": True})
+    assert result.transcript == "" and result.reply.cues == ["no_speech"] and classified == []
+
+
+@pytest.mark.parametrize("mode", ["music_playing", "navigating", "walking_navigation", "alerting"])
+def test_button_stop_uses_audio_duration_without_valid_firmware_timestamps(mode):
+    from pipeline.turn import _button_stop
+
+    assert _button_stop({mode: True}, None, 0.3)
+    assert not _button_stop({mode: True}, None, 3)
+    assert not _button_stop({mode: True}, {"t_press_ms": 20, "t_release_ms": False}, 3)
+    assert _button_stop({mode: True}, {"t_press_ms": 20, "t_release_ms": 320}, 3)
+    assert not _button_stop({}, None, 0.3)
+
+
 def test_turn_audit_keeps_input_audio(monkeypatch, audit_root):
     _run_turn(monkeypatch, "ĐÂY", [-1.9], vad_speech=True)
     turn_audit.flush()

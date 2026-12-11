@@ -7,11 +7,17 @@ và đặt `box.closed`; runner hiểu nhầm là kính ngắt kết nối nên 
 import asyncio
 import json
 from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
 
 import config
 from lanes import nav_live
+from live import hazard, session as live_session
 from live.session import LiveSession
 from live.ws_adapter import LiveSocket
+from pipeline import image_quality, phrases, tts
+from tests.test_image_quality import _flat
 
 
 def _setup(monkeypatch):
@@ -25,7 +31,7 @@ def _setup(monkeypatch):
 
     monkeypatch.setattr(config, "LIVE_MAX_FPS", 0)
     monkeypatch.setattr(nav_live.hazard, "detector", lambda: object())
-    safe = SimpleNamespace(level=0, dir="center", kind="", urgent=False)
+    safe = hazard.Hazard(0)
     monkeypatch.setattr(nav_live, "process_frame", lambda *a, **k: (safe, [], (0, 0)))
     ws = LiveSocket(send_text, send_bytes)
     session = LiveSession("tok-nav", "dev-nav-end", "nav", {})
@@ -54,6 +60,115 @@ def test_alert_off_sends_end_while_glasses_keep_streaming(monkeypatch):
     asyncio.run(scenario())
     kinds = [t["t"] for t in texts]
     assert kinds[0] == "cam" and kinds[-1] == "end"
+
+
+@pytest.mark.parametrize("jpeg", [_flat(8), b"broken jpeg"])
+def test_nav_rejects_bad_frames_before_detection_and_tracking(jpeg):
+    detector, tracker, meter = Mock(), Mock(), Mock()
+    result, detections, _ = nav_live.process_frame(detector, tracker, jpeg, 123.0, meter)
+    assert result.image_rejection in (image_quality.SCENE_DARK, image_quality.SCENE_UNCLEAR)
+    assert result.level == 0 and not detections
+    assert not detector.mock_calls and not tracker.mock_calls and not meter.mock_calls
+
+
+def test_nav_skips_alert_rules_on_rejected_frames(monkeypatch):
+    det, anti = Mock(), Mock()
+    det.detect.return_value = []
+    anti.decide.return_value = None
+    monkeypatch.setattr(nav_live.hazard, "detector", lambda: det)
+    monkeypatch.setattr(nav_live.hazard, "make_anti", lambda: anti)
+    monkeypatch.setattr(config, "LIVE_MAX_FPS", 0)
+    monkeypatch.setattr(config, "HAZARD_LOGIC", "area")
+
+    async def run():
+        rendered = asyncio.Event()
+
+        async def send(_):
+            pass
+
+        ws = LiveSocket(send, send, debug=lambda _: rendered.set())
+        session = LiveSession("tok-nav", "nav-visibility-test", "nav")
+        runner = asyncio.create_task(nav_live.run(ws, session))
+        try:
+            dark, clear = _flat(8), _flat(128)
+            for frame in (dark, clear):
+                rendered.clear()
+                ws.feed_frame(frame)
+                await asyncio.wait_for(rendered.wait(), 2)
+                assert session.latest_nav_frame[1] == frame
+        finally:
+            ws.feed_disconnect()
+            await asyncio.wait_for(runner, 2)
+
+    asyncio.run(run())
+    det.detect.assert_called_once()
+    anti.decide.assert_called_once()
+
+
+def test_nav_visibility_notice_requires_continuous_loss_and_obeys_repeat_limit(monkeypatch):
+    visibility = nav_live._Visibility()
+    now = 100.0
+    clock = SimpleNamespace(monotonic=lambda: now)
+    monkeypatch.setattr(nav_live, "time", clock)
+    monkeypatch.setattr(live_session, "time", clock)
+    for now in (100.0, 101.0, 102.0):
+        assert visibility.observe(True, now) is None
+    now = 103.0
+    first = visibility.observe(True, now)
+    assert first is not None and first.text == nav_live._VISIBILITY_NOTICE and first.valid()
+    for now in range(104, 133):
+        assert visibility.observe(True, now) is None
+    now = 133.0
+    second = visibility.observe(True, now)
+    assert second is not None and second.valid() and not first.valid()
+    assert visibility.observe(False, 133.1) is None
+    assert not second.valid()
+    for now in (160.0, 161.0, 162.0, 166.0, 167.0, 168.0):
+        assert visibility.observe(True, now) is None
+    assert visibility.observe(True, 169.0) is not None
+
+
+def test_nav_reads_visibility_notice_without_an_obstacle_beep(monkeypatch):
+    monkeypatch.setattr(nav_live, "_VISIBILITY_AFTER_S", 0)
+    monkeypatch.setattr(nav_live.hazard, "detector", lambda: Mock())
+    heard, frames = [], []
+
+    async def fake_audio(lines):
+        heard.extend(lines)
+        yield b"notice-adpcm"
+
+    monkeypatch.setattr(nav_live.speech, "adpcm_stream", fake_audio)
+
+    async def run():
+        audio_sent = asyncio.Event()
+
+        async def send_text(text):
+            frames.append(json.loads(text)["t"])
+
+        async def send_bytes(block):
+            assert block == b"\x02notice-adpcm"
+            audio_sent.set()
+
+        ws = LiveSocket(send_text, send_bytes)
+        session = LiveSession("tok-nav", "nav-notice-test", "nav")
+        runner = asyncio.create_task(nav_live.run(ws, session))
+        try:
+            ws.feed_frame(_flat(8))
+            await asyncio.wait_for(audio_sent.wait(), 2)
+        finally:
+            ws.feed_disconnect()
+            await asyncio.wait_for(runner, 2)
+
+    asyncio.run(run())
+    assert frames == ["cam"]
+    assert heard == [nav_live._VISIBILITY_NOTICE]
+
+
+def test_nav_visibility_and_scene_refusals_are_prerendered():
+    speech = phrases.collect()
+    for text in (image_quality.SCENE_DARK, image_quality.SCENE_BLUR, image_quality.SCENE_GLARE,
+                 image_quality.SCENE_UNCLEAR, nav_live._VISIBILITY_NOTICE):
+        assert tts.phrase_key(text) in speech
 
 
 def test_disconnect_does_not_send_end(monkeypatch):

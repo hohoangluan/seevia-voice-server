@@ -172,6 +172,7 @@ class Hazard:
     levels: list[int] = field(default_factory=list, compare=False, repr=False)
     # Vật mới hiện đã sát người (HAZARD_LOGIC=predict): AntiAnnoy gửi mức 3 ngay, không chờ phiếu. Không tham gia so sánh.
     urgent: bool = field(default=False, compare=False)
+    image_rejection: str | None = field(default=None, compare=False, kw_only=True)
 
 
 class HazardTracker:

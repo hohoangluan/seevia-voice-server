@@ -168,7 +168,7 @@ def test_nav_det_comes_with_the_exact_jpeg_it_was_computed_on(world, monkeypatch
     rec, labels, _ = world
     rec.text = "BẬT CẢNH BÁO VẬT CẢN"
     labels["bật cảnh báo vật cản"] = _gemma("alert_on")
-    frame = _jpeg(320, 240)
+    frame = _jpeg(320, 240, background=128)
     with client.websocket_connect("/v2/observe") as obs, client.websocket_connect("/v2/session") as glasses:
         _observe_hello(obs)
         _hello_ok(obs)

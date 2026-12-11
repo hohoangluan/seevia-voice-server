@@ -101,7 +101,7 @@ def test_debug_nav_frame_has_boxes_and_sent(world, monkeypatch):  # noqa: F811
         assert next(f for f in frames if f["t"] == "reply")["live"] == "nav"
         assert next(f for f in frames if f["t"] == "trace")["live"] == "nav"
         modes = [f for f in frames if f["t"] == "mode"]
-        ws.send_bytes(bytes([4]) + _jpeg(320, 240))
+        ws.send_bytes(bytes([4]) + _jpeg(320, 240, background=128))
         det, deadline = None, time.monotonic() + 10
         while det is None and time.monotonic() < deadline:
             msg = ws.receive()

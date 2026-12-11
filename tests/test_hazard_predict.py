@@ -342,7 +342,7 @@ def test_process_frame_passes_time():
             seen.append((t, ego))
             return hazard.Hazard(0)
 
-    ok, jpg = cv2.imencode(".jpg", np.zeros((240, 320, 3), np.uint8))
+    ok, jpg = cv2.imencode(".jpg", np.full((240, 320, 3), 128, np.uint8))
     nav_live.process_frame(Det(), Tracker(), jpg.tobytes(), 12.5)
     nav_live.process_frame(Det(), Tracker(), jpg.tobytes(), 13.0, ego_motion.EgoMeter())
     assert seen[0] == (12.5, None) and seen[1][0] == 13.0 and isinstance(seen[1][1], ego_motion.Ego)

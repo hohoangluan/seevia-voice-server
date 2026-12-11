@@ -52,7 +52,7 @@ def _speech_modules() -> tuple:
     client HTTP).
     """
     from handlers import action_flow, music, navigation, phone, result_speech
-    from lanes import ocr_live
+    from lanes import nav_live, ocr_live
     from live import device_session
     from pipeline import cues, final_router
 
@@ -60,7 +60,7 @@ def _speech_modules() -> tuple:
         action_flow, result_speech,
         music, navigation, phone,
         final_router, image_quality, cues,
-        ocr_live, device_session,  # lời báo vào/ra chế độ (thoát đọc chữ/tiền, tạm tắt/bật lại cảnh báo)
+        ocr_live, nav_live, device_session,
     )
 
 

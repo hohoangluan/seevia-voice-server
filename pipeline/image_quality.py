@@ -47,7 +47,9 @@ STATIC_SPEECH = (
     _TOO_DARK, _TOO_BRIGHT, _TOO_BLURRY, _NO_IMAGE,
     SCENE_DARK, SCENE_GLARE, SCENE_BLUR, SCENE_UNCLEAR,
 )
-SCENE_INTENTS = frozenset({Intent.SPACE, Intent.ASK, Intent.HAZARD})
+# Chỉ câu hỏi vật cản: tả cảnh/hỏi ảnh vẫn trả lời được (và tự nói mờ) trên ảnh hơi mờ; cổng mới loại oan 8/244
+# ảnh dùng được, không đáng cho hai intent không liên quan an toàn.
+SCENE_INTENTS = frozenset({Intent.HAZARD})
 
 # Intent thật sự đọc ảnh. Các intent còn lại (`chat` và 9 action điều khiển điện
 # thoại) vẫn nhận tham số `image` nhưng bỏ qua nó, nên chất lượng ảnh không đổi

@@ -53,12 +53,14 @@ def process_frame(
     if bgr is None:
         return hazard.Hazard(0, image_rejection=image_quality.SCENE_UNCLEAR), [], (0, 0)
     size = (bgr.shape[1], bgr.shape[0])
+    # Khung mờ/tối vẫn chạy YOLO và luật cảnh báo: bỏ khung làm tụt recall vật cản (Obstacle-Dataset 76,7 % -> 75,5 %)
+    # mà không bớt bíp nào trong replay 11/12. Cổng chỉ dùng để báo "đang không nhìn rõ".
     reason = image_quality.scene_reject_reason(cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY))
-    if reason is not None:
-        return hazard.Hazard(0, image_rejection=reason), [], size
     ego = meter.measure(bgr) if meter is not None else None
     detections = det.detect(bgr)
-    return tracker.assess(detections, t, ego), detections, size
+    result = tracker.assess(detections, t, ego)
+    result.image_rejection = reason
+    return result, detections, size
 
 
 def _det_frame(result: hazard.Hazard, detections: list[hazard.Detection], size: tuple[int, int], sent: bool) -> dict:
@@ -209,7 +211,7 @@ async def run(ws: WebSocket, session: LiveSession) -> None:
                 session.outbox.put(notice)
             if result.level >= _HIGH_LEVEL:
                 clock.mark()  # TRƯỚC khi gửi: audio outbox phải dừng ngay, hazard đi trước
-            alert = None if rejected else anti.decide(result)
+            alert = anti.decide(result)
             if alert is not None:
                 await ws.send_text(protocol.hazard(alert.level, alert.dir, alert.kind))
                 logger.info("hazard level=%d dir=%s kind=%s", alert.level, alert.dir, alert.kind)

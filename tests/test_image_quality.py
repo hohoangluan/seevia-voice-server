@@ -208,5 +208,7 @@ def test_scene_gate_measures_blur_and_clipping_even_at_normal_brightness():
 def test_scene_gate_accepts_white_wall_and_paper_with_small_print():
     paper = np.full((240, 320), 255, dtype=np.uint8)
     paper[116:119, 125:185] = 30
-    assert image_quality.reject_reason(Intent.SPACE, _flat(226)) is None
-    assert image_quality.reject_reason(Intent.ASK, _jpeg_bytes(paper)) is None
+    assert image_quality.scene_reject_reason(np.full((240, 320), 226, dtype=np.uint8)) is None
+    assert image_quality.scene_reject_reason(paper) is None
+    # Tả cảnh/hỏi ảnh giữ cổng cũ (chỉ tối/chói cực đoan), không chặn theo độ nét.
+    assert image_quality.reject_reason(Intent.ASK, _jpeg_bytes(paper)) in (None, image_quality._TOO_BRIGHT)

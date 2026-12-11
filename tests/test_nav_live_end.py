@@ -62,16 +62,25 @@ def test_alert_off_sends_end_while_glasses_keep_streaming(monkeypatch):
     assert kinds[0] == "cam" and kinds[-1] == "end"
 
 
-@pytest.mark.parametrize("jpeg", [_flat(8), b"broken jpeg"])
-def test_nav_rejects_bad_frames_before_detection_and_tracking(jpeg):
-    detector, tracker, meter = Mock(), Mock(), Mock()
-    result, detections, _ = nav_live.process_frame(detector, tracker, jpeg, 123.0, meter)
-    assert result.image_rejection in (image_quality.SCENE_DARK, image_quality.SCENE_UNCLEAR)
-    assert result.level == 0 and not detections
-    assert not detector.mock_calls and not tracker.mock_calls and not meter.mock_calls
+def test_nav_marks_bad_frames_but_still_detects():
+    # Khung tối vẫn qua YOLO + luật cảnh báo (giữ recall vật cản); chỉ gắn lý do để báo "không nhìn rõ".
+    detector, tracker = Mock(), Mock()
+    detector.detect.return_value = []
+    tracker.assess.return_value = nav_live.hazard.Hazard(0)
+    result, detections, _ = nav_live.process_frame(detector, tracker, _flat(8), 123.0, None)
+    assert result.image_rejection == image_quality.SCENE_DARK
+    detector.detect.assert_called_once()
+    tracker.assess.assert_called_once()
 
 
-def test_nav_skips_alert_rules_on_rejected_frames(monkeypatch):
+def test_nav_broken_jpeg_is_unclear_without_detection():
+    detector, tracker = Mock(), Mock()
+    result, detections, _ = nav_live.process_frame(detector, tracker, b"broken jpeg", 123.0, None)
+    assert result.image_rejection == image_quality.SCENE_UNCLEAR and result.level == 0 and not detections
+    assert not detector.mock_calls and not tracker.mock_calls
+
+
+def test_nav_keeps_alert_rules_on_rejected_frames(monkeypatch):
     det, anti = Mock(), Mock()
     det.detect.return_value = []
     anti.decide.return_value = None
@@ -101,8 +110,8 @@ def test_nav_skips_alert_rules_on_rejected_frames(monkeypatch):
             await asyncio.wait_for(runner, 2)
 
     asyncio.run(run())
-    det.detect.assert_called_once()
-    anti.decide.assert_called_once()
+    assert det.detect.call_count == 2
+    assert anti.decide.call_count == 2
 
 
 def test_nav_visibility_notice_requires_continuous_loss_and_obeys_repeat_limit(monkeypatch):
@@ -130,7 +139,9 @@ def test_nav_visibility_notice_requires_continuous_loss_and_obeys_repeat_limit(m
 
 def test_nav_reads_visibility_notice_without_an_obstacle_beep(monkeypatch):
     monkeypatch.setattr(nav_live, "_VISIBILITY_AFTER_S", 0)
-    monkeypatch.setattr(nav_live.hazard, "detector", lambda: Mock())
+    det = Mock()
+    det.detect.return_value = []
+    monkeypatch.setattr(nav_live.hazard, "detector", lambda: det)
     heard, frames = [], []
 
     async def fake_audio(lines):

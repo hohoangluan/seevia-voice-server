@@ -208,6 +208,7 @@ def test_websocket_unknown_description_gets_guidance_without_translation(live_fi
             time.sleep(0.06)
         assert ws.receive_bytes() == b"\x02audio"
         assert ws.receive_json()["t"] == "end"
+        _sync(ws)
     assert called == ["tìm ví màu nâu"]
     assert spoken == ["Ngay trước mặt, đưa tay ra."]
 

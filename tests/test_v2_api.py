@@ -332,6 +332,7 @@ def test_nav_live_sends_hazard_for_close_vehicle(world, monkeypatch, size, fps, 
 
 
 def test_ocr_live_aligns_captures_and_reads(world, monkeypatch):
+    monkeypatch.setattr(config, "OCR_LIVE_PERSIST", False)  # test chờ khung `end` khi đọc xong
     monkeypatch.setattr(config, "OCR_GOOD_FRAMES", 2)
     monkeypatch.setattr(config, "LIVE_MAX_FPS", 0)
     session = sessions.create("aa:bb", "ocr", {"mode": "read"})

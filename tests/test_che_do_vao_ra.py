@@ -224,6 +224,12 @@ def test_status_phrases_do_not_delay_main_path(monkeypatch):
     _run(monkeypatch, scenario)
 
 
+@pytest.fixture(autouse=True)
+def _one_shot_ocr(monkeypatch):
+    """Các test dưới đây mô tả OCR đọc một lần rồi thoát (OCR_LIVE_PERSIST=0); chế độ bền có test riêng."""
+    monkeypatch.setattr(config, "OCR_LIVE_PERSIST", False)
+
+
 # ── ocr_live.run: báo thoát ──────────────────────────────────────────────────────────────────
 def _wide_jpeg() -> bytes:
     out = io.BytesIO()

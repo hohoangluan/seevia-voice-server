@@ -289,6 +289,10 @@ class Aligner:
         self._best_sharpness = 0.0
         self.problem: str | None = None
 
+    def slow_down(self, gap_s: float) -> None:
+        """Nhắc thưa hơn (chế độ đọc chữ bền: không thấy chữ lâu thì đừng nói dồn)."""
+        self._gap = max(self._gap, gap_s)
+
     def audio_sent(self, remaining_s: float) -> None:
         self._audio_until = self._clock() + remaining_s
 

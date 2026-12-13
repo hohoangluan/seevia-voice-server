@@ -202,6 +202,7 @@ def test_observer_sees_requested_and_received_ocr_capture(world, monkeypatch, on
     from live import text_align
 
     monkeypatch.setattr(config, "OCR_ACCEPT_BUFFER", one_shot)
+    monkeypatch.setattr(config, "OCR_LIVE_PERSIST", False)  # test chờ khung `end` khi đọc xong
     monkeypatch.setattr(config, "LIVE_MAX_FPS", 0)  # test gửi ngay JPEG sau khi nhận lệnh chụp
     monkeypatch.setattr(ocr_live, "capture_size_for", lambda *args: "svga")
     monkeypatch.setattr(text_align.Aligner, "step_gray", lambda *args: text_align.Action("capture"))

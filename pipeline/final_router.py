@@ -542,10 +542,9 @@ async def _lane_b(ctx: TurnContext, d: Decision, text: str) -> Reply:
         logger.info("làn B: ảnh lượt %dpx, %d hộp chữ, dòng %.0fpx -> %s%s", plan.width, len(plan.boxes), plan.line_px,
                     plan.kind, f" {plan.size}" if plan.size else "")
         blurry = bool(plan.blur) and plan.blur < config.OCR_BLUR_RATIO and plan.kind in ("read", "capture")
-        if plan.kind == "read" and not blurry:
-            return Reply(speech=_sync(ctx, ocr_live.spoken(entry.jpeg, mode, ctx.device)),
-                         intent="ocr", lane="B", ocr_plan=plan)
-        if plan.kind == "try":
+        if (plan.kind == "read" and not blurry) or plan.kind == "try":
+            # Dò thấy hộp chữ vẫn có thể là ảnh không có chữ đọc được (kính thật 12/12: 2 hộp nhỏ, model trả NO_TEXT rồi
+            # kết thúc, không căn chữ). Đọc thử; NO_TEXT/lỗi thì rơi xuống căn khung live như nhánh "try".
             reply, fallback_no_text = await _try_read(ctx, entry.jpeg, mode)
             if reply is not None:
                 reply.ocr_plan = plan

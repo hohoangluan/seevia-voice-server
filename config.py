@@ -572,6 +572,9 @@ FIRST_SENTENCE_MAX_WORDS = int(get("FIRST_SENTENCE_MAX_WORDS", "8"))
 # WebSocket realtime (§5.3).
 LIVE_TOKEN_TTL_S = float(get("LIVE_TOKEN_TTL_S", "10"))
 OCR_ALIGN_TIMEOUT_S = float(get("OCR_ALIGN_TIMEOUT_S", "12"))
+# 12/12 người dùng chốt: đọc chữ là một CHẾ ĐỘ live, giữ camera căn khung tới khi người dùng đổi chế độ (lượt mới thay phiên);
+# đọc xong thì canh chữ mới, không tự thoát. 0 = như cũ: đọc một lần rồi "Thoát đọc chữ." + tắt live.
+OCR_LIVE_PERSIST = get("OCR_LIVE_PERSIST", "1") == "1"
 OCR_CUE_MIN_GAP_S = float(get("OCR_CUE_MIN_GAP_S", "1.5"))
 OCR_GOOD_FRAMES = int(get("OCR_GOOD_FRAMES", "3"))
 # Chiều cao dòng tối thiểu tính trên ảnh UXGA (spec OCR: ~28 px/dòng).
@@ -684,6 +687,8 @@ TTS_CODEC_FP16 = get("TTS_CODEC_FP16", "1") != "0"
 EARLY_CLASSIFY_SKIP_INFLIGHT = get("EARLY_CLASSIFY_SKIP_INFLIGHT", "1") != "0"
 MSG_ANNOUNCE = get("MSG_ANNOUNCE", "name").strip().lower()
 NAV_AUTO_ALERT = get("NAV_AUTO_ALERT", "1") == "1"
+# Chế độ cảnh báo vật cản (nav live) tự tắt sau chừng này giây nếu người dùng không tắt (12/12: 30 phút). 0 = không giới hạn.
+NAV_MAX_S = float(get("NAV_MAX_S", "1800"))
 NAV_PROVIDER = get("NAV_PROVIDER", "self")
 WALKING_OSRM_URL = get("WALKING_OSRM_URL", "http://127.0.0.1:5010")
 

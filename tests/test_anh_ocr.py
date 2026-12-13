@@ -232,8 +232,22 @@ def _route(plan, monkeypatch, spoken=None, collect=False, jpeg=b"turn-image"):
 
 def test_lane_b_big_text_reads_turn_image_without_live(monkeypatch):
     plan = text_align.ReadPlan("read", line_px=30, width=800)
-    reply, ctx = _route(plan, monkeypatch, spoken=lambda jpeg, mode, dev: ["x"])
+    async def reads(jpeg, mode, dev):
+        yield "x"
+
+    reply, ctx = _route(plan, monkeypatch, spoken=reads)
     assert reply.live is None and not reply.cues and ctx.prewarmer.calls == []
+
+
+def test_lane_b_boxes_found_but_model_sees_no_text_goes_live(monkeypatch):
+    """Kính thật 12/12: dò thấy 2 hộp, model trả NO_TEXT -> phải căn chữ live, không kết thúc."""
+    async def none(jpeg, mode, dev):
+        yield ocr_live.NO_TEXT + "\n"
+
+    plan = text_align.ReadPlan("read", line_px=36, width=800)
+    reply, ctx = _route(plan, monkeypatch, spoken=none)
+    assert reply.live == "ocr" and reply.cues == ["ocr_start"]
+    assert ctx.prewarmer.calls[0][1]["fallback_no_text"] is True
 
 
 def test_lane_b_small_text_asks_one_capture_without_cue(monkeypatch):
@@ -321,8 +335,11 @@ def test_lane_b_blurry_text_recaptures_once_after_settle(monkeypatch):
 
 
 def test_lane_b_unknown_blur_reads_directly(monkeypatch):
+    async def reads(jpeg, mode, dev):
+        yield "x"
+
     plan = text_align.ReadPlan("read", line_px=30, width=800, blur=0.0)
-    reply, ctx = _route(plan, monkeypatch, spoken=lambda jpeg, mode, dev: ["x"])
+    reply, ctx = _route(plan, monkeypatch, spoken=reads)
     assert reply.live is None and ctx.prewarmer.calls == []
 
 

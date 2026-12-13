@@ -81,7 +81,8 @@ _VISIBILITY_NOTICE = "Cảnh báo đang không nhìn rõ phía trước."
 _VISIBILITY_AFTER_S = 3.0
 _VISIBILITY_REPEAT_S = 30.0
 _VISIBILITY_FRAME_GAP_S = 1.5
-STATIC_SPEECH = (_VISIBILITY_NOTICE,)
+NAV_AUTO_OFF = "Đã tự tắt chế độ di chuyển an toàn sau 30 phút."
+STATIC_SPEECH = (_VISIBILITY_NOTICE, NAV_AUTO_OFF)
 
 
 class _Visibility:
@@ -191,7 +192,18 @@ async def run(ws: WebSocket, session: LiveSession) -> None:
         camera_size = config.HAZARD_CAM_SIZE
         quality = 15 if camera_size == "qvga" else 12
         await ws.send_text(protocol.cam(camera_size, config.HAZARD_CAM_FPS, quality, mode="nav"))
+        opened = time.monotonic()
         while not box.closed and not session.closed.is_set():
+            if config.NAV_MAX_S > 0 and time.monotonic() - opened >= config.NAV_MAX_S:
+                # 12/12 người dùng chốt: không tắt thì 30 phút sau mới tự tắt (pin kính + camera).
+                logger.info("Nav live: tự tắt sau %.0f phút", config.NAV_MAX_S / 60)
+                usage_sessions.close_kind(session.device, "alert_mode", "timeout")
+                told = asyncio.Event()
+                session.outbox.put(OutboxLine(NAV_AUTO_OFF, current=lambda: True, sent=told))
+                with contextlib.suppress(asyncio.TimeoutError):
+                    await asyncio.wait_for(told.wait(), 8.0)
+                session.closed.set()
+                break
             if not await box.ready(0.5):
                 continue
             started = time.perf_counter()

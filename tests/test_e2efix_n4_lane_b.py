@@ -108,6 +108,13 @@ def test_ocr_one_shot_uses_a_usable_frame(monkeypatch, turn_level, capture_level
     assert said == ([] if wanted else [image_quality.reject_reason("ocr", turn_image)])
 
 
+
+@pytest.fixture(autouse=True)
+def _one_shot_ocr(monkeypatch):
+    """Các ca này mô tả OCR đọc một lần rồi thoát (OCR_LIVE_PERSIST=0); chế độ bền có test riêng."""
+    monkeypatch.setattr(config, "OCR_LIVE_PERSIST", False)
+
+
 def test_dark_turn_and_capture_keep_the_earlier_usable_live_frame(monkeypatch):
     usable = _jpeg(180, width=640)
     frames = iter([usable, _jpeg(8, width=640), _jpeg(8, width=1024)])

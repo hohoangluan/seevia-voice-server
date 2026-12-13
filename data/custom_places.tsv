@@ -1,0 +1,1 @@
+# Địa điểm tự thêm: tên<TAB>vĩ độ<TAB>kinh độ. Thêm bằng: python tools/add_poi.py "Tên" "lat, lng"

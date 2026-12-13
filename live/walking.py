@@ -13,7 +13,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 import config
 from live.session import OutboxLine, sessions
 from pipeline import usage_sessions
-from services import poi, visioncare_client, walking_route
+from services import goong, poi, visioncare_client, walking_route
 from services.action_callbacks import action_callbacks
 
 if TYPE_CHECKING:
@@ -170,7 +170,7 @@ class WalkingNavigation:
     async def _destination(self, origin: walking_route.Point) -> poi.Place | None:
         if self.place is not None:
             return self.place
-        matches = await asyncio.to_thread(poi.find_destination, self.query, *origin)
+        matches = await asyncio.to_thread(goong.find_destination, self.query, *origin)
         if not matches:
             await self._finish("unavailable", f"Không tìm thấy {self.query} trên bản đồ.")
             return None

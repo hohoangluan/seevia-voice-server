@@ -21,6 +21,15 @@ config.VISIONCARE_HOST_URL = "http://127.0.0.1:9"
 
 
 @pytest.fixture(autouse=True)
+def isolated_custom_places(tmp_path, monkeypatch):
+    """Địa điểm tự thêm của chủ kính (data/custom_places.tsv) không được lọt vào test."""
+    from services import poi
+
+    monkeypatch.setattr(poi, "CUSTOM_PATH", tmp_path / "no-custom-places.tsv")
+    monkeypatch.setattr(config, "GOONG_API_KEY", "")  # test không được gửi toạ độ ra Goong
+
+
+@pytest.fixture(autouse=True)
 def isolated_phrase_cache_dir(tmp_path, monkeypatch):
     """Không test nào được ghi vào thư mục cache thật.
 

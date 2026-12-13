@@ -311,6 +311,9 @@ CALLBACK_ALLOWED_NETWORKS = tuple(
     n.strip() for n in get("CALLBACK_ALLOWED_NETWORKS", "127.0.0.0/8,::1/128").split(",") if n.strip()
 )
 
+# Goong: tên quán gần người dùng khi hỏi "tôi đang ở đâu" (toạ độ được gửi tới Goong). Trống = chỉ dùng OSM tại chỗ.
+GOONG_API_KEY = get("GOONG_API_KEY", "")
+GOONG_TIMEOUT_S = float(get("GOONG_TIMEOUT_S", "1.0"))
 CHAT_LOCATION_REFRESH_SECONDS = float(get("CHAT_LOCATION_REFRESH_SECONDS", "240.0"))
 CHAT_LOCATION_MAX_FIX_AGE_SECONDS = float(get("CHAT_LOCATION_MAX_FIX_AGE_SECONDS", "600.0"))
 CHAT_LOCATION_TTL_SECONDS = float(get("CHAT_LOCATION_TTL_SECONDS", "600.0"))

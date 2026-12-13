@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta, timezone
 import config
 from models import vlm
 from pipeline import conversation, device_ctx
-from services import poi, visioncare_client
+from services import goong, poi, visioncare_client
 
 logger = logging.getLogger("blind_assist")
 
@@ -345,10 +345,18 @@ def where_am_i() -> str:
         return "Chưa lấy được vị trí hiện tại của bạn."
     _, _, lat, lng, address = fix
     lead = "Lần định vị trước, bạn ở" if stale else "Bạn đang ở"
-    name = poi.nearby_name(lat, lng)
-    if name:
-        suffix = f", {address}" if address else ""
+    if named := goong.nearby_place(lat, lng):
+        name, near_address = named
+        suffix = f", {near_address or address}" if near_address or address else ""
         return f"{lead} gần {name}{suffix}."
+    place = poi.nearest_place(lat, lng)
+    if place:
+        name, meters = place
+        if meters <= 30:
+            suffix = f", {address}" if address else ""
+            return f"{lead} gần {name}{suffix}."
+        where = address or f"tọa độ {lat}, {lng}"
+        return f"{lead} {where}, gần {name} khoảng {round(meters, -1):.0f} mét."
     return f"{lead} {address or f'tọa độ {lat}, {lng}'}."
 
 

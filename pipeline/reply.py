@@ -8,6 +8,10 @@ if TYPE_CHECKING:
     from live.text_align import ReadPlan
 
 
+class ProgressNotice(str):
+    """Câu báo đang chờ, phát qua TTS nhưng không dùng làm ngữ cảnh hội thoại."""
+
+
 @dataclass
 class Reply:
     # Cue phát từ flash TRƯỚC audio (`X-Cue`).

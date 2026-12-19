@@ -9,7 +9,7 @@ import time
 
 import config
 from pipeline import device_ctx
-from pipeline.reply import Reply
+from pipeline.reply import ProgressNotice, Reply
 
 
 def estimate_tokens(text: str) -> int:
@@ -316,7 +316,7 @@ class _RecordedSpeech:
             if not self._aborted:
                 self._capture._commit(self._intent, self._lane, self._text)
             raise
-        if len(self._text) < 4500:
+        if not isinstance(piece, ProgressNotice) and len(self._text) < 4500:
             self._text += piece[:4500 - len(self._text)]
         return piece
 

@@ -52,7 +52,7 @@ _Chạy 2026-10-20T20:46:59 trên gpu156; VH commit `ece963b`; file `results/ocr
 
 **Dữ liệu.** SROIE ICDAR 2019 (Huang et al., ICDAR 2019), bản đăng lại jsdnrs/ICDAR2019-SROIE trên HuggingFace, test 361 hoá đơn (ảnh JPEG; hoá đơn Malaysia, tiếng Anh). Mỗi hoá đơn 2 câu hỏi tiếng Việt: "Tổng số tiền phải trả trên hoá đơn này là bao nhiêu?" / "Hoá đơn này ghi ngày nào?".
 
-**Cách đo.** VH **chưa có đường production riêng cho 'hỏi về chữ'** (chế độ chỉ có trong `docs/ARCHITECTURE_OCR.md`; `final_router` gọi `ocr_live.spoken(.., mode)` không truyền câu hỏi). Bàn đo dùng `prompts._COMMON` + câu hỏi qua đúng `ocr_live.read_image` (resize 1600 px q90, temperature 0, max_tokens 1024, xử lý sentinel) rồi `short_first_sentence`. Total = **số đầu tiên** trong câu trả lời, so ±0,005 với GT; date = ngày đầu tiên đọc được (dd/mm/yy(yy), dd MON yy, 'ngày D tháng M năm Y'…), so (ngày, tháng, năm), mơ hồ ngày/tháng đọc theo d/m/y. Mỗi câu: đúng / **nói sai** / từ chối ('không đọc chắc', 'chụp lại', sentinel) / không phân tích được.
+**Cách đo.** VH **chưa có đường production riêng cho 'hỏi về chữ'** (chế độ chỉ có trong `docs/reference/OCR_ARCHITECTURE.md`; `final_router` gọi `ocr_live.spoken(.., mode)` không truyền câu hỏi). Bàn đo dùng `prompts._COMMON` + câu hỏi qua đúng `ocr_live.read_image` (resize 1600 px q90, temperature 0, max_tokens 1024, xử lý sentinel) rồi `short_first_sentence`. Total = **số đầu tiên** trong câu trả lời, so ±0,005 với GT; date = ngày đầu tiên đọc được (dd/mm/yy(yy), dd MON yy, 'ngày D tháng M năm Y'…), so (ngày, tháng, năm), mơ hồ ngày/tháng đọc theo d/m/y. Mỗi câu: đúng / **nói sai** / từ chối ('không đọc chắc', 'chụp lại', sentinel) / không phân tích được.
 
 | Metric | Giá trị (95 % CI bootstrap theo mẫu) |
 |---|---|

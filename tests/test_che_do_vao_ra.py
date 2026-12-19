@@ -7,12 +7,10 @@
 """
 
 import asyncio
-import io
 import json
 from types import SimpleNamespace
 
 import pytest
-from PIL import Image
 
 import config
 from lanes import nav_live, ocr_live
@@ -26,7 +24,7 @@ from pipeline.reply import Reply
 
 DEV = "dev-mode"
 PAUSED, RESUMED = "Tạm tắt cảnh báo.", "Bật lại cảnh báo."
-EXIT_READ, EXIT_MONEY = "Thoát đọc chữ.", "Thoát đọc tiền."
+EXIT_READ = "Thoát đọc chữ."
 
 
 # ── DeviceSession: tạm dừng / dựng lại cảnh báo ──────────────────────────────────────────────
@@ -224,19 +222,6 @@ def test_status_phrases_do_not_delay_main_path(monkeypatch):
     _run(monkeypatch, scenario)
 
 
-@pytest.fixture(autouse=True)
-def _one_shot_ocr(monkeypatch):
-    """Các test dưới đây mô tả OCR đọc một lần rồi thoát (OCR_LIVE_PERSIST=0); chế độ bền có test riêng."""
-    monkeypatch.setattr(config, "OCR_LIVE_PERSIST", False)
-
-
-# ── ocr_live.run: báo thoát ──────────────────────────────────────────────────────────────────
-def _wide_jpeg() -> bytes:
-    out = io.BytesIO()
-    Image.new("RGB", (1000, 40), (200, 200, 200)).save(out, format="JPEG")
-    return out.getvalue()
-
-
 class _Box:
     def __init__(self, monkeypatch, mode="read", content=("Nội dung."), fallback=None):
         self.events: list[str] = []
@@ -271,25 +256,6 @@ class _Box:
         self.session = LiveSession("tok", "dev-ocr", "ocr", params)
 
 
-def _frames(box, *frames):
-    for frame in frames:
-        box.ws.feed_frame(frame)
-
-
-def test_exit_phrase_comes_after_content(monkeypatch):
-    box = _Box(monkeypatch)
-    _frames(box, _wide_jpeg())
-    asyncio.run(ocr_live.run(box.ws, box.session))
-    assert box.events == ["Nội dung.", EXIT_READ, "end"]
-
-
-def test_no_text_found_still_announces_exit(monkeypatch):
-    box = _Box(monkeypatch, content=[ocr_live._NO_TEXT])
-    _frames(box, _wide_jpeg())
-    asyncio.run(ocr_live.run(box.ws, box.session))
-    assert box.events == [ocr_live._NO_TEXT, EXIT_READ, "end"]
-
-
 def test_ocr_mailbox_preserves_camera_cadence_when_detector_skips_frames(monkeypatch):
     arrivals = iter((10.0, 10.4, 10.8, 11.2, 13.0))
     monkeypatch.setattr(ocr_live, "time", SimpleNamespace(monotonic=lambda: next(arrivals)))
@@ -309,151 +275,45 @@ def test_ocr_mailbox_preserves_camera_cadence_when_detector_skips_frames(monkeyp
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("late_text", [False, True])
-def test_live_ocr_exits_once_no_text_is_announced(monkeypatch, late_text):
-    """09/12 người dùng chốt: hết chữ để đọc thì thoát đọc chữ, tắt live ngay; chữ hiện muộn không còn được chờ."""
-    import numpy as np
+def test_disconnect_before_reading_is_silent(monkeypatch):
+    from tests.test_anh_ocr import BurstRig
 
-    monkeypatch.setattr(config, "OCR_ALIGN_TIMEOUT_S", 0.9)
-    monkeypatch.setattr(config, "OCR_GOOD_FRAMES", 1)
-    monkeypatch.setattr(ocr_live, "_NO_TEXT_EARLY_S", 0.25, raising=False)
-    monkeypatch.setattr(ocr_live.image_quality, "lane_b_reject_reason", lambda *_: None)
-    blank, text, captured = b"blank", b"text", b"capture"
-    monkeypatch.setattr(ocr_live, "_jpeg_size", lambda frame: (1600, 1200) if frame == captured else (640, 480))
-    monkeypatch.setattr(ocr_live.text_align, "decode_gray", lambda frame: (np.zeros((480, 640)), 640))
-    calls = 0
-
-    def detect(_):
-        nonlocal calls
-        calls += 1
-        return [(150, 180, 490, 230)] if late_text and calls == 6 else []
-
-    monkeypatch.setattr(ocr_live.text_align, "detector", lambda: SimpleNamespace(detect=detect))
-    box = _Box(monkeypatch, fallback=blank)
-    box.session.params["fallback_no_text"] = True
-
-    async def run():
-        task = asyncio.create_task(ocr_live.run(box.ws, box.session))
-        try:
-            for index in range(8):
-                _frames(box, text if late_text and index == 5 else blank)
-                await asyncio.sleep(0.08)
-                if any(msg["t"] == "capture" for msg in box.texts):
-                    _frames(box, captured)
-                    break
-            await asyncio.wait_for(task, 0.8)
-        finally:
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
-
-    asyncio.run(run())
-    assert box.events == [ocr_live.NO_TEXT, EXIT_READ, "end"]
-    assert not any(msg["t"] == "capture" for msg in box.texts)
-
-
-@pytest.mark.parametrize("has_live_text", [False, True])
-def test_ocr_does_not_reread_buffer_already_reported_blank(monkeypatch, has_live_text):
-    """Capture không về: dùng VGA có chữ, hoặc kết thúc mà không gọi model lại."""
-    import numpy as np
-
-    blank, text = b"blank", b"text"
-    monkeypatch.setattr(config, "OCR_ALIGN_TIMEOUT_S", 0.06)
-    monkeypatch.setattr(config, "OCR_GOOD_FRAMES", 100)
-    monkeypatch.setattr(config, "OCR_CAPTURE_WAIT_S", 0.01)
-    monkeypatch.setattr(ocr_live, "_jpeg_size", lambda _: (640, 480))
-    monkeypatch.setattr(ocr_live.text_align.Aligner, "cue_wait", lambda _: 0.0)
-    monkeypatch.setattr(ocr_live.image_quality, "lane_b_reject_reason", lambda *_: None)
-    monkeypatch.setattr(ocr_live.text_align, "decode_gray",
-                        lambda frame: (np.full((480, 640), frame == text, dtype=np.uint8), 640))
-    monkeypatch.setattr(ocr_live.text_align, "detector", lambda: SimpleNamespace(
-        detect=lambda gray: [(150, 180, 490, 230)] if gray[0, 0] else []))
-    box = _Box(monkeypatch, fallback=blank)
-    box.session.params["fallback_no_text"] = True
-    inputs = []
-    monkeypatch.setattr(ocr_live, "spoken", lambda jpeg, *_: inputs.append(jpeg) or ["Chữ trên khung mới."])
-
-    async def request_capture(*args):
-        return ocr_live.time.monotonic() - 4.0
-
-    monkeypatch.setattr(ocr_live, "_request_capture", request_capture)
-
-    async def run():
-        processed = asyncio.Event()
-        monkeypatch.setattr(ocr_live.text_align.Aligner, "step_gray", lambda *_: processed.set())
-        task = asyncio.create_task(ocr_live.run(box.ws, box.session))
-        _frames(box, text if has_live_text else blank)
-        await asyncio.wait_for(processed.wait(), 1.0)
-        _frames(box, blank)
-        await asyncio.wait_for(task, 2.0)
-
-    asyncio.run(run())
-    assert inputs == ([text] if has_live_text else [])
-    assert box.events == ["Chữ trên khung mới." if has_live_text else ocr_live.NO_TEXT, EXIT_READ, "end"]
-
-
-def test_alignment_ceiling_with_no_image_announces_exit(monkeypatch):
-    """Hết trần căn khung, không có ảnh nào đọc được -> trước đây im lặng; giờ báo thoát."""
-    box = _Box(monkeypatch)
-    monkeypatch.setattr(ocr_live, "pick_image", lambda *a: None)
-    _frames(box, _wide_jpeg())
-    asyncio.run(ocr_live.run(box.ws, box.session))
-    assert box.events == [EXIT_READ]
-
-
-def test_cancel_during_content_is_silent(monkeypatch):
-    box = _Box(monkeypatch)
-    box.hold = asyncio.Event()
-    _frames(box, _wide_jpeg())
+    rig = BurstRig(monkeypatch)
 
     async def go():
-        task = asyncio.create_task(ocr_live.run(box.ws, box.session))
-        await asyncio.sleep(0.2)
-        task.cancel()  # lượt mới / _stop_live huỷ task live
+        job = asyncio.create_task(ocr_live.run(rig.ws, rig.session))
+        await rig.cam.wait()
+        rig.ws.feed_disconnect()
+        await asyncio.wait_for(job, 1)
+
+    asyncio.run(go())
+    assert [frame["t"] for frame in rig.events] == ["cue", "cam"]
+
+
+def test_cancel_after_camera_end_is_silent(monkeypatch):
+    from tests.test_anh_ocr import BurstRig, _jpeg, _plan
+
+    rig = BurstRig(monkeypatch)
+    started = asyncio.Event()
+
+    async def read(*_):
+        started.set()
+        await asyncio.Future()
+
+    monkeypatch.setattr(ocr_live, "_speak_read", read)
+    monkeypatch.setattr(ocr_live.text_align, "plan_jpeg", lambda _: _plan(score=config.OCR_SHARP_GOOD))
+
+    async def go():
+        task = asyncio.create_task(ocr_live.run(rig.ws, rig.session))
+        await rig.cam.wait()
+        rig.ws.feed_frame(_jpeg(2048, 18))
+        await started.wait()
+        task.cancel()
         await asyncio.gather(task, return_exceptions=True)
 
     asyncio.run(go())
-    assert box.events == []
-
-
-def test_session_closed_after_content_skips_exit(monkeypatch):
-    box = _Box(monkeypatch)
-    box.on_speak = box.session.closed.set  # bị đóng đúng lúc nội dung vừa nói xong
-    _frames(box, _wide_jpeg())
-    asyncio.run(ocr_live.run(box.ws, box.session))
-    assert box.events == ["Nội dung."]
-
-
-def test_disconnect_before_reading_is_silent(monkeypatch):
-    box = _Box(monkeypatch)
-    box.ws.feed_disconnect()
-    asyncio.run(ocr_live.run(box.ws, box.session))
-    assert box.events == []
-
-
-def test_money_retry_announces_exit_money_after_sentence(monkeypatch):
-    from tests.test_money_retry import _drive, _fast, _jpeg, _patch_read
-
-    _fast(monkeypatch)
-    box = _Box(monkeypatch, mode="money_retry")
-    _patch_read(monkeypatch)
-    asyncio.run(_drive(box, [(0.4, _jpeg(True, 192, 144))]))
-    assert box.events == ["50 nghìn đồng", EXIT_MONEY, "end"]
-
-
-def test_money_retry_cancelled_is_silent(monkeypatch):
-    from tests.test_money_retry import _fast
-
-    _fast(monkeypatch)
-    box = _Box(monkeypatch, mode="money_retry")
-
-    async def go():
-        task = asyncio.create_task(ocr_live.run(box.ws, box.session))
-        await asyncio.sleep(0.1)
-        box.session.closed.set()
-        await task
-
-    asyncio.run(go())
-    assert box.events == []
+    assert [frame["t"] for frame in rig.events] == ["cue", "cam", "end"]
+    assert rig.session.closed.is_set()
 
 
 # ── câu dựng sẵn ─────────────────────────────────────────────────────────────────────────────
@@ -461,10 +321,10 @@ def test_new_phrases_are_prerendered():
     keys = set(phrases.collect())
     from pipeline import tts
 
-    for line in (PAUSED, RESUMED, EXIT_READ, EXIT_MONEY):
-        assert tts.phrase_key(line) in keys, line
+    for line in (PAUSED, RESUMED, *ocr_live.STATIC_SPEECH):
+        assert all(tts.phrase_key(sentence) in keys for sentence in tts._sentences([line])), line
 
 
 def test_constants_match_spec():
     assert device_session.NAV_PAUSED == PAUSED and device_session.NAV_RESUMED == RESUMED
-    assert ocr_live.EXIT_READ == EXIT_READ and ocr_live.EXIT_MONEY == EXIT_MONEY
+    assert ocr_live.EXIT_READ == EXIT_READ

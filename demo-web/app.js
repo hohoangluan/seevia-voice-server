@@ -7,10 +7,10 @@
 //                    0x04 JPEG + det | ocr                 (khung server vừa xử lý + box của chính nó)
 //   trang -> server  hello | ping
 //
-// Hợp đồng ở docs/FIRMWARE_ENDPOINTS.md (mục "Xem"). Khung `det`/`ocr` luôn đi ngay sau JPEG nó được tính trên,
+// Hợp đồng ở docs/reference/GLASSES_PROTOCOL.md (mục "Xem"). Khung `det`/`ocr` luôn đi ngay sau JPEG nó được tính trên,
 // nên box vẽ đúng lên đúng khung dù server xử lý chậm hơn kính gửi.
 
-import { hazardText } from "./hazard-ui.js";
+import { hazardText, hazardName } from "./hazard-ui.js";
 import { CALL_PHASE, updateCall, callText } from "./call-ui.js";
 import { decodeBlocks, BLOCK_ALIGN, SAMPLE_RATE } from "./adpcm.js";
 
@@ -328,7 +328,8 @@ const tasks = (() => {
       const request = resultTurn(turn);
       let t = request ? findRequest(request) : findTurn(turn);
       if (request && !t) {
-        t = { request, turns: [], name: "Kết quả từ điện thoại", icon: "i-smartphone", state: "result", result: "", at: Date.now() };
+        const notice = request.startsWith("sms-") ? "Nội dung tin nhắn" : request.startsWith("phone-") ? "Thông báo từ điện thoại" : "";
+        t = { request, turns: [], name: notice || "Kết quả từ điện thoại", icon: notice ? "i-msg" : "i-smartphone", state: "result", result: "", at: Date.now() };
         add(t);
       }
       if (!t) return;
@@ -617,6 +618,8 @@ const history = (() => {
         const result = id.startsWith("result-");
         const base = result ? id.replace(/\.\d+$/, "") : id;
         const resultTitle = base.startsWith("result-msg-") ? "Tin nhắn đến"
+          : base.startsWith("result-sms-") ? "Nội dung tin nhắn"
+          : base.startsWith("result-phone-") ? "Thông báo từ điện thoại"
           : base.startsWith("result-call-") ? "Thông báo cuộc gọi" : "Kết quả từ điện thoại";
         let g = groups.get(base);
         // Live mang id lượt đã mở nó: sau reply_end phải sang thẻ riêng, nếu không
@@ -909,7 +912,7 @@ function drawOverlay() {
       ctx.strokeRect(x0, y0, x1 - x0, y1 - y0);
       ctx.setLineDash([]);
 
-      const label = `${b.level >= 2 ? `L${b.level} ` : ""}${b.kind} ${fmtNum(b.score, 2)}`;
+      const label = `${b.level >= 2 ? `L${b.level} ` : ""}${hazardName(b.kind)}${b.kind === "object" ? "" : ` ${fmtNum(b.score, 2)}`}`;
       ctx.font = `600 ${12 * d}px "JetBrains Mono", monospace`;
       const tw = ctx.measureText(label).width + 12 * d, th = 20 * d;
       const ly = y0 - th >= R.y ? y0 - th : y0;
@@ -979,8 +982,8 @@ const CUE_VI = {
   ocr_captured: ["Đã chụp ảnh để đọc", "i-camera"],
   ocr_read: ["Đọc từ ảnh lúc bấm nút", "i-text"],
   received: ["Tín hiệu đã nhận lệnh", "i-check"],
-  nav_alert_on: ["Bật chế độ di chuyển an toàn", "i-shield"],
-  nav_alert_off: ["Tắt chế độ di chuyển an toàn", "i-shield"],
+  nav_alert_on: ["Bật cảnh báo vật cản", "i-shield"],
+  nav_alert_off: ["Tắt cảnh báo vật cản", "i-shield"],
   ocr_no_text: ["Không thấy chữ", "i-eye"],
   ocr_nothing_to_reread: ["Chưa có gì để đọc lại", "i-eye"],
   shutter: ["Tiếng chụp ảnh", "i-camera"],
@@ -1009,7 +1012,9 @@ const capture = {
   received(f) {
     this.since = null;
     $("capture-status").hidden = false;
-    $("capture-text").textContent = `Server đã nhận ảnh ${f.capture_size.toUpperCase()} · ${f.w}×${f.h}`;
+    $("capture-text").textContent = Number.isFinite(f.score)
+      ? `Server đã chọn ảnh ${f.w}×${f.h}`
+      : `Server đã nhận ảnh ${f.capture_size.toUpperCase()} · ${f.w}×${f.h}`;
     $("capture-time").textContent = fmtMs(f.capture_ms);
   },
   end() {

@@ -202,9 +202,6 @@ def test_refresh_is_nonblocking_and_validates_hash_per_glasses(monkeypatch):
             assert phone_contacts.cached("a") == {"em iu": ("***111",)}
             assert phone_contacts.cached("b") is None
             phone_contacts.prefetch("a")
-            assert len(seen) == 2
-            phone_contacts._books["a"].expires = 0
-            phone_contacts.prefetch("a")
             await phone_contacts._refreshing["a"]
             assert seen[-1] == ("a", "h1")
             assert phone_contacts.cached("a") == {"em iu": ("***111",)}
@@ -218,6 +215,45 @@ def test_refresh_is_nonblocking_and_validates_hash_per_glasses(monkeypatch):
 
     asyncio.run(check())
 
+
+
+def test_contact_added_on_phone_is_known_in_the_next_turn(monkeypatch):
+    """Kính thật 17/12: thêm Ngọc Hương lúc 06:00:28, nhắn lúc 06:00:37 vẫn "Không tìm thấy ngọc hương"."""
+    from services import phone_contacts
+
+    server = {"hash": "h1", "contacts": [{"name": "em iu", "number_tails": ["***111"]}]}
+    down = []
+
+    def fetch(device, known_hash):
+        if down:
+            raise phone_contacts.visioncare_client.VisionCareAPIError("AB tắt")
+        return {**server, "contacts": None} if server["hash"] == known_hash else dict(server)
+
+    monkeypatch.setattr(phone_contacts.visioncare_client, "phone_contacts", fetch)
+
+    async def turn_start():
+        phone_contacts.prefetch("moi-them")
+        assert "moi-them" in phone_contacts._refreshing
+        await phone_contacts._refreshing["moi-them"]
+
+    async def check():
+        with device_ctx.use("moi-them", per_device=True):
+            phone_contacts.prefetch("moi-them", hello=True)
+            await phone_contacts._refreshing["moi-them"]
+            server.update(hash="h2", contacts=[*server["contacts"], {"name": "Ngọc Hương", "number_tails": ["***222"]}])
+            await turn_start()
+            assert "Ngọc Hương" in phone_contacts.cached("moi-them")
+            down.append(True)  # AB chớp tắt: giữ danh bạ đang có
+            await turn_start()
+            assert "Ngọc Hương" in phone_contacts.cached("moi-them")
+            # Nối lại (có thể đã đổi ghép đôi) mà AB lỗi: không dùng lại danh bạ cũ, và chưa hỏi dồn dập.
+            phone_contacts.prefetch("moi-them", hello=True)
+            await phone_contacts._refreshing["moi-them"]
+            assert phone_contacts.cached("moi-them") is None
+            phone_contacts.prefetch("moi-them")
+            assert "moi-them" not in phone_contacts._refreshing
+
+    asyncio.run(check())
 
 
 def test_sms_verb_misheard_as_nang_does_not_route_to_call(monkeypatch):

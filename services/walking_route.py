@@ -22,7 +22,10 @@ def distance(a: Point, b: Point) -> float:
 
 def _point(coordinates) -> Point:
     lng, lat = coordinates
-    return float(lat), float(lng)
+    lat, lng = float(lat), float(lng)
+    if not (-90 <= lat <= 90 and -180 <= lng <= 180):
+        raise ValueError("Invalid route coordinates")
+    return lat, lng
 
 
 def _street(name: str) -> str:
@@ -138,20 +141,33 @@ class Guidance:
         self.progress = 0.0
         self.next_turn = 0
         self.warned = False
+        self.waiting_for_accuracy = False
 
     def next_instruction(self) -> tuple[str, int]:
         if self.next_turn < len(self.route.turns):
             turn = self.route.turns[self.next_turn]
             return turn.words, round(max(0, turn.at - self.progress))
-        return "Đã tới nơi.", round(max(0, self.route.offsets[-1] - self.progress))
+        return "Đến cuối lộ trình đi bộ", round(max(0, self.route.offsets[-1] - self.progress))
 
-    def update(self, point: Point) -> tuple[str, str | None]:
+    def update(self, point: Point, *, accuracy_m: float = 0) -> tuple[str, str | None]:
         error, along = self.route.match(point, self.progress)
         if error > OFF_ROUTE_M:
+            self.waiting_for_accuracy = False
             if self.entry_distance and distance(point, self.route.points[0]) <= self.entry_distance + 5:
                 return "joining", None
             return "off_route", None
         self.entry_distance = 0.0
+        # Không chuyển bước rẽ chỉ vì một vị trí sai số lớn nhảy qua ngã rẽ.
+        # Khi có vị trí tốt hơn, vẫn còn cả bước rẽ lẫn tiến độ để xét lại.
+        if accuracy_m > TURN_M:
+            next_at = (self.route.turns[self.next_turn].at if self.next_turn < len(self.route.turns)
+                       else self.route.offsets[-1])
+            if next_at - along <= max(ARRIVAL_M, accuracy_m):
+                if not self.waiting_for_accuracy:
+                    self.waiting_for_accuracy = True
+                    return "on_route", "Vị trí GPS chưa đủ chính xác. Tôi đang kiểm tra lại."
+                return "on_route", None
+        self.waiting_for_accuracy = False
         self.progress = max(self.progress, along)
         if (self.route.offsets[-1] - self.progress < ARRIVAL_M
                 and distance(point, self.route.points[-1]) < ARRIVAL_M):

@@ -1,16 +1,18 @@
-"""Chính sách ảnh đọc chữ (2026-10-22): đọc thẳng ảnh lượt SVGA, xin ĐÚNG MỘT `capture` khi chữ nhỏ, chặn vòng lặp Gemma."""
+"""Luồng OCR một lần, chọn ảnh theo độ nét vùng chữ và đọc ảnh lượt đạt chuẩn."""
 
 import asyncio
 import io
 import json
 from types import SimpleNamespace
 
+import cv2
+import numpy as np
 import pytest
 from PIL import Image
 
 import config
 from lanes import ocr_live, repeat_guard
-from live import protocol, text_align
+from live import camera_caps, protocol, text_align
 from live.session import LiveSession
 from live.ws_adapter import LiveSocket
 from pipeline import final_router
@@ -114,246 +116,184 @@ def test_read_image_stops_runaway_stream(monkeypatch):
     assert "".join(pieces).count("Coca-Cola") <= 4
 
 
-# ── ocr_live.run: đường chụp một lần ─────────────────────────────────────────────────────────
 def _jpeg(w, h, color=(200, 200, 200)) -> bytes:
     out = io.BytesIO()
     Image.new("RGB", (w, h), color).save(out, format="JPEG")
     return out.getvalue()
 
 
-class _Rig:
-    def __init__(self, monkeypatch, size="sxga", fallback=b"turn-image"):
-        self.sent: list[dict] = []
-        self.said: list[str] = []
-        self.read: list[bytes] = []
+def _plan(width=2048, score=900, *, boxes=((80, 100, 500, 160),), reason=None):
+    return text_align.ReadPlan("burst", width=width, score=score, boxes=boxes,
+                               gray_size=(800, 600), reason=reason)
+
+
+class BurstRig:
+    def __init__(self, monkeypatch, *, params=None, new_camera=True, camera=None):
+        self.events = []
+        self.debug = []
+        self.cam = asyncio.Event()
+        self.session = LiveSession("tok", "test-ocr-burst", "ocr", params or {})
 
         async def send_text(s):
-            self.sent.append(json.loads(s))
+            frame = json.loads(s)
+            self.events.append(frame)
+            if frame["t"] == "cam":
+                self.cam.set()
 
-        async def send_bytes(b):
+        async def send_bytes(_):
             pass
 
         async def speak(ws, text):
-            self.said.append("".join(text))
+            self.events.extend(await asyncio.to_thread(list, text))
 
-        def spoken(jpeg, mode, device):
-            self.read.append(jpeg)
-            return ["Nội dung."]
+        async def read(ws, session, image, mode, attempt_id):
+            self.events.append(image)
 
         monkeypatch.setattr(ocr_live, "speak_ws", speak)
-        monkeypatch.setattr(ocr_live.speech, "sync_iter", lambda agen, loop: agen)
-        monkeypatch.setattr(ocr_live, "spoken", spoken)
-        monkeypatch.setattr(config, "LIVE_MAX_FPS", 0)
-        self.ws = LiveSocket(send_text, send_bytes)
-        self.session = LiveSession("tok", "dev-cap", "ocr", {"mode": "read", "capture_size": size, "fallback_jpeg": fallback})
+        monkeypatch.setattr(ocr_live, "_speak_read", read)
+        monkeypatch.setattr(config, "OCR_BURST_S", 0.1)
+        monkeypatch.setattr(config, "OCR_BURST_WAIT_S", 0.2)
+        caps = camera_caps.parse({"camera": {"sensor": "ov3660", "max": "qxga"}}) if new_camera else camera_caps.DEFAULT
+        if camera is not None:
+            caps = camera_caps.parse({"camera": camera})
+        self.ws = LiveSocket(send_text, send_bytes, debug=self.debug.append, camera=caps)
+
+    async def run(self, *frames):
+        job = asyncio.create_task(ocr_live.run(self.ws, self.session))
+        await asyncio.wait_for(self.cam.wait(), 1)
+        for jpeg in frames:
+            self.ws.feed_frame(jpeg)
+        await asyncio.wait_for(job, 2)
 
 
-def _plan_with_text(monkeypatch, has_text=True):
-    boxes = (_box(30),) if has_text else ()
-    monkeypatch.setattr(text_align, "plan_jpeg", lambda jpeg: text_align.ReadPlan("read" if has_text else "try", boxes=boxes))
+@pytest.mark.parametrize("new_camera,camera,width,size", [
+    (True, None, 2048, "qxga"),
+    (False, None, 1600, "uxga"),
+    # Kính XIAO 16/12: OV2640 nén phần mềm, frame buffer tới SVGA -> xin đúng SVGA, ảnh 800 px là đủ cỡ (không chờ oan).
+    (True, {"sensor": "ov2640", "max": "svga"}, 800, "svga"),
+])
+def test_burst_keeps_sharpest_full_frame_and_ends_before_read(monkeypatch, new_camera, camera, width, size):
+    rig = BurstRig(monkeypatch, new_camera=new_camera, camera=camera)
+    sharp, blur, blank = [_jpeg(width, 18, (shade,) * 3) for shade in (153, 154, 155)]
+    too_small = _jpeg(int(width * 0.9) - 1, 18)
+    plans = {sharp: _plan(width, 3400), blur: _plan(width, 700), blank: _plan(width, 9000, boxes=())}
+    monkeypatch.setattr(text_align, "plan_jpeg", plans.__getitem__)
+    asyncio.run(rig.run(blur, sharp, too_small, blank))
+    assert rig.events == [{"t": "cue", "id": "hold_still"},
+                          {"t": "cam", "size": size, "fps": 3, "quality": 10, "mode": "ocr"},
+                          {"t": "end"}, sharp, ocr_live.EXIT_READ]
+    assert rig.debug[0]["phase"] == "captured"
+    assert rig.debug[0]["score"] == 3400 and rig.debug[0][protocol.DEBUG_JPEG] == sharp
 
 
-def test_one_shot_asks_exactly_one_capture_and_reads_it(monkeypatch):
-    rig = _Rig(monkeypatch)
-    _plan_with_text(monkeypatch)
-    hi = _jpeg(1280, 960)
-    rig.ws.feed_frame(hi)
-    asyncio.run(ocr_live.run(rig.ws, rig.session))
-    assert rig.sent[:3] == [
-        {"t": "cue", "id": "hold_still"}, {"t": "capture", "size": "sxga"}, {"t": "cue", "id": "shutter"},
-    ]
-    assert not any(f["t"] == "cam" for f in rig.sent), "không stream khung live"
-    assert rig.read == [hi]
-    assert rig.sent[-1] == {"t": "end"}
-    assert ocr_live.EXIT_READ not in rig.said, "đường nhanh không có câu mở chế độ nên không báo thoát"
+def test_good_frame_ends_early_without_scoring_remaining_frames(monkeypatch):
+    rig = BurstRig(monkeypatch)
+    bad, good, later = [_jpeg(2048, 18, (shade,) * 3) for shade in (140, 141, 142)]
+    plans = {bad: _plan(score=600), good: _plan(score=config.OCR_SHARP_GOOD)}
+    # Any call with the third frame would raise KeyError.
+    monkeypatch.setattr(text_align, "plan_jpeg", plans.__getitem__)
+    asyncio.run(rig.run(bad, good, later))
+    assert rig.events[2:4] == [{"t": "end"}, good]
 
 
-def test_one_shot_ignores_small_live_frames_and_waits_for_capture(monkeypatch):
-    rig = _Rig(monkeypatch, size="uxga")
-    _plan_with_text(monkeypatch)
-    hi = _jpeg(1600, 1200)
-    rig.ws.feed_frame(_jpeg(640, 480))
-    rig.ws.feed_frame(hi)
-    asyncio.run(ocr_live.run(rig.ws, rig.session))
-    assert rig.read == [hi]
+def test_steady_camera_stops_burst_before_absolute_threshold(monkeypatch):
+    """Ảnh chữ thật nét chỉ được vài trăm điểm: hai khung liên tiếp gần như trùng nhau thì dừng, không chờ hết 2,5 s."""
+    rig = BurstRig(monkeypatch)  # BurstRig rút trần thời gian; đặt lại dài để chứng minh dừng nhờ camera yên
+    monkeypatch.setattr(config, "OCR_BURST_S", 5.0)
+    monkeypatch.setattr(config, "OCR_BURST_WAIT_S", 5.0)
+    first, second, later = [_jpeg(2048, 18, (shade,) * 3) for shade in (120, 121, 122)]
+    plans = {first: _plan(score=300), second: _plan(score=320)}
+    # Khung thứ ba mà bị chấm thì KeyError: phải dừng sau khung thứ hai.
+    monkeypatch.setattr(text_align, "plan_jpeg", plans.__getitem__)
+    asyncio.run(rig.run(first, second, later))
+    assert rig.events[2:4] == [{"t": "end"}, second]
 
 
-def test_one_shot_falls_back_to_turn_image_on_timeout(monkeypatch):
-    rig = _Rig(monkeypatch)
-    monkeypatch.setattr(config, "OCR_CAPTURE_WAIT_S", 0.2)
-    asyncio.run(ocr_live.run(rig.ws, rig.session))
-    assert rig.read == [b"turn-image"]
+def test_moving_camera_keeps_collecting_frames(monkeypatch):
+    monkeypatch.setattr(config, "OCR_BURST_MAX_FRAMES", 3)
+    rig = BurstRig(monkeypatch)
+    frames = [_jpeg(2048, 18, (shade,) * 3) for shade in (30, 200, 90)]
+    plans = dict(zip(frames, (_plan(score=300), _plan(score=320), _plan(score=900))))
+    monkeypatch.setattr(text_align, "plan_jpeg", plans.__getitem__)
+    asyncio.run(rig.run(*frames))
+    assert rig.events[2:4] == [{"t": "end"}, frames[2]]
 
 
-def test_one_shot_falls_back_when_new_image_has_no_text(monkeypatch):
-    """Người dùng đã dời tay trong lúc đẩy ảnh: ảnh mới không còn chữ thì đọc ảnh lượt (đã có chữ)."""
-    rig = _Rig(monkeypatch)
-    _plan_with_text(monkeypatch, has_text=False)
-    rig.ws.feed_frame(_jpeg(1280, 960))
-    asyncio.run(ocr_live.run(rig.ws, rig.session))
-    assert rig.read == [b"turn-image"]
+def test_burst_frame_limit_stops_after_first_two_frames(monkeypatch):
+    monkeypatch.setattr(config, "OCR_BURST_MAX_FRAMES", 2)
+    rig = BurstRig(monkeypatch)
+    first, second, extra = [_jpeg(2048, 18, (shade,) * 3) for shade in (147, 148, 149)]
+    plans = {first: _plan(score=800), second: _plan(score=1200)}
+    monkeypatch.setattr(text_align, "plan_jpeg", plans.__getitem__)
+    asyncio.run(rig.run(first, second, extra))
+    assert rig.events[2:4] == [{"t": "end"}, second]
 
 
-# ── final_router._lane_b ─────────────────────────────────────────────────────────────────────
-class _Warmer:
-    def __init__(self, plan):
-        self.plan, self.calls = plan, []
-
-    def assess_buffer(self):
-        async def get():
-            return self.plan
-
-        return asyncio.ensure_future(get())
-
-    def session(self, mode, params=None):
-        self.calls.append((mode, params))
-        return SimpleNamespace(token="tok-1")
+@pytest.mark.parametrize("expected", [ocr_live.NO_IMAGE, ocr_live.NO_TEXT, ocr_live.BLURRY])
+def test_burst_ends_then_speaks_failure(monkeypatch, expected):
+    rig = BurstRig(monkeypatch)
+    frame = _jpeg(2048, 18)
+    plan = _plan(boxes=()) if expected == ocr_live.NO_TEXT else _plan(score=0)
+    monkeypatch.setattr(text_align, "plan_jpeg", lambda _: plan)
+    asyncio.run(rig.run(*(() if expected == ocr_live.NO_IMAGE else (frame,))))
+    assert rig.events[2:] == [{"t": "end"}, expected, ocr_live.EXIT_READ]
 
 
-def _route(plan, monkeypatch, spoken=None, collect=False, jpeg=b"turn-image"):
-    ctx = SimpleNamespace(device="dev-b", single_shot=False, loop=None, prewarmer=_Warmer(plan))
+def test_too_small_frames_use_good_turn_image_on_timeout(monkeypatch):
+    turn_image = _jpeg(800, 600)
+    rig = BurstRig(monkeypatch, params={"fallback_jpeg": turn_image, "fallback_plan": _plan(800)})
+    asyncio.run(rig.run(_jpeg(640, 480)))
+    assert rig.events[2:4] == [{"t": "end"}, turn_image]
+
+
+@pytest.mark.parametrize("width,score,has_text,dark,direct", [
+    (1399, 900, True, False, False),
+    (1400, 900, True, False, True),
+    (1600, 0, True, False, False),
+    (1600, 0, False, False, False),
+    (1600, 900, True, True, False),
+])
+def test_router_only_reads_turn_directly_when_large_and_usable(monkeypatch, width, score, has_text, dark, direct):
+    jpeg = _jpeg(width, 80)
+    plan = _plan(width, score, boxes=((10, 10, 200, 50),) if has_text else (),
+                 reason=ocr_live.image_quality._TOO_DARK if dark else None)
 
     async def image():
         return SimpleNamespace(jpeg=jpeg)
 
-    ctx.image = image
-    if spoken is not None:
-        monkeypatch.setattr(ocr_live, "spoken", spoken)
-    monkeypatch.setattr(final_router, "_sync", lambda ctx, agen: agen)
-
-    async def go():
-        reply = await final_router._lane_b(ctx, Decision("ocr", "read"), "đọc chữ")
-        if collect:  # cùng event loop với generator đang treo
-            reply.spoken = [p async for p in reply.speech]
-        return reply
-
-    return asyncio.run(go()), ctx
-
-
-def test_lane_b_big_text_reads_turn_image_without_live(monkeypatch):
-    plan = text_align.ReadPlan("read", line_px=30, width=800)
-    async def reads(jpeg, mode, dev):
-        yield "x"
-
-    reply, ctx = _route(plan, monkeypatch, spoken=reads)
-    assert reply.live is None and not reply.cues and ctx.prewarmer.calls == []
+    ctx = SimpleNamespace(image=image, single_shot=False, device="ocr", loop=None,
+                          prewarmer=SimpleNamespace(assess_buffer=lambda: None,
+                              session=lambda mode, params: LiveSession("token", "ocr", mode, params)))
+    monkeypatch.setattr(text_align, "plan_jpeg", lambda _: plan)
+    monkeypatch.setattr(final_router, "_sync", lambda ctx, pieces: pieces)
+    reply = asyncio.run(final_router._lane_b(ctx, Decision("ocr"), "đọc chữ"))
+    assert not reply.cues
+    if direct:
+        assert reply.live is None and reply.ocr_plan is plan
+        asyncio.run(reply.speech.aclose())
+    else:
+        assert reply.live == "ocr" and reply.live_token == "token"
 
 
-def test_lane_b_boxes_found_but_model_sees_no_text_goes_live(monkeypatch):
-    """Kính thật 12/12: dò thấy 2 hộp, model trả NO_TEXT -> phải căn chữ live, không kết thúc."""
-    async def none(jpeg, mode, dev):
-        yield ocr_live.NO_TEXT + "\n"
-
-    plan = text_align.ReadPlan("read", line_px=36, width=800)
-    reply, ctx = _route(plan, monkeypatch, spoken=none)
-    assert reply.live == "ocr" and reply.cues == ["ocr_start"]
-    assert ctx.prewarmer.calls[0][1]["fallback_no_text"] is True
-
-
-def test_lane_b_small_text_asks_one_capture_without_cue(monkeypatch):
-    plan = text_align.ReadPlan("capture", size="sxga", line_px=12, width=800)
-    reply, ctx = _route(plan, monkeypatch)
-    assert reply.live == "ocr" and reply.live_token == "tok-1" and not reply.cues
-    mode, params = ctx.prewarmer.calls[0]
-    assert mode == "ocr" and params["capture_size"] == "sxga" and params["fallback_jpeg"] == b"turn-image"
-
-
-def test_lane_b_detector_miss_reads_when_gemma_finds_text(monkeypatch):
-    async def reads(jpeg, mode, dev):
-        yield "Biển hiệu.\n"
-        yield "Mở cửa 8 giờ."
-
-    reply, ctx = _route(text_align.ReadPlan("try"), monkeypatch, spoken=reads, collect=True)
-    assert reply.live is None and ctx.prewarmer.calls == []
-    assert reply.spoken == ["Biển hiệu.\n", "Mở cửa 8 giờ."]
-
-
-def test_lane_b_detector_miss_goes_live_when_gemma_sees_no_text(monkeypatch):
-    async def none(jpeg, mode, dev):
-        yield ocr_live.NO_TEXT + "\n"
-
-    reply, ctx = _route(text_align.ReadPlan("try"), monkeypatch, spoken=none)
-    assert reply.live == "ocr" and reply.cues == ["ocr_start"]
-    assert "capture_size" not in ctx.prewarmer.calls[0][1]
-
-
-def test_lane_b_detector_miss_goes_live_on_llm_error(monkeypatch):
-    async def boom(jpeg, mode, dev):
-        raise ocr_live.llm.LLMError("mạng")
-        yield ""
-
-    reply, _ = _route(text_align.ReadPlan("try"), monkeypatch, spoken=boom)
-    assert reply.live == "ocr"
-
-
-def test_lane_b_dark_turn_image_takes_new_frames_instead_of_refusing(monkeypatch):
-    """Kính thật 11/12: bấm nút lúc đang đi đường, ảnh lượt đen vì camera vừa đổi độ phân giải."""
-    out = io.BytesIO()
-    Image.new("L", (800, 600), 7).save(out, format="JPEG")
-    reply, ctx = _route(text_align.ReadPlan("try"), monkeypatch, jpeg=out.getvalue())
-    assert reply.live == "ocr" and reply.cues == ["ocr_start"] and not reply.speech
-    assert ctx.prewarmer.calls[0][1]["fallback_jpeg"] == out.getvalue()
-
-
-def test_lane_b_tiny_text_goes_to_alignment(monkeypatch):
-    reply, _ = _route(text_align.ReadPlan("align", line_px=3, width=800), monkeypatch)
-    assert reply.live == "ocr" and reply.cues == ["ocr_start"]
-
-
-def test_capture_frames_are_accepted_by_mailbox_limit():
-    """UXGA q12 ~127 KB, ảnh nhiều chi tiết tới ~190 KB: vẫn dưới trần LIVE_MAX_FRAME_BYTES (300 KB) của server."""
-    assert 200_000 < config.LIVE_MAX_FRAME_BYTES
-    assert protocol.capture("sxga") == json.dumps({"t": "capture", "size": "sxga"})
-
-
-# ── ảnh mờ: chụp lại một lần ─────────────────────────────────────────────────────────────────
-def _text_gray(blur=0.0):
-    import cv2
-    import numpy as np
-
-    img = np.full((600, 800), 255, np.uint8)
-    for i in range(5):
-        cv2.putText(img, "Chuong %d noi dung sach" % i, (80, 140 + 80 * i), cv2.FONT_HERSHEY_SIMPLEX, 1.4, 0, 3)
-    return cv2.GaussianBlur(img, (0, 0), blur) if blur else img
-
-
-def test_blur_ratio_separates_sharp_from_shaken():
-    sharp, shaken = _text_gray(), _text_gray(2.5)
-    boxes = [(60, 100, 700, 560)]
-    assert text_align.blur_ratio(sharp, boxes) > config.OCR_BLUR_RATIO * 3
-    assert text_align.blur_ratio(shaken, boxes) < config.OCR_BLUR_RATIO
-    assert text_align.blur_ratio(sharp, []) == 0.0
-    assert text_align.blur_ratio(sharp, [(0, 0, 8, 8)]) == 0.0  # vùng quá nhỏ: không đo, không đoán là mờ
-
-
-def test_lane_b_blurry_text_recaptures_once_after_settle(monkeypatch):
-    plan = text_align.ReadPlan("read", line_px=30, width=800, blur=2.0)
-    reply, ctx = _route(plan, monkeypatch)
-    assert reply.live == "ocr" and not reply.cues
-    params = ctx.prewarmer.calls[0][1]
-    assert params["capture_size"] == "svga" and params["capture_settle_s"] == config.OCR_BLUR_SETTLE_S
-
-
-def test_lane_b_unknown_blur_reads_directly(monkeypatch):
-    async def reads(jpeg, mode, dev):
-        yield "x"
-
-    plan = text_align.ReadPlan("read", line_px=30, width=800, blur=0.0)
-    reply, ctx = _route(plan, monkeypatch, spoken=reads)
-    assert reply.live is None and ctx.prewarmer.calls == []
-
-
-def test_lane_b_small_and_blurry_keeps_planned_size(monkeypatch):
-    plan = text_align.ReadPlan("capture", size="sxga", line_px=12, width=800, blur=1.5)
-    _, ctx = _route(plan, monkeypatch)
-    assert ctx.prewarmer.calls[0][1]["capture_size"] == "sxga"
-
-
-def test_one_shot_blurry_says_hold_still_before_capturing(monkeypatch):
-    rig = _Rig(monkeypatch, size="svga")
-    rig.session.params["capture_settle_s"] = 0.05
-    _plan_with_text(monkeypatch)
-    rig.ws.feed_frame(_jpeg(800, 600))
-    asyncio.run(ocr_live.run(rig.ws, rig.session))
-    kinds = [f["t"] for f in rig.sent]
-    assert kinds.index("cue") < kinds.index("capture")
+def test_selector_finds_sharpest_frame_in_at_least_95_percent_of_motion_bursts(monkeypatch):
+    monkeypatch.setattr(text_align, "detector", text_align.MorphDetector)
+    rng = np.random.default_rng(1660)
+    correct = 0
+    for i in range(24):
+        image = np.full((1536, 2048), 207 + i % 5 * 7, np.uint8)
+        for line in range(4):
+            cv2.putText(image, f"LICH HEN {i:02d}/12 - MA SO {12800+i+line}", (70 + i * 14, 280 + 90 * line),
+                        cv2.FONT_HERSHEY_SIMPLEX, 1.5 + i % 3 * 0.28, 18 + i, 3 + i % 2, cv2.LINE_AA)
+        kinds = rng.permutation([0, 5, 9, 15, 23])
+        best, best_score = None, -1.0
+        for blur in kinds:
+            motion = np.ones((1, int(blur)), np.float32) / blur if blur else None
+            frame = image if motion is None else cv2.filter2D(image, -1, motion)
+            jpeg = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 10])[1].tobytes()
+            plan = text_align.plan_jpeg(jpeg)
+            if plan.boxes and plan.score > best_score:
+                best, best_score = blur, plan.score
+            if plan.boxes and plan.score >= config.OCR_SHARP_GOOD:
+                break
+        correct += best == 0
+    assert correct / 24 >= 0.95, f"{correct}/24 sharpest frames selected"

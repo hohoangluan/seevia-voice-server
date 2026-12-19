@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 from app import app
 from handlers import action_flow
 from lanes import nav_live
-from live import hazard
+from live import hazard, hazard_audio, protocol
 from live.session import LiveSession
 from pipeline import device_ctx, usage_sessions
 from pipeline.usage_tasks import tracker
@@ -155,10 +155,11 @@ def test_alert_only_when_spoken(monkeypatch, events):
         return ws.sent
 
     sent = asyncio.run(go())
-    spoken = [json.loads(v) for k, v in sent if k == "t" and '"hazard"' in v]
     alerts = _of(events, "alert_raised")
-    assert len(spoken) >= 1 and len(alerts) == len(spoken)
-    assert all(a["session_id"] == sid and a["level"] == s["level"] for a, s in zip(alerts, spoken))
+    assert alerts and all(a["session_id"] == sid for a in alerts)
+    assert not [v for k, v in sent if k == "t" and '"hazard"' in v]
+    spoken = [v for k, v in sent if k == "b"]
+    assert spoken == [protocol.audio(hazard_audio.clip(a["level"], "center", "motorbike")) for a in alerts]
 
 
 def test_alert_without_open_mode_is_not_counted(monkeypatch, events):
@@ -186,10 +187,9 @@ def test_ocr_live_align_ms(events):
 
 
 def test_ocr_live_run_opens_and_closes_session(monkeypatch, events):
-    from tests.test_money_retry import _Box
+    from tests.test_anh_ocr import BurstRig
 
-    box = _Box(monkeypatch)
-    box.session.params = {"mode": "read"}
+    box = BurstRig(monkeypatch, params={"mode": "read"})
     box.session.closed.set()  # đóng ngay: phiên OCR live bị huỷ trước khi đọc
 
     from lanes import ocr_live
@@ -198,16 +198,6 @@ def test_ocr_live_run_opens_and_closes_session(monkeypatch, events):
     (started,) = _of(events, "session_started", kind="ocr_live")
     (ended,) = _of(events, "session_ended", kind="ocr_live")
     assert ended["session_id"] == started["session_id"] and ended["end_reason"] == "cancelled"
-
-
-def test_money_retry_is_not_an_ocr_live_session(monkeypatch, events):
-    from lanes import ocr_live
-    from tests.test_money_retry import _Box
-
-    box = _Box(monkeypatch)
-    box.session.closed.set()
-    asyncio.run(ocr_live.run(box.ws, box.session))
-    assert _of(events, "session_started") == []
 
 
 # ── nhạc / dẫn đường ─────────────────────────────────────────────────────────────────────────

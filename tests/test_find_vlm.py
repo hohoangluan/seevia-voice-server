@@ -40,6 +40,7 @@ def test_invalid_coordinates_are_never_read_as_directions(payload):
 
 
 def test_request_uses_find_route_image_and_original_description(monkeypatch):
+    monkeypatch.setattr(config, "FIND_GEMMA", False)
     monkeypatch.setattr(config, "FIND_VLM_MODEL", "ag/gemini-3.1-flash-lite")
     monkeypatch.setattr(config, "FIND_VLM_BASE_URL", "http://find.test/v1")
     monkeypatch.setattr(config, "FIND_VLM_API_KEY", "test-token")
@@ -48,6 +49,7 @@ def test_request_uses_find_route_image_and_original_description(monkeypatch):
 
     async def complete(branch, messages, max_tokens, purpose, ledger, extra):
         called.append(purpose)
+        assert "mm_processor_kwargs" not in extra
         assert branch.model == config.FIND_VLM_MODEL and branch.order == ["http://find.test/v1"]
         assert branch.headers() == {"Authorization": "Bearer test-token"}
         assert messages[0]["content"][0]["image_url"]["url"].endswith("YWJj")
@@ -60,6 +62,7 @@ def test_request_uses_find_route_image_and_original_description(monkeypatch):
 
 
 def test_locate_times_out_and_closes_request(monkeypatch):
+    monkeypatch.setattr(config, "FIND_GEMMA", False)
     cancelled = []
 
     async def slow(messages):
@@ -75,7 +78,7 @@ def test_locate_times_out_and_closes_request(monkeypatch):
 
 
 @pytest.mark.parametrize("endpoint", ["process", "v2"])
-def test_http_find_locates_once_without_general_llm_or_live(world, monkeypatch, endpoint):
+def test_http_find_locates_once_without_general_llm_or_live(world, monkeypatch, endpoint):  # noqa: F811 (fixture)
     rec, labels, calls = world
     rec.text = "TÌM CÁI CỐC"
     labels["tìm cái cốc"] = clef.ClefResult("find", 0.98)
@@ -137,3 +140,12 @@ def test_find_skips_prewarm_and_speculation():
     ctx = final_router.TurnContext("find", "turn", warmer, None)
     turn._speculate(ctx, SimpleNamespace(guess=("find", "")), "Tìm cái cốc")
     assert ctx.spec_answer is None and ctx.spec_params is None
+
+
+@pytest.mark.parametrize("where", ["<script>chào</script>", "trên bàn 1", "cách hai mét", "a b c d e f g", "a" * 41])
+def test_gemma_discards_unusable_where_without_losing_detected_box(where):
+    import json
+
+    loc = find_vlm.parse_gemma(json.dumps({"box_2d": [100, 200, 400, 600], "where": where}))
+    assert loc.box == Box(0.2, 0.1, 0.6, 0.4)
+    assert loc.where is None

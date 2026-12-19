@@ -17,9 +17,12 @@ câu (`tts._sentences()` cắt ở dấu chấm), nên nửa cố định vẫn 
 vào thông báo trên điện thoại." lấy sẵn.
 """
 
+import asyncio
 import hashlib
 import logging
 import os
+import tempfile
+import threading
 import time
 from collections.abc import Iterable
 
@@ -51,16 +54,16 @@ def _speech_modules() -> tuple:
     không kéo theo cả tầng handler (test TTS chạy độc lập, và handler kéo theo
     client HTTP).
     """
-    from handlers import action_flow, music, navigation, phone, result_speech
-    from lanes import nav_live, ocr_live
+    from handlers import action_flow, describe_hazard, music, navigation, phone, result_speech
+    from lanes import find_live, nav_live, ocr_live
     from live import device_session, walking
     from pipeline import cues, final_router
 
     return (
-        action_flow, result_speech,
+        action_flow, result_speech, describe_hazard,
         music, navigation, phone,
         final_router, image_quality, cues,
-        ocr_live, nav_live, device_session, walking,
+        ocr_live, nav_live, find_live, device_session, walking,
     )
 
 
@@ -81,6 +84,10 @@ def collect(extra: Iterable[str] = ()) -> tuple[str, ...]:
         sources.extend(getattr(module, "STATIC_SPEECH", ()))
     sources.extend(extra)
     sources.append("Để tôi tra cứu.")  # câu đệm làn A (final_router.FILLER_SEARCHING)
+    # Lệnh khẩn cấp chỉ chạy khi câu đọc lại tới được kính, nên câu này không được phụ thuộc TTS lúc đó.
+    from lanes.phone import EMERGENCY_CANCEL_HINT, emergency_line
+
+    sources += [emergency_line(None), EMERGENCY_CANCEL_HINT]
 
     seen: dict[str, None] = {}
     for text in sources:
@@ -250,4 +257,53 @@ def warm(extra: Iterable[str] = ()) -> int:
         "Dựng sẵn %d câu nói (%d câu tổng hợp mới) trong %.1fs",
         tts.phrase_count(), synthesized, time.monotonic() - started,
     )
+    if _in_startup_loop():
+        from live import hazard_audio
+
+        threading.Thread(target=hazard_audio.warm, args=(_hazard_phrase,), daemon=True,
+                         name="hazard-audio-warm").start()
     return tts.phrase_count()
+
+
+def _in_startup_loop() -> bool:
+    # Warmup của ASGI chạy trong event loop. Lệnh dựng cache đồng bộ chỉ
+    # dựng các câu thường và trả số câu ngay khi hoàn tất.
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    return True
+
+
+def _hazard_phrase(sentence: str) -> bytes:
+    """Cache riêng cho worker dựng clip, dùng cùng khoá giọng với câu cố định."""
+    if pcm := tts.prerendered(sentence):
+        return pcm
+    folder = os.path.join(config.PHRASE_CACHE_DIR, "hazard")
+    path = os.path.join(folder, os.path.basename(_cache_path(sentence)))
+    try:
+        with open(path, "rb") as f:
+            pcm = f.read()
+        if len(pcm) >= _MIN_CACHED_BYTES and len(pcm) % 2 == 0:
+            return pcm
+    except OSError:
+        pass
+
+    pcm = b"".join(tts.synthesize_stream(sentence))
+    if len(pcm) < _MIN_CACHED_BYTES or len(pcm) % 2:
+        return b""
+    tmp = None
+    try:
+        os.makedirs(folder, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=folder, delete=False) as f:
+            tmp = f.name
+            f.write(pcm)
+        os.replace(tmp, path)
+    except OSError:
+        logger.warning("Không ghi được cache câu cảnh báo: %s", sentence)
+        if tmp is not None:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+    return pcm

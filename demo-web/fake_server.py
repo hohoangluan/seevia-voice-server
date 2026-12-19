@@ -31,6 +31,7 @@ from websockets.exceptions import ConnectionClosed
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 from pipeline import adpcm  # noqa: E402  (cùng bộ mã hoá ADPCM với server thật)
+from live import hazard_audio, protocol  # noqa: E402
 from live.text_align import target_region  # noqa: E402
 
 RATE = 16000
@@ -42,7 +43,7 @@ SCRIPT = [
     dict(transcript="đọc chữ giúp tôi", intent="ocr", lane="B", source="rule", confidence=1.0,
          live="ocr", cues=["ocr_start"], say=["Đang bật đọc chữ. Hãy đưa chữ vào giữa khung."]),
     dict(transcript="bật cảnh báo vật cản", intent="alert_on", lane="C", source="rule", confidence=1.0,
-         live="nav", cues=["nav_alert_on"], say=["Đã bật chế độ di chuyển an toàn."]),
+         live="nav", cues=["nav_alert_on"], say=["Đã bật cảnh báo vật cản."]),
     dict(transcript="gọi cho mẹ", intent="call", lane="D", source="gemma", confidence=0.93,
          params={"contact": "mẹ"}, pending="Gọi cho mẹ phải không?", say=["Gọi cho mẹ phải không?"]),
     dict(transcript="đúng", intent="confirm", lane="D", source="rule", confidence=1.0,
@@ -52,7 +53,7 @@ SCRIPT = [
     dict(transcript="nhạc không lời thư giãn", intent="music_play", lane="D", source="gemma", confidence=0.88,
          params={"query": "nhạc không lời thư giãn"}, say=["Đang mở nhạc không lời thư giãn."], after="music"),
     dict(transcript="tắt cảnh báo vật cản", intent="alert_off", lane="C", source="rule", confidence=1.0,
-         cues=["nav_alert_off"], say=["Đã tắt chế độ di chuyển an toàn."], after="stop_nav"),
+         cues=["nav_alert_off"], say=["Đã tắt cảnh báo vật cản."], after="stop_nav"),
 ]
 
 
@@ -121,6 +122,7 @@ class Session:
         self.session_id = ""
         self.last_jpeg = b""  # khung live vừa đem đi "xử lý": đi kèm khung det/ocr của nó cho người xem
         self.debug = False
+        self.urgent_audio = False
         self.audio_lock = asyncio.Lock()
         self.live = None  # "ocr" | "nav" | None
         self.flags = dict(obstacle=False, ocr=False, navigating=False, music=False, call=None)
@@ -255,8 +257,16 @@ class Session:
         if sent:
             self.last_sent = n
         hazard = {"level": level, "dir": direction, "kind": "car"} if level else None
-        if sent:
-            await self.text({"t": "hazard", **hazard})
+        if sent:  # giống server thật: cảnh báo luôn là âm thanh
+            clip = hazard_audio.clip(level, direction, "car")
+            clip += babble("Dừng lại! Ô tô." if level == 3 else "Ô tô.")
+            pack = protocol.urgent_audio if self.urgent_audio else protocol.audio
+            packet = pack(clip)
+            try:
+                await self.ws.send(packet)
+            except ConnectionClosed:
+                pass
+            await tee(packet)
         await self.dbg({"t": "det", "w": w, "h": h, "sent": bool(sent), "hazard": hazard, "boxes": [
             {"kind": "car", "score": round(0.74 + 0.2 * k, 2), "box": [round(v, 3) for v in car], "level": level},
             {"kind": "person", "score": 0.61, "box": person, "level": 1},
@@ -308,6 +318,7 @@ class Session:
             await self.ws.close(4401)
             return
         self.debug = bool(hello.get("debug"))
+        self.urgent_audio = hello.get("urgent_audio") is True
         self.device = str(hello.get("device") or "demo-client")
         self.session_id = f"fake{int(time.time()) % 10000:04d}"
         await self.text({"t": "hello_ok", "session": self.session_id, "cue_version": 2,

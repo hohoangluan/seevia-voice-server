@@ -13,6 +13,7 @@ import threading
 from collections.abc import AsyncIterator, Iterable, Iterator
 
 from pipeline import device_ctx, tts
+from pipeline.reply import ProgressNotice
 
 _DONE = object()
 _MODEL_TAG = re.compile(r"</?[A-Z_]{3,}>")
@@ -81,6 +82,8 @@ class SyncIter:
         self._task: asyncio.Task | None = None
         self._aborted = threading.Event()
         self._finished = False
+        self.first_notice: tuple[float, str] | None = None
+        self._waiting: concurrent.futures.Future | None = None
 
     def __iter__(self) -> "SyncIter":
         return self
@@ -96,7 +99,17 @@ class SyncIter:
         if self._aborted.is_set() or self._finished:
             raise StopIteration
         try:
-            chunk = asyncio.run_coroutine_threadsafe(self._step(), self._loop).result()
+            # Nếu câu báo đã phát, đọc tiếp đúng future đang chờ. Không anext() song song trên cùng stream.
+            step = self._waiting or asyncio.run_coroutine_threadsafe(self._step(), self._loop)
+            if self.first_notice is not None:
+                delay, notice = self.first_notice
+                self.first_notice = None
+                self._waiting = step
+                concurrent.futures.wait([step], timeout=delay)
+                if not step.done() and not self._aborted.is_set():
+                    return ProgressNotice(notice + "\n")
+            self._waiting = None
+            chunk = step.result()
             # Xuống dòng của model chỉ là gợi ý ngắt câu, không phải lệnh (xem `tts.SOFT_BREAK`).
             # Dấu "\n" thật chỉ do handler đặt, nên không đi qua đường này.
             return chunk.replace("\n", tts.SOFT_BREAK) if "\n" in chunk else chunk
@@ -131,7 +144,7 @@ class SyncIter:
         # Người đọc bỏ dở (kính ngắt kết nối): đóng luôn stream Gemma.
         if not self._aborted.is_set():
             self._aborted.set()
-            self._schedule_shutdown(cancel_step=False)
+            self._schedule_shutdown(cancel_step=self._waiting is not None)
 
 
 def sync_iter(agen: AsyncIterator[str], loop: asyncio.AbstractEventLoop) -> SyncIter:
@@ -155,7 +168,7 @@ async def adpcm_stream(text: Iterable[str]) -> AsyncIterator[bytes]:
         finally:
             loop.call_soon_threadsafe(queue.put_nowait, _DONE)
 
-    thread = device_ctx.run_in_thread(worker, name="ws-tts")
+    device_ctx.run_in_thread(worker, name="ws-tts")
     try:
         while True:
             item = await queue.get()

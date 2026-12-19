@@ -1,8 +1,8 @@
 """C1a — Vật cản: phát hiện (METRICS.md §C1a, PLAN Gói H).
 
-Đo đúng đường production: `live.hazard.OnnxYolo.detect` (YOLO11n COCO ONNX, 320 px) trên TẬP TEST Obstacle-Dataset.
+Đo đúng đường production: `live.hazard.OnnxYolo.detect` (đúng profile và bảng lớp của VH) trên TẬP TEST Obstacle-Dataset.
 - Số chính: recall@IoU0,5 KHÔNG phân lớp của hộp GT trong lối đi, nhóm `non_coco` (ảnh không phải COCO — tránh rò dữ liệu).
-- Chuẩn: AP@0,5 kiểu VOC (all-point), theo lớp + mAP trên 9 lớp ánh xạ được COCO->Obstacle.
+- Chuẩn: AP@0,5 kiểu VOC (all-point), theo lớp + mAP trên 15 lớp Obstacle hoặc 9 lớp ánh xạ được từ COCO.
 - Hai biến thể ảnh: `orig` và `glass` (rộng 320 giữ tỉ lệ + JPEG q15).
 - Hai lượt detector: vận hành (HAZARD_MIN_SCORE=0,35) và AP (đặt tạm 0,001).
 
@@ -14,7 +14,6 @@ import argparse
 import glob
 import json
 import os
-import sys
 import time
 import warnings
 import xml.etree.ElementTree as ET
@@ -33,10 +32,11 @@ from live import hazard  # noqa: E402  (VH)
 
 # Đo model khác (PLAN_cai-tien-ai V2/V3): HAZARD_MODEL_PATH (config VH tự đọc từ môi trường) + HAZARD_CLASSES_JSON
 # {"<id>": ["kind", "group"]} thay bảng lớp COCO của VH (kind trùng tên lớp Obstacle thì chấm thẳng lớp đó);
-# HAZARD_SPLIT=val để chọn tham số trên val. Không đặt gì = như cũ (YOLO11n COCO, test).
-CLASSES_JSON = os.environ.get("HAZARD_CLASSES_JSON")
-if CLASSES_JSON:
-    hazard._CLASSES = {int(k): tuple(v) for k, v in json.load(open(CLASSES_JSON, encoding="utf-8")).items()}
+# HAZARD_SPLIT=val để chọn tham số trên val. Mặc định dùng đúng profile đang cấu hình ở VH.
+# live.hazard tự nạp HAZARD_CLASSES_JSON. Chỉ profile obstacle không có bảng riêng mới dùng bảng tích hợp.
+CLASSES_JSON = config.HAZARD_CLASSES_JSON or None
+PROFILE = config.HAZARD_MODEL_PROFILE
+BUILTIN_OBSTACLE = PROFILE == "obstacle" and not CLASSES_JSON
 SPLIT = os.environ.get("HAZARD_SPLIT", "test")
 TEST_DIR = os.path.join(common.DATAS, "obstacle_dataset", SPLIT)
 IMG_DIR = os.path.join(TEST_DIR, f"img-{SPLIT}")
@@ -44,11 +44,18 @@ ANN_DIR = os.path.join(TEST_DIR, f"ann-{SPLIT}")
 
 OBSTACLE_CLASSES = ["stop_sign", "person", "bicycle", "bus", "truck", "car", "motorbike", "reflective_cone",
                     "ashcan", "warning_column", "spherical_roadblock", "pole", "dog", "tricycle", "fire_hydrant"]
-# VH kind -> lớp Obstacle (9 lớp ánh xạ được). Kind khác (traffic_light, bench, chair, ...) không có lớp tương ứng.
-VH_TO_OBS = {"person": "person", "bicycle": "bicycle", "car": "car", "motorbike": "motorbike", "bus": "bus",
-             "truck": "truck", "dog": "dog", "stop_sign": "stop_sign", "hydrant": "fire_hydrant"}
-if CLASSES_JSON:  # model fine-tune có đủ 15 lớp -> AP/mAP trên cả 15
-    VH_TO_OBS = {**VH_TO_OBS, **{c: c for c in OBSTACLE_CLASSES}}
+
+
+def _mapping(all_classes: bool) -> dict[str, str]:
+    # Hydrant là nhãn COCO của VH. Bảng fine-tune dùng fire_hydrant và có 6 lớp bổ sung.
+    mapping = {c: c for c in ("person", "bicycle", "car", "motorbike", "bus", "truck", "dog", "stop_sign")}
+    mapping["hydrant"] = "fire_hydrant"
+    if all_classes:
+        mapping.update({c: c for c in OBSTACLE_CLASSES})
+    return mapping
+
+
+VH_TO_OBS = _mapping(BUILTIN_OBSTACLE or bool(CLASSES_JSON))
 MAPPED = sorted(set(VH_TO_OBS.values()))
 NON_COCO_CLASSES = ["reflective_cone", "warning_column", "spherical_roadblock", "ashcan", "pole", "tricycle"]
 
@@ -57,7 +64,8 @@ LANE_AREA = 0.02       # diện tích chuẩn hoá tối thiểu để thành m�
 OP_SCORE = 0.35
 AP_SCORE = 0.001
 IOU = 0.5
-GLASS_W, GLASS_Q = 320, 15
+# Khung kính: QVGA 320 mặc định; HAZARD_GLASS_W=640 đo khung VGA (kính gửi VGA cho vật cản).
+GLASS_W, GLASS_Q = int(os.environ.get("HAZARD_GLASS_W", "320")), int(os.environ.get("HAZARD_GLASS_Q", "15"))
 GROUPS = ("non_coco", "coco", "all")
 VARIANTS = ("orig", "glass")
 
@@ -391,11 +399,11 @@ def paired_cluster(a, b, img, n_img, B=1000, seed=0) -> dict:
 # ----------------------------------------------------------------------------- chạy model
 
 def load_detector(imgsz: int) -> hazard.OnnxYolo:
-    det = hazard.OnnxYolo(config.HAZARD_MODEL_PATH, imgsz)
+    det = hazard.OnnxYolo(config.HAZARD_MODEL_PATH, imgsz, obstacle=BUILTIN_OBSTACLE)
     if det.provider != "CUDAExecutionProvider":
         raise SystemExit(f"detector chạy trên {det.provider}, không phải CUDA — dừng (không lùi CPU)")
     for _ in range(3):
-        det.detect(np.zeros((240, 320, 3), dtype=np.uint8))
+        det.detect(np.zeros((GLASS_W * 3 // 4, GLASS_W, 3), dtype=np.uint8))
     return det
 
 
@@ -459,6 +467,13 @@ def main() -> None:
 
     if args.rescore:
         data = json.load(open(args.rescore, encoding="utf-8"))
+        # Chấm lại đúng bộ lớp của tệp gốc, kể cả khi VH đã chuyển profile.
+        saved = data["meta"]["config"]
+        full = bool(saved.get("classes_json")) or saved.get("profile") == "obstacle"
+        classes = saved.get("mapped_classes") or set(_mapping(full).values())
+        VH_TO_OBS.clear()
+        VH_TO_OBS.update({k: v for k, v in _mapping(True).items() if v in classes})
+        MAPPED[:] = sorted(classes)
         res = data["imgsz"]
         for k, blk in res.items():
             blk["metrics"], _ = evaluate(blk["per_sample"])
@@ -469,18 +484,22 @@ def main() -> None:
     static, shape = input_is_static()
     sizes = [int(x) for x in args.imgsz.split(",")]
     if static:
-        extra = [s for s in sizes if s != 320]
-        sizes = [320]
-        note = f"ONNX đầu vào tĩnh {shape}: chỉ 320" + (f" (bỏ qua {extra})" if extra else "")
+        fixed = int(shape[2])
+        extra = [s for s in sizes if s != fixed]
+        sizes = [fixed]
+        note = f"ONNX đầu vào tĩnh {shape}: chỉ {fixed}" + (f" (bỏ qua {extra})" if extra else "")
     else:
         note = f"ONNX đầu vào động {shape}: chạy {sizes}"
     print(note)
     names = list_images(args.limit)
+    if not names:
+        raise SystemExit(f"Không tìm thấy ảnh .jpg để đo trong {IMG_DIR}")
     n_files = len(glob.glob(os.path.join(IMG_DIR, "*.jpg")))
     cfg = {"limit": args.limit, "n_images": len(names), "n_files_in_dir": n_files, "imgsz": sizes, "static_input": static,
            "onnx_input_shape": shape, "op_score": OP_SCORE, "ap_score": AP_SCORE, "iou": IOU, "lane_x": LANE_X,
            "lane_area": LANE_AREA, "glass": {"width": GLASS_W, "jpeg_q": GLASS_Q}, "model": config.HAZARD_MODEL_PATH,
-           "nms_iou": 0.45, "note": note, "split": SPLIT, "classes_json": CLASSES_JSON, "mapped_classes": MAPPED}
+           "nms_iou": 0.45, "note": note, "split": SPLIT, "profile": PROFILE,
+           "classes_json": CLASSES_JSON, "mapped_classes": MAPPED}
     out = {"meta": None, "imgsz": {}}
     t0 = time.time()
     for s in sizes:

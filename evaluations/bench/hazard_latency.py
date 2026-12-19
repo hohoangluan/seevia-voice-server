@@ -62,7 +62,6 @@ def run(names: list[str], imgsz: int) -> dict:
     for n in names:
         bgr = cv2.imread(os.path.join(hd.IMG_DIR, n))
         jpegs.append(hd.glass_jpeg(bgr))
-    order = common.sample(list(range(len(jpegs))), None)
     order = list(np.random.default_rng(0).permutation(len(jpegs)))
     stages = {"decode": [], "ego": [], "detect": [], "assess": [], "step": [], "total": []}
     tracker, anti, meter = _make()
@@ -116,10 +115,13 @@ def main() -> None:
     ap.add_argument("--imgsz", default="320")
     args = ap.parse_args()
     static, shape = hd.input_is_static()
-    sizes = [320] if static else [int(x) for x in args.imgsz.split(",")]
+    sizes = [int(shape[2])] if static else [int(x) for x in args.imgsz.split(",")]
     names = hd.list_images(args.limit)
+    if not names:
+        raise SystemExit(f"Không tìm thấy ảnh .jpg để đo trong {hd.IMG_DIR}")
     cfg = {"limit": args.limit, "n_images": len(names), "imgsz": sizes, "static_input": static, "onnx_input_shape": shape,
-           "note": "ONNX đầu vào tĩnh: chỉ 320" if static else "ONNX động: " + str(sizes),
+           "model": config.HAZARD_MODEL_PATH, "profile": hd.PROFILE, "classes_json": hd.CLASSES_JSON,
+           "note": f"ONNX đầu vào tĩnh: chỉ {sizes[0]}" if static else "ONNX động: " + str(sizes),
            "glass": {"width": hd.GLASS_W, "jpeg_q": hd.GLASS_Q}, "hazard_num_threads": config.HAZARD_NUM_THREADS}
     out = {"meta": None, "by_imgsz": {}}
     for s in sizes:

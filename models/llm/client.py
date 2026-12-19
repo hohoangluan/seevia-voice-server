@@ -48,6 +48,10 @@ _alt_client = net.LoopClient(lambda: net.async_client(
     connect_timeout=config.LLM_ALT_CONNECT_TIMEOUT_S, timeout=config.LLM_TIMEOUT_S,
 ))
 _alt_order: list[str] = list(config.LLM_ALT_BASE_URLS)
+_find_gemma_client = net.LoopClient(lambda: net.async_client(
+    connect_timeout=config.LLM_CONNECT_TIMEOUT_S, timeout=config.FIND_VLM_TIMEOUT_S,
+    ca_bundle=config.FIND_GEMMA_CA_BUNDLE,
+))
 
 
 # Đếm request Gemma đang bay (Task 16): bench tải cần biết đỉnh đồng thời và tổng mỗi lượt.
@@ -192,24 +196,58 @@ _PRIMARY, _ALT = _Branch("primary"), _Branch("alt")
 
 class _FindBranch(_Branch):
     @property
+    def structured(self) -> bool:
+        # Dùng tên model riêng kể cả khi máy chủ chính hỗ trợ structured_outputs.
+        return False
+
+    @property
     def order(self) -> list[str]:
-        return [config.FIND_VLM_BASE_URL]
+        return [config.FIND_VLM_BASE_URL if self.is_alt else config.FIND_GEMMA_BASE_URL]
 
     @property
     def model(self) -> str:
-        return config.FIND_VLM_MODEL
+        return config.FIND_VLM_MODEL if self.is_alt else config.FIND_GEMMA_MODEL
+
+    def get_client(self) -> httpx.AsyncClient:
+        return super().get_client() if self.is_alt else _find_gemma_client.get()
 
     def headers(self) -> dict:
-        return {"Authorization": f"Bearer {config.FIND_VLM_API_KEY}"} if config.FIND_VLM_API_KEY else {}
+        key = config.FIND_VLM_API_KEY if self.is_alt else config.FIND_GEMMA_API_KEY
+        return {"Authorization": f"Bearer {key}"} if key else {}
 
     def demote(self, base: str) -> None:
         pass  # Chỉ có một URL, độc lập với thứ tự của nhánh alt chung.
 
 
 async def complete_find(messages: list[dict]) -> str:
-    choice = await _complete_once(_FindBranch("alt"), messages, 120, "find", llm_usage.current_ledger(),
-                                  {"temperature": 0.0})
+    branch = _FindBranch("primary" if config.FIND_GEMMA else "alt")
+    extra = {"temperature": 0.0}
+    if config.FIND_GEMMA:
+        extra["mm_processor_kwargs"] = {"max_soft_tokens": config.FIND_GEMMA_SOFT_TOKENS}
+    choice = await _complete_once(branch, messages, 120, "find", llm_usage.current_ledger(), extra)
     return choice["message"].get("content") or ""
+
+
+class _LabelBranch(_FindBranch):
+    """Gemma UIT của tìm đồ, dùng để chọn một nhãn (vLLM ép tập nhãn và trả xác suất)."""
+
+    @property
+    def structured(self) -> bool:
+        return True
+
+
+async def classify_box(prompt: str, jpeg: bytes, choices: list[str]) -> tuple[str, float]:
+    """Chọn một nhãn cho ảnh: (nhãn, xác suất cả nhãn; không có logprobs thì 0)."""
+    choice = await _complete_once(_LabelBranch("primary"), [user_message(prompt, jpeg)], 12, "hazard_label", None, {
+        "model": config.FIND_GEMMA_MODEL, "temperature": 0.0, "logprobs": True, "top_logprobs": 1,
+        "structured_outputs": {"choice": choices},
+        "mm_processor_kwargs": {"max_soft_tokens": config.HAZARD_LABEL_SOFT_TOKENS},
+    })
+    label = (choice["message"].get("content") or "").strip()
+    if label not in choices:
+        raise LLMError(f"Nhãn ngoài danh sách: {label[:40]!r}")
+    scores = [item["logprob"] for item in (choice.get("logprobs") or {}).get("content") or ()]
+    return label, math.exp(sum(scores)) if scores else 0.0
 
 
 def _branches() -> tuple[_Branch, _Branch | None]:
@@ -245,8 +283,6 @@ def _plan(purpose: str) -> list[_Branch]:
     if alt is None or purpose == "prewarm":  # prewarm = nạp KV cache của vLLM: chỉ có nghĩa với Gemma
         return [primary]
     to_alt = _route(purpose) == "alt"
-    # Đọc tiền trên nhánh phụ không cần logprobs nữa (2026-11-27): read_money cho model tự chấm độ chắc, chỉ nói khi
-    # ≥ MONEY_ALT_MIN_CONF (đo Gemini 3.1 Flash-Lite: sai 1,4 % test / 0 % dev, Gemma choice 2,7 %).
     first, other = (alt, primary) if to_alt else (primary, alt)
     if config.LLM_FALLBACK and purpose in config.LLM_FALLBACK_PURPOSES:
         return [first, other]
@@ -771,3 +807,4 @@ async def close() -> None:
             task.cancel()
     _ping_task = _alt_ping_task = None
     await _client.aclose()
+    await _find_gemma_client.aclose()

@@ -298,6 +298,11 @@ def decode(answers: dict, device: dict | None = None, seconds: float = 0.0) -> C
     )
 
 
+def _label() -> str:
+    """Tên trong log: `CLEF_PROVIDER=google` là Gemini Decision (AI Studio), không phải Clef Cloudflare."""
+    return "Decision" if config.CLEF_PROVIDER == "google" else "Clef"
+
+
 async def classify(text: str, device: dict | None = None) -> ClefResult | None:
     """Gọi Clef. `None` khi thiếu key, lỗi, hoặc quá `CLEF_TIMEOUT_S`."""
     if not available() or not text.strip():
@@ -314,15 +319,15 @@ async def classify(text: str, device: dict | None = None) -> ClefResult | None:
     except asyncio.CancelledError:
         raise
     except httpx.HTTPStatusError as exc:
-        logger.warning("Clef HTTP %d sau %.2fs", exc.response.status_code, time.monotonic() - started)
+        logger.warning("%s HTTP %d sau %.2fs", _label(), exc.response.status_code, time.monotonic() - started)
         return None
     except Exception as exc:  # noqa: BLE001 - Clef lỗi thì router tự xử
-        logger.warning("Clef lỗi %s sau %.2fs", type(exc).__name__, time.monotonic() - started)
+        logger.warning("%s lỗi %s sau %.2fs", _label(), type(exc).__name__, time.monotonic() - started)
         return None
     if result is None:
         return None
     logger.info(
-        "Clef -> %s (conf=%.2f mode=%s web=%s followup=%s) %.2fs",
+        "%s -> %s (conf=%.2f mode=%s web=%s followup=%s) %.2fs", _label(),
         result.intent, result.confidence, result.ocr_mode, result.needs_web, result.followup, result.seconds,
     )
     return result

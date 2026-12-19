@@ -13,7 +13,6 @@ Audio câu lệnh đọc bằng chính VieNeu-TTS rồi nén ADPCM (cache ở --
 
 import argparse
 import asyncio
-import io
 import json
 import os
 import statistics

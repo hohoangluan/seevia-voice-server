@@ -9,6 +9,7 @@ G=${GPU:-$(nvidia-smi --query-gpu=index,utilization.gpu,memory.used --format=csv
 echo "[$(date '+%F %T')] GPU $G"
 for tag in coco_n ft_11s_last ft_26s_last ft_26m_last ft_11m_last ft_11s ft_26s ft_26m ft_11m; do
   envs=(CUDA_VISIBLE_DEVICES=$G)
+  [ "$tag" = coco_n ] && envs+=(HAZARD_MODEL_PROFILE=coco)
   [ "$tag" != coco_n ] && envs+=(HAZARD_MODEL_PATH=$T/models/${tag}_320.onnx HAZARD_CLASSES_JSON=$CLS)
   env "${envs[@]}" "$PYS" -m bench.hazard_latency --out "$R/$tag/test" && echo "[$(date '+%F %T')] XONG $tag" || echo "LỖI $tag"
 done

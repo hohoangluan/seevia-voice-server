@@ -23,6 +23,16 @@ _FIELDS = {
         "type": "string",
         "description": 'tên bài hát, ca sĩ hoặc thể loại nhạc, đúng như người dùng nói (vd. "nhạc trữ tình")',
     },
+    # 16/12 kính thật: "bật bài trước mặt tôi nơi này có anh của sơn tùng mt" chép nguyên văn không khớp Spotify.
+    # Hai trường chuẩn hoá dưới đây chỉ dùng để tra bài; `song` vẫn là nguyên văn để dự phòng.
+    "song_title": {
+        "type": "string",
+        "description": "tên bài hát chuẩn, đúng chính tả tiếng Việt có dấu",
+    },
+    "artist": {
+        "type": "string",
+        "description": "tên ca sĩ chuẩn",
+    },
     "volume": {"type": "integer", "minimum": 0, "maximum": 100, "description": "mức âm lượng phần trăm"},
     "direction": {"type": "string", "enum": ["up", "down"], "description": "hướng chỉnh âm lượng"},
 }
@@ -39,6 +49,15 @@ _TOOL_DESCRIPTIONS = {
         "Bỏ yêu cầu mở, phát, cho nghe và từ dẫn bài, bài hát, nhạc trước tên. "
         "Giữ từ nhạc nếu thuộc chính tên bài hoặc tên thể loại quen dùng."
     ),
+    "song_title": (
+        "Nếu nhận ra một bài hát cụ thể: tên bài viết chuẩn như trên Spotify, đúng chính tả, có dấu "
+        "(vd. \"Nơi Này Có Anh\", \"Chúng Ta Của Hiện Tại\"). Bỏ từ đệm cuối câu (coi, đi, nha, giùm, với) và cụm "
+        "nghe nhầm không thuộc tên bài. Không phải bài cụ thể (thể loại, \"nhạc buồn\") hoặc không chắc thì để rỗng."
+    ),
+    "artist": (
+        "Tên ca sĩ viết chuẩn như trên Spotify (vd. \"sơn tùng em tê pê\" -> \"Sơn Tùng M-TP\") khi người dùng có nói "
+        "ca sĩ. Không nói ca sĩ thì để rỗng."
+    ),
 }
 
 # Mỗi dòng chứa mô tả, các trường và các trường bắt buộc. Các thao tác dùng luật
@@ -52,7 +71,7 @@ _TOOLS = {
     "emergency_call": ("Gọi người thân khẩn cấp đã cài", (), ()),
     "nav_start": ("Trích đúng cụm chỉ nơi đến trong câu, bỏ động từ chỉ đường", ("destination",), ("destination",)),
     "nav_stop": ("Dừng dẫn đường", (), ()),
-    "music_play": ("Trích nhạc muốn nghe", ("song",), ("song",)),
+    "music_play": ("Trích nhạc muốn nghe", ("song", "song_title", "artist"), ("song",)),
     "music_stop": ("Dừng nhạc", (), ()),
     "music_volume": ("Chỉnh âm lượng", ("volume", "direction"), ()),
 }
@@ -61,6 +80,12 @@ _TOOLS = {
 def extraction_slots(intent: str) -> tuple[str, ...]:
     spec = _TOOLS.get(intent)
     return tuple(slot for slot in spec[1] if slot in {"contact_name", "text", "destination", "song"}) if spec else ()
+
+
+def optional_slots(intent: str) -> tuple[str, ...]:
+    """Trường tool không bắt buộc (chỉ đường tool, không vào khung JSON cũ): tên bài/ca sĩ chuẩn để tra Spotify."""
+    spec = _TOOLS.get(intent)
+    return tuple(slot for slot in spec[1] if slot in {"song_title", "artist"}) if spec else ()
 
 
 def slot_description(slot: str) -> str:

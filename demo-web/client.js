@@ -3,7 +3,7 @@
 // Trang giám sát của giám khảo (index.html) chỉ xem lại qua `WS /v2/observe`.
 //
 //   kính -> server  hello | turn_start | 0x01 ảnh lượt | 0x03 ADPCM | turn_end | 0x04 khung live | ping
-//   server -> kính  hello_ok | reply | 0x02 ADPCM | reply_end | cam/capture/hazard/end | pong
+//   server -> kính  hello_ok | reply | 0x02 ADPCM | 0x05 clip khẩn | reply_end | cam/capture/hazard/end | pong
 //
 // Logic nặng chỉ có ba chỗ: thu âm đẩy dần lên WS, phát ADPCM liên tục bằng WebAudio, gửi khung live theo lệnh
 // `cam`/`capture`. Mọi chữ hiển thị đi qua textContent, không innerHTML.
@@ -222,6 +222,7 @@ const speaker = (() => {
   const live = new Set();
   const replies = new Map();
   let current = null;
+  let discardTurn = null;
 
   function played(reply, aborted = false) {
     if (!replies.delete(reply.turn)) return;
@@ -234,17 +235,20 @@ const speaker = (() => {
     begin(turn, releaseAt = 0) {
       if (!turn) return;
       if (current) played(current, true);
+      discardTurn = null;
       current = { turn, releaseAt, marks: {}, pending: 0, ended: false };
       replies.set(turn, current);
     },
     end(turn) {
+      if (turn === discardTurn) discardTurn = null;
       const reply = replies.get(turn);
       if (!reply) return;
       reply.ended = true;
       if (current === reply) current = null;
       if (!reply.pending) played(reply);
     },
-    push(bytes, inCall = false) {
+    push(bytes, inCall = false, urgent = false) {
+      if (discardTurn && !urgent) return;
       const ctx = audioCtx();
       if (ctx.state === "suspended") ctx.resume().catch(() => {});
       let data = bytes;
@@ -259,8 +263,9 @@ const speaker = (() => {
       src.buffer = buf;
       src.connect(ctx.destination);
       const now = ctx.currentTime;
-      if (next < now) next = now + (inCall ? 0.02 : PREROLL); // hết hàng đợi: câu mới, dựng lại đệm
-      const reply = inCall ? null : current;
+      if (urgent) next = now;
+      else if (next < now) next = now + (inCall ? 0.02 : PREROLL); // hết hàng đợi: câu mới, dựng lại đệm
+      const reply = inCall || urgent ? null : current;
       if (reply) {
         reply.pending++;
         if (reply.releaseAt && reply.marks.first_byte_ms === undefined) {
@@ -277,6 +282,12 @@ const speaker = (() => {
         if (reply && --reply.pending === 0 && reply.ended) played(reply);
       };
     },
+    urgent(bytes) {
+      const interrupted = current?.turn ?? discardTurn;
+      this.stop();
+      discardTurn = interrupted; // bỏ các khối còn tới của câu vừa bị cắt
+      this.push(bytes, false, true);
+    },
     /** Bấm nút = dừng mọi thứ đang phát. */
     stop() {
       for (const reply of replies.values()) played(reply, true);
@@ -284,6 +295,7 @@ const speaker = (() => {
       live.clear();
       leftover = new Uint8Array(0);
       next = 0;
+      discardTurn = null;
     },
     /** Bíp cảnh báo thay cho clip cục bộ trên kính: số tiếng bíp = mức, nghiêng theo hướng. */
     beep(level, dir) {
@@ -311,7 +323,7 @@ const speaker = (() => {
 // Khung live gửi lên theo lệnh `cam` / `capture`
 // ---------------------------------------------------------------------------
 
-const SIZES = { qqvga: 160, qvga: 320, hqvga: 240, vga: 640, svga: 800, xga: 1024, sxga: 1280, uxga: 1600 };
+const SIZES = { qqvga: 160, qvga: 320, hqvga: 240, vga: 640, svga: 800, xga: 1024, sxga: 1280, uxga: 1600, qxga: 2048 };
 const sizeW = (name, fallback) => SIZES[String(name).toLowerCase()] || fallback;
 
 // Nhịp khung live đếm trong Worker: tab bị ẩn (vd. mở trang giám sát ở tab khác) thì setInterval của luồng chính bị
@@ -347,11 +359,16 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const liveTx = {
   timer: null, busy: false, generation: 0, request: 0, capturePending: false, w: 320, fps: 5, q: 0.7, sent: [], mode: null,
   lastSentAt: -Infinity, pausedUntil: 0, pauseOwner: 0, canvas: null,
-  start({ size, fps, quality }) {
+  adaptiveNav: false, reducedUntil: 0,
+  start({ size, fps, quality, mode }) {
     this.interruptCapture("Yêu cầu ảnh đã đổi.");
     ticker.stop();
     this.sent = [];
     this.w = sizeW(size, 320);
+    // Camera trình duyệt có thể gửi VGA cho nav mà không đổi hợp đồng với kính.
+    // Chỉ thử khi đúng luồng cảnh báo và máy không yêu cầu tiết kiệm dữ liệu.
+    this.adaptiveNav = mode === "nav" && size === "qvga" && !navigator.connection?.saveData;
+    this.reducedUntil = 0;
     this.fps = Math.max(1, Math.min(15, Number(fps) || 5));
     // `quality` của firmware là thang JPEG ESP32 (nhỏ = nét hơn, 10–63); đổi sang 0..1 của canvas.
     this.q = Math.max(0.4, Math.min(0.9, 1 - (Number(quality) || 12) / 40));
@@ -391,16 +408,30 @@ const liveTx = {
     if (el.textContent !== text) el.textContent = text;
   },
   async tick() {
-    if (inCall() || this.busy || this.paused() || !session.open || session.ws.bufferedAmount > 256 * 1024) return;
+    if (inCall() || this.busy || this.paused() || !session.open) return;
+    const queued = session.ws.bufferedAmount;
+    const now = performance.now();
+    if (this.adaptiveNav && queued > 0) this.reducedUntil = now + 5000;
+    // Không để ảnh cũ dồn sau một khung đã nghẽn. Giữ ưu tiên cho âm thanh.
+    if (queued > (this.adaptiveNav ? 24 : 256) * 1024) return;
     this.busy = true;
     const valid = this.frameGuard();
     try {
       this.canvas ??= document.createElement("canvas");
-      const img = await grabJpeg(this.w, this.q, FRAME_MAX_BYTES, cameraCrop(), { canvas: this.canvas });
+      const crop = cameraCrop();
+      const hd = this.adaptiveNav && now >= this.reducedUntil && crop?.sw >= 640;
+      const img = await grabJpeg(hd ? 640 : this.w, hd ? 0.7 : this.q, FRAME_MAX_BYTES, crop, { canvas: this.canvas });
+      if (hd && valid() && (!img || img.blob.size > FRAME_MAX_BYTES || performance.now() - now > 1000 / this.fps)) {
+        this.reducedUntil = performance.now() + 5000;
+      }
       if (!img || img.blob.size > FRAME_MAX_BYTES || !valid()) return;
       const bytes = await img.blob.arrayBuffer();
       // Lệnh `capture` tới trong lúc khung này đang mã hoá: bỏ khung, để ảnh nét không tới sát sau nó.
       if (!this.timer || !valid() || this.paused() || bytes.byteLength > FRAME_MAX_BYTES) return;
+      if (this.adaptiveNav) {
+        if (performance.now() - now > 200 || session.ws.bufferedAmount > 24 * 1024) return;
+        this.label = `${img.w}×${img.h} · ${this.fps} fps`;
+      }
       session.sendFrame(0x04, bytes);
       this.lastSentAt = performance.now();
       this.sent.push(this.lastSentAt);
@@ -498,6 +529,7 @@ let currentCall = null;
 let callMic = null;
 const inCall = () => currentCall?.state === "active";
 let hazardTimer;
+let pendingUrgent = null;
 
 function showHazard(f) {
   if (![1, 2, 3].includes(f.level)) return;
@@ -577,7 +609,7 @@ const session = {
       ws.send(JSON.stringify({
         t: "hello", device: deviceId(), token: settings.token, // token rỗng: proxy gắn token cấu hình sẵn
         // Trang không có clip cục bộ: khai 0 để server đọc cue thành lời.
-        cue_version: 0, fw: "demo-client/1", accept: "ima_adpcm",
+        cue_version: 0, fw: "demo-client/1", accept: "ima_adpcm", urgent_audio: true,
       }));
     };
     ws.onmessage = (e) => {
@@ -632,6 +664,13 @@ const session = {
   },
 
   onBinary(buf) {
+    if (buf[0] === 0x05) {
+      const clip = buf.subarray(1);
+      if (!clip.length || clip.length > 24576 || clip.length % BLOCK_ALIGN) return;
+      if (held || rec.active) pendingUrgent = clip;
+      else speaker.urgent(clip);
+      return;
+    }
     if (buf[0] !== 0x02 || buf.length < 2) return;
     if (cur.audioTurn && cur.releaseAt) {
       cur.audioTurn = null;
@@ -777,6 +816,7 @@ function resetTurn() {
   pressVersion++;
   held = false;
   rec.abort();
+  pendingUrgent = null;
   speaker.stop();
   Object.assign(cur, { id: null, releaseAt: 0, audioTurn: null });
 }
@@ -837,6 +877,10 @@ async function pressStart() {
 function pressEnd() {
   pressVersion++;
   held = false;
+  if (pendingUrgent) {
+    speaker.urgent(pendingUrgent);
+    pendingUrgent = null;
+  }
   if (!rec.active) return;
   rec.active = false;
   clearTimeout(rec.timeout);

@@ -102,6 +102,19 @@ def test_not_found_reopens_the_slot_so_the_next_sentence_is_the_name(intent, cod
     assert phone.take_pending(DEV) == (intent, phone.SLOT[intent])
 
 
+@pytest.mark.parametrize("intent,operation", [
+    ("music_play", "music_play"),
+    ("nav_start", "navigation_start"),
+])
+def test_generic_failure_asking_again_reopens_the_slot(intent, operation, monkeypatch):
+    """16/12 kính thật: PLAYBACK_FAILED -> "… Bạn thử nói lại tên bài nhé." -> câu kế là tên bài, không phải chat."""
+    line = result_speech.failure_speech(operation)
+    monkeypatch.setattr(phone, "speech", lambda *a, **k: iter([line]))
+    with device_ctx.use(DEV):
+        phone.run_background(intent, "x", {}, deliver=lambda _: None).join(2)
+    assert phone.take_pending(DEV) == (intent, phone.SLOT[intent])
+
+
 def test_other_failures_do_not_reopen_the_slot(monkeypatch):
     monkeypatch.setattr(phone, "speech", lambda *a, **k: iter([result_speech.error_speech("CURRENT_LOCATION_UNAVAILABLE")]))
     with device_ctx.use(DEV):

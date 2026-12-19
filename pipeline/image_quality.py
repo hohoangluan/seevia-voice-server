@@ -37,6 +37,7 @@ _TOO_DARK = "Quá tối. Bạn ra chỗ sáng hơn rồi nói lại nhé."
 _TOO_BRIGHT = "Quá sáng. Bạn tránh đèn chiếu thẳng vào kính rồi nói lại nhé."
 _TOO_BLURRY = "Ảnh bị mờ. Bạn giữ yên đầu rồi nói lại nhé."
 _NO_IMAGE = "Chưa nhận được ảnh từ kính. Bạn nói lại nhé."
+_UNREADABLE_IMAGE = "Ảnh bị lỗi. Bạn chụp lại nhé."
 SCENE_DARK = "Tối quá, tôi không nhìn rõ phía trước."
 SCENE_GLARE = "Chói quá, tôi không nhìn rõ phía trước."
 SCENE_BLUR = "Mờ quá, tôi không nhìn rõ phía trước."
@@ -44,7 +45,7 @@ SCENE_UNCLEAR = "Tôi không nhìn rõ phía trước."
 
 # Câu cố định của module này, để `pipeline/phrases.py` dựng sẵn audio.
 STATIC_SPEECH = (
-    _TOO_DARK, _TOO_BRIGHT, _TOO_BLURRY, _NO_IMAGE,
+    _TOO_DARK, _TOO_BRIGHT, _TOO_BLURRY, _NO_IMAGE, _UNREADABLE_IMAGE,
     SCENE_DARK, SCENE_GLARE, SCENE_BLUR, SCENE_UNCLEAR,
 )
 # Chỉ câu hỏi vật cản: tả cảnh/hỏi ảnh vẫn trả lời được (và tự nói mờ) trên ảnh hơi mờ; cổng mới loại oan 8/244
@@ -57,21 +58,6 @@ SCENE_INTENTS = frozenset({Intent.HAZARD})
 _READS_IMAGE = frozenset({
     Intent.OCR, Intent.FIND, Intent.MONEY, Intent.SPACE, Intent.ASK, Intent.HAZARD,
 })
-
-# Chỉ `money` mới chặn thêm theo độ nét, và đây là ngưỡng phòng xa chứ không
-# phải ngưỡng đo được: chưa có ca nào chứng minh ảnh mờ khiến đọc sai mệnh giá.
-# Giữ lại vì đây là intent duy nhất mà câu trả lời sai đắt hơn hẳn câu "chụp
-# lại" — đọc nhầm 500 nghìn thành 20 nghìn là mất tiền thật.
-#
-# Cổng Laplacian này dành riêng cho tiền, vì có bằng chứng ngược: ảnh bức
-# tường trắng (request410, sharpness 0.92) bị cổng này từ chối bằng câu "giữ
-# chắc tay" — chẩn đoán sai, ảnh nét bình thường, chỉ là chủ thể phẳng. Thả cho
-# đi tiếp thì cả ba handler trả lời đúng và có ích hơn hẳn:
-#   space -> "một bề mặt phẳng, có thể là bức tường trắng hoặc cánh cửa trơn màu"
-#   ocr   -> "Không thấy rõ chữ trong ảnh, vui lòng chụp lại."
-#   find  -> "Tôi không thấy rõ cái ly, vui lòng chụp lại gần hơn."
-_NEEDS_SHARPNESS = frozenset({Intent.MONEY})
-
 
 def _sharpness(arr: np.ndarray) -> float:
     """Phương sai Laplacian 3x3, convolution float64 thủ công (xem lý do ở docstring module)."""
@@ -105,8 +91,7 @@ def measure(image_bytes: bytes, *, need_sharpness: bool = True) -> tuple[float, 
 def check(sharpness: float, brightness: float, need_sharpness: bool = True) -> str | None:
     """Câu từ chối (đọc được cho người khiếm thị) nếu ảnh là outlier cực đoan, None nếu đạt.
 
-    `need_sharpness=False` bỏ qua riêng luật độ nét, cho các intent mà ảnh phẳng
-    vẫn là một câu trả lời hợp lệ (xem `_NEEDS_SHARPNESS`).
+    `need_sharpness=False` bỏ qua riêng luật độ nét: ảnh phẳng (tường trắng) vẫn là một câu trả lời hợp lệ.
     """
     if brightness < config.IMAGE_MIN_BRIGHTNESS:
         return _TOO_DARK
@@ -115,6 +100,21 @@ def check(sharpness: float, brightness: float, need_sharpness: bool = True) -> s
     if need_sharpness and sharpness < config.IMAGE_MIN_SHARPNESS:
         return _TOO_BLURRY
     return None
+
+
+def jpeg_sharpness(jpeg: bytes) -> float:
+    """Độ nét để chọn giữa các ảnh của cùng một lượt: phương sai Laplacian ở thang QVGA (giải mã thu nhỏ 1/2, vài ms).
+
+    Đo 16/12 trên 600 ảnh VizWiz có nhãn nhoè (5 người chấm): AUROC nét > nhoè 0,858, hơn độ nét chuẩn hoá của cổng cảnh
+    (0,730); nhoè chuyển động 3/5/9 px trong cùng cảnh xếp đúng 720/720. Ảnh hỏng = -1.
+    """
+    gray = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_REDUCED_GRAYSCALE_2)
+    if gray is None or min(gray.shape) < 3:
+        return -1.0
+    height, width = gray.shape
+    if width > 320:
+        gray = cv2.resize(gray, (320, max(3, round(height * 320 / width))), interpolation=cv2.INTER_AREA)
+    return float(cv2.Laplacian(gray, cv2.CV_32F).var())
 
 
 def scene_reject_reason(gray: np.ndarray | None) -> str | None:
@@ -160,7 +160,7 @@ def scene_reject_reason(gray: np.ndarray | None) -> str | None:
     return None
 
 
-def reject_reason(intent: str, image_bytes: bytes | None) -> str | None:
+def reject_reason(intent: str, image_bytes: bytes | None, *, require_decodable: bool = False) -> str | None:
     """Câu từ chối ảnh cho `intent`, hoặc None nếu request được đi tiếp.
 
     Gọi sau khi đã có intent. Intent không đọc ảnh thì thoát ngay, không decode
@@ -185,24 +185,19 @@ def reject_reason(intent: str, image_bytes: bytes | None) -> str | None:
             logger.info("ảnh cảnh intent=%s -> từ chối: %s", intent, reason)
         return reason
 
-    need_sharpness = intent in _NEEDS_SHARPNESS
-    measured = measure(image_bytes, need_sharpness=need_sharpness)
+    measured = measure(image_bytes, need_sharpness=False)
     if measured is None:
-        # Không decode được: để nguyên luồng cũ xử lý, không tự ý chặn.
-        return None
+        # Không trả lời về cảnh hay chi tiết từ JPEG lỗi hoặc lấy nhầm ảnh của lượt trước.
+        return _UNREADABLE_IMAGE if require_decodable or intent in (Intent.SPACE, Intent.ASK) else None
 
-    sharpness, brightness = measured
-    reason = check(sharpness, brightness, need_sharpness=need_sharpness)
-    logger.info(
-        "ảnh sharpness=%s brightness=%.1f intent=%s%s",
-        f"{sharpness:.2f}" if need_sharpness else "-", brightness, intent,
-        f" -> từ chối: {reason}" if reason else "",
-    )
+    reason = check(*measured, need_sharpness=False)
+    logger.info("ảnh brightness=%.1f intent=%s%s", measured[1], intent, f" -> từ chối: {reason}" if reason else "")
     return reason
 
 
 _REASON_CODES = {
     _TOO_DARK: "dark", _TOO_BRIGHT: "bright", _TOO_BLURRY: "blurry", _NO_IMAGE: "no_image",
+    _UNREADABLE_IMAGE: "unreadable",
     SCENE_DARK: "dark", SCENE_GLARE: "bright", SCENE_BLUR: "blurry", SCENE_UNCLEAR: "unreadable",
 }
 
@@ -214,7 +209,5 @@ def reason_code(reason: str) -> str:
 
 def lane_b_reject_reason(intent: str, image_bytes: bytes) -> str | None:
     """Gate ảnh tối/mờ cho làn B. Trang giấy trắng có thể sáng mà chữ vẫn rõ."""
-    reason = reject_reason(intent, image_bytes)
-    if reason is not None and reason_code(reason) in ("dark", "blurry"):
-        return reason
-    return None
+    reason = reject_reason(intent, image_bytes, require_decodable=True)
+    return None if reason == _TOO_BRIGHT else reason

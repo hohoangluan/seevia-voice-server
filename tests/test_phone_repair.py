@@ -1,6 +1,6 @@
 """Sửa tham số làn D sau khi LLM trích (08/12): từ đệm dính vào tên/lời nhắn + ranh giới tên theo danh bạ AB.
 
-Ca lấy từ lỗi thật của Gemini 3.1 Flash-Lite trên 102 câu gold (docs/2026-12-08-ban-giao.md).
+Ca lấy từ lỗi thật của Gemini 3.1 Flash-Lite trên 102 câu gold.
 """
 
 import asyncio

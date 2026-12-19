@@ -105,7 +105,7 @@ Lưới an toàn bổ sung (bắt ~1/6 số sai, gắn cảnh báo ~3 % câu), k
 
 ## 3. Đọc tiền v2 — đọc chặt 1 khung, hướng dẫn, đọc lại 1 lần (2026-10-21)
 
-Thiết kế: `docs/superpowers/specs/2026-10-21-doc-tien-3-khung-design.md` (đã duyệt). Cài: `vh-ocr` nhánh `ocr-tien`, commit `b212d38`.
+Thiết kế: `docs/design/specs/2026-10-21-doc-tien-3-khung-design.md` (đã duyệt). Cài: `vh-ocr` nhánh `ocr-tien`, commit `b212d38`.
 Mục tiêu người dùng: không tăng trễ, ưu tiên giảm đọc sai (chấp nhận từ chối nhiều hơn), khi không đọc được thì nói việc cụ thể.
 
 **Luồng.** Lượt đầu đọc 1 khung (ảnh buffer UXGA) ở τ **0,999** (trước 0,995): chắc thì nói mệnh giá, trễ như cũ. Không chắc (`UNSURE`) thì nói đúng

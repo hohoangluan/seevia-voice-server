@@ -125,20 +125,14 @@ def test_intents_that_ignore_the_image_accept_no_image_at_all(intent):
 
 
 @pytest.mark.parametrize(
-    "intent", [Intent.OCR, Intent.FIND, Intent.SPACE, Intent.HAZARD]
+    "intent", [Intent.OCR, Intent.FIND, Intent.MONEY, Intent.SPACE, Intent.HAZARD]
 )
-def test_flat_image_passes_for_non_money_intents(intent, monkeypatch):
+def test_flat_image_passes_for_every_intent(intent, monkeypatch):
     """request410 (bức tường trắng, sharpness 0.92) từng bị từ chối bằng câu
     'giữ chắc tay' — chẩn đoán sai, và cả ba handler tự trả lời đúng hơn hẳn."""
     monkeypatch.setattr(config, "IMAGE_MIN_BRIGHTNESS", 30)
     monkeypatch.setattr(config, "IMAGE_MIN_SHARPNESS", 5)
     assert image_quality.reject_reason(intent, _flat(127)) is None
-
-
-def test_flat_image_still_blocked_for_money(monkeypatch):
-    monkeypatch.setattr(config, "IMAGE_MIN_BRIGHTNESS", 30)
-    monkeypatch.setattr(config, "IMAGE_MIN_SHARPNESS", 5)
-    assert image_quality.reject_reason(Intent.MONEY, _flat(127)) == image_quality._TOO_BLURRY
 
 
 @pytest.mark.parametrize(
@@ -174,10 +168,6 @@ def test_every_intent_is_classified():
         if not name.startswith("_") and isinstance(value, str)
     }
     assert declared == known
-
-
-def test_sharpness_gate_applies_only_to_money():
-    assert image_quality._NEEDS_SHARPNESS == frozenset({Intent.MONEY})
 
 
 def test_vision_gate_skips_unused_sharpness(monkeypatch):

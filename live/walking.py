@@ -10,7 +10,6 @@ from uuid import UUID
 import httpx
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
-import config
 from live.session import OutboxLine, sessions
 from pipeline import usage_sessions
 from services import goong, poi, visioncare_client, walking_route
@@ -24,7 +23,8 @@ LOCATING = "Đang chờ vị trí từ điện thoại."
 WAIT_FOR_GPS = "Chưa nhận được vị trí chính xác từ điện thoại."
 GPS_LOST = "Đã mất vị trí điện thoại. Dẫn đường đã dừng."
 NO_ROUTE = "Chưa tìm được đường đi bộ tới điểm đến."
-ARRIVED = "Đã tới nơi."
+ARRIVED = "Theo GPS, bạn đã ở gần điểm đến. Chưa xác định được lối vào."
+GPS_UNCERTAIN = "GPS vẫn chưa đủ chính xác. Đã dừng dẫn đường. Bạn có thể yêu cầu lại."
 STOPPED = "Đã dừng dẫn đường."
 _LOCATION_ERRORS = {
     "CURRENT_LOCATION_UNAVAILABLE": "Điện thoại chưa lấy được vị trí.",
@@ -33,11 +33,12 @@ _LOCATION_ERRORS = {
     "DELIVERY_FAILED": "Chưa liên lạc được với ứng dụng trên điện thoại.",
     "COMMAND_EXPIRED": "Điện thoại nhận yêu cầu vị trí quá muộn.",
 }
-STATIC_SPEECH = (OFF_ROUTE, LOCATING, WAIT_FOR_GPS, GPS_LOST, NO_ROUTE, ARRIVED, STOPPED,
+STATIC_SPEECH = (OFF_ROUTE, LOCATING, WAIT_FOR_GPS, GPS_LOST, GPS_UNCERTAIN, NO_ROUTE, ARRIVED, STOPPED,
                  *_LOCATION_ERRORS.values())
 _LOCATION_NOTICE_S = 10
 _FIRST_FIX_TIMEOUT_S = 22
 _MAX_ACCURACY_M = 20
+_PRECISION_WAIT_S = 20
 logger = logging.getLogger("blind_assist")
 
 
@@ -50,6 +51,24 @@ class LocationFix(BaseModel):
     lng: float = Field(ge=-180, le=180)
     accuracy_m: float = Field(ge=0)
     captured_at: AwareDatetime
+
+
+def _arrival(fix: LocationFix, target: walking_route.Point) -> tuple[str, str]:
+    """OSRM có thể kết thúc trên đường cách địa điểm người dùng chọn tới 75 m."""
+    gap = walking_route.distance((fix.lat, fix.lng), target)
+    if gap <= walking_route.ARRIVAL_M:
+        return "arrived", ARRIVED
+    metres = round(gap / 5) * 5
+    return "unavailable", (f"Đã hết lộ trình đi bộ. Điểm đến còn cách khoảng {metres} mét. "
+                           "Chưa xác định được lối vào.")
+
+
+def _endpoint_notice(route: walking_route.Route, target: walking_route.Point) -> str | None:
+    gap = walking_route.distance(route.points[-1], target)
+    if gap > walking_route.OFF_ROUTE_M:
+        return (f"Lộ trình dừng cách đích khoảng {round(gap / 5) * 5} mét. "
+                "Nếu biết tên cổng, bạn có thể yêu cầu dẫn tới cổng đó.")
+    return None
 
 
 class WalkingNavigation:
@@ -204,18 +223,39 @@ class WalkingNavigation:
         if alert:
             self._say(alert)
         self._say(f"Bắt đầu dẫn đường tới {self.place.name}.")
+        if notice := _endpoint_notice(self.guidance.route, target):
+            self._say(notice, expires=True)
         if self.guidance.entry_distance:
             metres = round(self.guidance.entry_distance / 5) * 5
             self._say(f"Điểm vào đường đi bộ cách khoảng {metres} mét.")
         off_route = False
         failed_routes = 0
+        uncertain_since = None
         while self.active:
             if not self.owner._nav_suspended:
                 point = (fix.lat, fix.lng)
-                status, line = self.guidance.update(point)
+                was_waiting = self.guidance.waiting_for_accuracy
+                status, line = self.guidance.update(point, accuracy_m=fix.accuracy_m)
+                if self.guidance.waiting_for_accuracy:
+                    if uncertain_since is None:
+                        self._cue_epoch += 1  # bỏ lời nhắc rẽ xếp hàng khi chưa biết vị trí
+                        uncertain_since = fix.captured_at
+                    elif (fix.captured_at - uncertain_since).total_seconds() >= _PRECISION_WAIT_S:
+                        await self._finish("unavailable", GPS_UNCERTAIN)
+                        return
+                else:
+                    if was_waiting:
+                        self._cue_epoch += 1
+                    uncertain_since = None
                 if status == "arrived":
-                    await self._finish("arrived", ARRIVED)
-                    return
+                    outcome, message = _arrival(fix, target)
+                    remaining = self.guidance.route.offsets[-1] - self.guidance.progress
+                    if outcome == "arrived" or remaining <= 5:
+                        await self._finish(outcome, message)
+                        return
+                    # Còn vài mét tới cuối vạch trên bản đồ, GPS chưa ở gần đích.
+                    # Chờ vị trí kế tiếp thay vì đọc câu đến nơi từ Guidance.
+                    status, line = "on_route", None
                 if status == "joining":
                     self._status("joining")
                 elif status == "off_route":
@@ -236,6 +276,8 @@ class WalkingNavigation:
                         failed_routes = 0
                         self.guidance = walking_route.Guidance(route)
                         self._status("guiding")
+                        if notice := _endpoint_notice(route, target):
+                            self._say(notice, expires=True)
                 else:
                     failed_routes = 0
                     off_route = False

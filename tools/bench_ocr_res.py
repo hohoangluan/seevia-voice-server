@@ -17,7 +17,6 @@ import json
 import os
 import re
 import sys
-import time
 
 import cv2
 import numpy as np
@@ -126,7 +125,6 @@ async def main():
         for line in open(a.out, encoding="utf-8"):
             r = json.loads(line)
             done.add((r["img"], r["variant"]))
-    sem = asyncio.Semaphore(a.conc)
     fo = open(a.out, "a", encoding="utf-8")
 
     async def one(path, lab, variant):

@@ -321,9 +321,9 @@ CHAT_ALWAYS_SEARCH = get("CHAT_ALWAYS_SEARCH", "1") != "0"
 
 
 
-# ── Voice server v2 (docs/superpowers/specs/2026-10-19-voice-server-architecture-design.md) ──
+# ── Voice server v2 (docs/design/specs/2026-10-19-voice-server-architecture-design.md) ──
 
-# Gemma 4 26B-A4B qua API tương thích OpenAI (UIT). Đường LAN 192.168.20.150:8899
+# Gemma 4 26B-A4B qua API tương thích OpenAI (UIT). Đường LAN <lan-host>:8899
 # đã bỏ: 2026-10-19 nó nhận TCP rồi trả "Empty reply" ở mọi đường dẫn. Vẫn nhận
 # danh sách nhiều URL (cách nhau dấu phẩy): khởi động đo cả hai, dùng đường nhanh
 # nhất, lỗi giữa chừng thì chuyển đường kế tiếp.
@@ -334,8 +334,23 @@ LLM_BASE_URLS = tuple(
 )
 LLM_API_KEY = get("LLM_API_KEY", get("AGENT_API_KEY", ""))
 LLM_MODEL = get("LLM_MODEL", get("AGENT_MODEL", "gemma-4-26b"))
-# llm.uit.edu.vn cần thêm cross-sign Sectigo E46 (docs/LLM_PROVIDER.md).
+# llm.uit.edu.vn cần thêm cross-sign Sectigo E46 (docs/reference/LLM_PROVIDER.md).
 LLM_CA_BUNDLE = get("LLM_CA_BUNDLE", os.path.join(_ROOT, "certs", "uit-ca-bundle.pem"))
+# Giữ cấu hình vLLM riêng trước khi nhánh chính có thể chuyển qua Cloudflare.
+# Không dùng khoá UIT cho một máy chủ khác khi thử bản tự host.
+FIND_GEMMA = get("FIND_VLM_PROVIDER", "router").strip().lower() == "gemma"
+FIND_GEMMA_BASE_URL = get("FIND_GEMMA_BASE_URL", LLM_BASE_URLS[0] if LLM_BASE_URLS else "").rstrip("/")
+FIND_GEMMA_API_KEY = get("FIND_GEMMA_API_KEY", LLM_API_KEY if FIND_GEMMA_BASE_URL in LLM_BASE_URLS else "")
+FIND_GEMMA_MODEL = get("FIND_GEMMA_MODEL", LLM_MODEL)
+FIND_GEMMA_CA_BUNDLE = get("FIND_GEMMA_CA_BUNDLE", LLM_CA_BUNDLE if FIND_GEMMA_BASE_URL in LLM_BASE_URLS else "")
+# 16/12 (chấm lại 420 phản hồi đã lưu sau khi bộ đọc nhận dạng danh sách gốc của Gemma): 896/280 đúng 64/88, nhầm 6/52,
+# p50 388 ms; 1280/560 đúng 67/88, nhầm 7/52, p50 516 ms; 1600/1120 đúng 68/88 nhưng nhầm 9/52, p50 877 ms. Chọn 560.
+# Ảnh bộ đo chỉ rộng 768-854 px rồi phóng lên: đo lại 1120 khi có khung OV3660 thật.
+FIND_GEMMA_SOFT_TOKENS = {"70": 70, "140": 140, "280": 280, "560": 560, "1120": 1120}.get(
+    get("FIND_GEMMA_SOFT_TOKENS", "560").strip(), 280,
+)
+FIND_GEMMA_IMAGE_SIDE = int(get("FIND_GEMMA_IMAGE_SIDE", "1280"))
+FIND_GEMMA_WHERE = get("FIND_GEMMA_WHERE", "1") == "1"
 # Bắt tay TCP tới một host chết phải hỏng NHANH để kịp chuyển đường dự phòng.
 LLM_CONNECT_TIMEOUT_S = float(get("LLM_CONNECT_TIMEOUT_S", "0.5"))
 LLM_TIMEOUT_S = float(get("LLM_TIMEOUT_S", "30"))
@@ -360,23 +375,30 @@ LLM_TOOLS = get("LLM_TOOLS", "1" if _LLM_CF else "0") in ("1", "true", "yes")  #
 LLM_PREWARM = get("LLM_PREWARM", "0" if _LLM_CF else "1") in ("1", "true", "yes")  # nạp KV cache (chỉ vLLM)
 # GET để đo/giữ kết nối nóng; rỗng = `{base}/models` (vLLM). CF không có /models: kiểm token (không tốn lượt).
 LLM_PROBE_URL = get("LLM_PROBE_URL", "https://api.cloudflare.com/client/v4/user/tokens/verify" if _LLM_CF else "")
-# Nhánh LLM phụ (Gemini) chạy song song với Gemma — docs/LLM_PROVIDER.md "Nhánh phụ". URL trống = tắt hẳn.
-# 9router (thử nghiệm): http://localhost:20128/v1 + model `ag/gemini-3.5-flash-lite` (chữ đầu ~1,25 s, không thinking,
-# KHÔNG logprobs/JSON enum). AI Studio: https://generativelanguage.googleapis.com/v1beta/openai.
+# Nhánh LLM chính thức chạy 9router http://127.0.0.1:20128/v1 + `cx/gpt-6.1-terra` (KHÔNG logprobs/JSON enum) —
+# docs/reference/LLM_PROVIDER.md "Nhánh phụ". URL trống = tắt hẳn. 17/12: bỏ Gemini qua 9router (`ag/*`, đã trả 403), dùng Terra.
 LLM_ALT_BASE_URLS = tuple(u.strip().rstrip("/") for u in get("LLM_ALT_BASE_URLS", "").split(",") if u.strip())
 LLM_ALT_API_KEY = get("LLM_ALT_API_KEY", "")
-LLM_ALT_MODEL = get("LLM_ALT_MODEL", "ag/gemini-3.5-flash-lite")
+LLM_ALT_MODEL = get("LLM_ALT_MODEL", "cx/gpt-6.1-terra")
 LLM_ALT_CONNECT_TIMEOUT_S = float(get("LLM_ALT_CONNECT_TIMEOUT_S", "2.0"))
-# Tìm đồ dùng đường ảnh riêng của 9router, kể cả khi LLM chung đi qua nhà cung cấp khác.
+# Tìm đồ có đường ảnh riêng. Mặc định giữ 9router.
 FIND_VLM_BASE_URL = get("FIND_VLM_BASE_URL", "http://127.0.0.1:20128/v1").rstrip("/")
-FIND_VLM_MODEL = get("FIND_VLM_MODEL", "ag/gemini-3.1-flash-lite")
+FIND_VLM_MODEL = get("FIND_VLM_MODEL", "cx/gpt-6.1-terra")
 FIND_VLM_API_KEY = get("FIND_VLM_API_KEY", get("LLM_ALT_API_KEY", ""))
 FIND_VLM_TIMEOUT_S = float(get("FIND_VLM_TIMEOUT_S", "6"))
 FIND_VLM_AFTER_S = float(get("FIND_VLM_AFTER_S", "0"))  # chờ detector bấy nhiêu giây rồi mới gọi VLM (0 = gọi ngay)
-FIND_VLM_RETRY_S = float(get("FIND_VLM_RETRY_S", "0"))  # nghỉ giữa hai lượt VLM; lượt sau chỉ gửi khi lượt trước đã xong
-FIND_VLM_MAX_ATTEMPTS = int(get("FIND_VLM_MAX_ATTEMPTS", "30"))
+FIND_VLM_RETRY_S = float(get("FIND_VLM_RETRY_S", "0"))  # nghỉ sau lượt đã xong
+FIND_VLM_INFLIGHT = min(3, max(1, int(get("FIND_VLM_INFLIGHT", "2"))))
+FIND_VLM_STAGGER_S = max(0.0, float(get("FIND_VLM_STAGGER_S", "0.50")))
+# 2 lượt lệch 0,5 s = ~2 lượt/giây: 30 lượt cũ cạn sau ~15 s của phiên 40 s. Đo UIT 16/12 ở nhịp này 30 s: 59/59 lượt
+# 200, p50 0,37 s, p90 0,52 s, không 429.
+FIND_VLM_MAX_ATTEMPTS = int(get("FIND_VLM_MAX_ATTEMPTS", "90"))
 FIND_VLM_HINT_GAP_S = float(get("FIND_VLM_HINT_GAP_S", "4"))  # khoảng tối thiểu giữa hai lời nhắc xoay đầu
 FIND_VLM = get("FIND_VLM", "0") == "1"
+FIND_CAM_SIZE = get("FIND_CAM_SIZE", "uxga").strip().lower()
+FIND_CAM_FPS = int(get("FIND_CAM_FPS", "4"))
+FIND_CAM_QUALITY = int(get("FIND_CAM_QUALITY", "12"))
+FIND_CAM_MIN_FPS = float(get("FIND_CAM_MIN_FPS", "2.0"))
 # Đường phụ có trả logprobs / tôn trọng response_format json_schema không (9router: không cả hai).
 LLM_ALT_LOGPROBS = get("LLM_ALT_LOGPROBS", "0") in ("1", "true", "yes")
 LLM_ALT_SCHEMA = get("LLM_ALT_SCHEMA", "0") in ("1", "true", "yes")
@@ -411,7 +433,9 @@ LLM_FALLBACK_PURPOSES = tuple(
 )
 # Cạnh dài ảnh gửi cho Gemma. Ảnh UXGA 1600px gửi nguyên là nhiều token ảnh hơn
 # và upload lâu hơn mà Gemma vẫn thu về độ phân giải nội bộ của nó.
-LLM_IMAGE_MAX_SIDE = int(get("LLM_IMAGE_MAX_SIDE", "896"))
+# 16/12: 896 -> 1024 để giữ trọn ảnh lượt XGA của kính OV3660 (hello_ok.turn_size). Đo Terra 6 ảnh kính thật: chữ đầu
+# p50 1,12 s (896) vs 1,15 s (1024), max 1,58 vs 1,33 s — trong sai số.
+LLM_IMAGE_MAX_SIDE = int(get("LLM_IMAGE_MAX_SIDE", "1024"))
 # OCR cần giữ chi tiết chữ nhỏ nên ảnh chụp high-res gửi lớn hơn.
 LLM_OCR_IMAGE_MAX_SIDE = int(get("LLM_OCR_IMAGE_MAX_SIDE", "1600"))
 # Stream xin `usage` thật (stream_options.include_usage); 0 = không gửi, dùng ước lượng bên dưới.
@@ -420,30 +444,6 @@ LLM_STREAM_USAGE = get("LLM_STREAM_USAGE", "1") not in ("0", "false", "no")
 # ký tự/token cho chữ tiếng Việt và token cho một ảnh. Sự kiện gắn `estimated`; hiệu chỉnh từ số thật.
 LLM_EST_CHARS_PER_TOKEN = float(get("LLM_EST_CHARS_PER_TOKEN", "3.5"))  # đo Gemma 22/11: 3,2–3,9; ảnh ~265
 LLM_EST_IMAGE_TOKENS = int(get("LLM_EST_IMAGE_TOKENS", "260"))
-# Đọc tiền làn B: "choice" = Gemma chọn nhãn mệnh giá + xác suất, dưới MONEY_MIN_PROB thì từ chối
-# (handlers/read_money.read_choice); "prompt" = prompt tự do cũ. Ngưỡng chọn trên dev 2026-10-21:
-# sai <= 3 % mà đúng cao nhất; test: nói sai 11,2 % -> 3,3 %, trễ p90 234 -> 215 ms.
-MONEY_MODE = get("MONEY_MODE", "choice")
-# Đọc tiền v2 (2026-10-21, spec doc-tien-3-khung): đọc chặt 1 khung, không chắc thì nói hướng dẫn rồi đọc lại
-# 1 lần từ khung live. τ 0,995 -> 0,999: test nói sai 3,6 -> 2,1 % (đổi lại từ chối 39 -> 49 %, phần đó đọc lại bù).
-MONEY_MIN_PROB = float(get("MONEY_MIN_PROB", "0.999"))
-# 1 = có đọc lại; 0 = hành vi cũ (không chắc thì nói "chưa đọc rõ", không mở live).
-# MONEY_RETRY=0 CHỈ tắt đọc lại; muốn khôi phục hoàn toàn hành vi cũ phải đặt thêm MONEY_MIN_PROB=0.995.
-MONEY_RETRY = get("MONEY_RETRY", "1") == "1"
-MONEY_RETRY_PROB = float(get("MONEY_RETRY_PROB", "0.999"))
-# Lượt đọc lại: bỏ mọi khung trong SETTLE_S đầu (để người dùng chỉnh tay theo hướng dẫn), rồi lấy khung đầu tiên đủ nét;
-# hết TIMEOUT_S (tính từ lúc gửi `cam`) thì lấy khung nét nhất đã thấy.
-MONEY_RETRY_SETTLE_S = float(get("MONEY_RETRY_SETTLE_S", "1.0"))
-MONEY_RETRY_TIMEOUT_S = float(get("MONEY_RETRY_TIMEOUT_S", "3.0"))
-# Độ nét (Laplacian, read_money.blur_score: ảnh thu về cạnh dài 192 px) dưới ngưỡng này thì nói "Giữ yên tay." và
-# chờ khung nét khi đọc lại. Chọn trên dev: phân vị 25 % độ nét của 81 ảnh dev đọc đúng ở τ 0,999
-# (evaluations/bench/money_blur.py). Cần chỉnh lại trên ảnh thật của kính (xem MONEY_OCR_CAI_TIEN.md, "Đọc tiền v2").
-MONEY_BLUR_HINT = float(get("MONEY_BLUR_HINT", "341.4"))
-# Khi có >= 2 khung (kính chụp liên tiếp): ngưỡng cho khung "chắc" trong read_money.combine.
-MONEY_MULTI_MIN_PROB = float(get("MONEY_MULTI_MIN_PROB", "0.98"))
-# Nhánh LLM phụ (không logprobs): model tự chấm độ chắc 0-100, chỉ nói mệnh giá khi >= ngưỡng này (đo 27/11 Gemini 3.1
-# Flash-Lite, evaluations/bench/money_safe.py: 99 -> sai 1,4 % test / 0 % dev; 95 -> sai 5-6 %).
-MONEY_ALT_MIN_CONF = int(get("MONEY_ALT_MIN_CONF", "99"))
 # Làn B đọc chữ: chữ số nào có xác suất token dưới ngưỡng thì nói thêm câu cảnh báo "chưa chắc" (0 = tắt).
 OCR_DIGIT_HEDGE_PROB = float(get("OCR_DIGIT_HEDGE_PROB", "0.9"))
 # Nhánh Gemini không có logprobs: model tự chấm độ chắc của chữ số (0-100); dưới ngưỡng này mới cảnh báo.
@@ -472,7 +472,25 @@ DEVICE_MAX_PROCESS_BYTES = int(get(
 # Trần MỘT khung WS của kính (ảnh lượt + tiêu đề). Khớp `uvicorn --ws-max-size 2100000` (mặc định 16 MB là
 # bộ nhớ chưa xác thực mỗi socket); `device_session` cũng tự bỏ khung vượt trần này.
 WS_MAX_FRAME_BYTES = DEVICE_MAX_IMAGE_BYTES + 65536
-LIVE_MAX_FRAME_BYTES = int(get("LIVE_MAX_FRAME_BYTES", "300000"))
+# 17/12 OV3660: khung QXGA q10 có thể 250-450 KB (chữ dày, nhiều chi tiết). 300 KB cũ bỏ mất khung OCR/tìm đồ lớn.
+LIVE_MAX_FRAME_BYTES = int(get("LIVE_MAX_FRAME_BYTES", "700000"))
+# Ảnh lượt (0x01) server xin kính mới qua `hello_ok.turn_size/turn_quality` (kính khai `hello.camera`). Kính cũ giữ SVGA.
+# XGA: hỏi ảnh/tả cảnh rõ hơn SVGA mà byte vẫn nhỏ (ảnh lượt gửi song song lúc người dùng đang nói).
+TURN_IMAGE_SIZE = get("TURN_IMAGE_SIZE", "xga").strip().lower()
+TURN_IMAGE_QUALITY = int(get("TURN_IMAGE_QUALITY", "10"))
+# 17/12: kính được gửi tới TURN_IMAGE_MAX ảnh 0x01 trong một lượt (lúc bấm, rồi trong lúc nói), server giữ ảnh tốt nhất
+# (pipeline/image_buffer.py). Độ nét = phương sai Laplacian ở thang QVGA (image_quality.jpeg_sharpness). Ảnh kính thật
+# 16/12: hai ảnh hỏi nhoè 18,6/21,0, ảnh tốt 150-480; VizWiz nén lại q30: ngưỡng 150 cho 83 % ảnh nét đạt, 28 % ảnh nhoè
+# đạt. Ảnh mới nhất đạt TURN_IMAGE_SHARP_OK thì giữ (đúng góc nhìn lúc hỏi, không đổi sang cảnh khác chỉ vì nhiều chi
+# tiết hơn); chưa đạt mới đổi sang ảnh nét hơn ít nhất TURN_IMAGE_SHARPER lần.
+# Tự nhận chiều ảnh kính rồi xoay lại (pipeline/orientation.py). auto | 0 (tắt) | 90/180/270: khoá cứng số độ xoay theo
+# chiều kim đồng hồ.
+CAMERA_ROTATE = get("CAMERA_ROTATE", "auto").strip().lower()
+ORIENT_MODEL_PATH = get("ORIENT_MODEL_PATH", os.path.join(_ROOT, "models", "orient", "orient_v2s.onnx"))
+ORIENT_LIVE_EVERY_S = float(get("ORIENT_LIVE_EVERY_S", "4"))  # nhịp kiểm lại chiều khi đang live
+TURN_IMAGE_MAX = max(1, int(get("TURN_IMAGE_MAX", "3")))
+TURN_IMAGE_SHARP_OK = float(get("TURN_IMAGE_SHARP_OK", "150"))
+TURN_IMAGE_SHARPER = float(get("TURN_IMAGE_SHARPER", "1.25"))
 DEVICE_TURNS_PER_MIN = float(get("DEVICE_TURNS_PER_MIN", "30"))
 DEVICE_IMAGES_PER_MIN = float(get("DEVICE_IMAGES_PER_MIN", "40"))
 # Trần chống dội khung live (thiết bị lỗi gửi ồ ạt), KHÔNG phải nhịp xử lý: làn live chỉ giữ khung mới nhất (`_Mailbox`)
@@ -484,7 +502,8 @@ LIVE_AUDIT_FPS = float(get("LIVE_AUDIT_FPS", "1"))
 LIVE_AUDIT_MAX_FRAMES = int(get("LIVE_AUDIT_MAX_FRAMES", "900"))
 CLEF_MODEL = get("CLEF_MODEL", "clef-flash")
 CLEF_MODEL_ID = get("CLEF_MODEL_ID", "@cf/cloudflare/clef-flash")
-CLEF_TIMEOUT_S = float(get("CLEF_TIMEOUT_S", "1"))
+# 16/12: Decision 45 lượt kính thật p50 0,62 s, p95 0,80 s, max 0,99 s; 2/47 quá hạn 1,0 s rơi về chat. 1,5 s bắt đủ đuôi.
+CLEF_TIMEOUT_S = float(get("CLEF_TIMEOUT_S", "1.5"))
 # Dưới ngưỡng này nhãn Clef coi như không chắc -> dùng luật từ khoá nếu khớp.
 CLEF_MIN_CONFIDENCE = float(get("CLEF_MIN_CONFIDENCE", "0.15"))
 # Nơi chạy bộ phân loại kiểu Clef (cùng dạng questions/choice/noul, chỉ chấm nhãn, không sinh chữ):
@@ -501,6 +520,10 @@ DECISION_URL = get("DECISION_URL", "https://generativelanguage.googleapis.com/v1
 # ag/gemini-3.1-flash-lite, 12 cặp xen kẽ câu không cần tra: chữ đầu p50/p90 cũ 1.225/1.542 ms -> tool 1.240/1.389 ms;
 # 0 lần gọi tra thừa; câu thời tiết tự gọi tra. 0 = cách cũ.
 ASK_WEB_TOOL = get("ASK_WEB_TOOL", "1") in ("1", "true", "yes")
+ASK_OPEN_PROMPT = get("ASK_OPEN_PROMPT", "1") in ("1", "true", "yes")
+# Trống dùng kích thước theo câu hỏi như trước. 0 giữ nguyên JPEG của kính.
+_ASK_IMAGE_SIDE = get("ASK_IMAGE_MAX_SIDE", "1600").strip()
+ASK_IMAGE_MAX_SIDE = int(_ASK_IMAGE_SIDE) if _ASK_IMAGE_SIDE else None
 SERPAPI_API_KEY = get("SERPAPI_API_KEY", "")
 # Trần cứng: quá hạn là bỏ, không để làn A kẹt cả lượt.
 SEARCH_TIMEOUT_S = float(get("SEARCH_TIMEOUT_S", "4.0"))
@@ -529,6 +552,13 @@ SPECULATIVE_FINAL = get("SPECULATIVE_FINAL", "1") != "0"
 # ngay khi cả lượt không có tiếng. Tắt: VAD_ENABLED=0.
 VAD_ENABLED = get("VAD_ENABLED", "1") != "0"
 BUTTON_STOP_MAX_MS = int(get("BUTTON_STOP_MAX_MS", "800"))
+# Bấm nút kính 3 lần ngắn = gọi người thân khẩn cấp (live/sos_taps.py). Kính thật 17/12: giữ 89-410 ms, 3 lần trong 1,3 s.
+BUTTON_SOS = get("BUTTON_SOS", "1") != "0"
+BUTTON_SOS_TAP_MAX_MS = int(get("BUTTON_SOS_TAP_MAX_MS", "500"))
+BUTTON_SOS_WINDOW_MS = int(get("BUTTON_SOS_WINDOW_MS", "2500"))  # từ lúc bấm lần 1 tới lúc nhả lần 3
+BUTTON_SOS_RAPID_MS = int(get("BUTTON_SOS_RAPID_MS", "1500"))  # nhả -> bấm tiếp trong khoảng này là bấm dồn dập
+# Khẩn cấp (nút lẫn giọng nói): "Bấm nút để huỷ" đứng cuối câu đọc lại, thêm thời gian phản ứng sau khi nghe xong.
+EMERGENCY_CANCEL_EXTRA_S = float(get("EMERGENCY_CANCEL_EXTRA_S", "2.0"))
 VAD_MODEL_PATH = get("VAD_MODEL_PATH", "./models/vad/silero_vad.onnx")
 VAD_END_SILENCE_S = float(get("VAD_END_SILENCE_S", "0.35"))
 VAD_THRESHOLD = float(get("VAD_THRESHOLD", "0.5"))
@@ -571,17 +601,26 @@ FIRST_SENTENCE_MAX_WORDS = int(get("FIRST_SENTENCE_MAX_WORDS", "8"))
 
 # WebSocket realtime (§5.3).
 LIVE_TOKEN_TTL_S = float(get("LIVE_TOKEN_TTL_S", "10"))
-OCR_ALIGN_TIMEOUT_S = float(get("OCR_ALIGN_TIMEOUT_S", "12"))
-# 12/12 người dùng chốt: đọc chữ là một CHẾ ĐỘ live, giữ camera căn khung tới khi người dùng đổi chế độ (lượt mới thay phiên);
-# đọc xong thì canh chữ mới, không tự thoát. 0 = như cũ: đọc một lần rồi "Thoát đọc chữ." + tắt live.
-OCR_LIVE_PERSIST = get("OCR_LIVE_PERSIST", "1") == "1"
+OCR_DIRECT_MIN_W = int(get("OCR_DIRECT_MIN_W", "1400"))
+OCR_BURST_SIZE = get("OCR_BURST_SIZE", "qxga")
+OCR_BURST_FPS = int(get("OCR_BURST_FPS", "3"))
+OCR_BURST_QUALITY = int(get("OCR_BURST_QUALITY", "10"))
+OCR_BURST_S = float(get("OCR_BURST_S", "2.5"))
+OCR_BURST_MAX_FRAMES = max(1, int(get("OCR_BURST_MAX_FRAMES", "8")))
+OCR_BURST_WAIT_S = float(get("OCR_BURST_WAIT_S", "8.0"))
+# Đọc tiền dùng chung chụp loạt của đọc chữ, gửi model chừng này ảnh nét nhất. Đủ số ảnh đọc được thì dừng loạt sớm.
+MONEY_IMAGES = max(1, int(get("MONEY_IMAGES", "3")))
+# Phương sai Laplacian theo vùng chữ trên ảnh xám 800 px. Sàn lọc ảnh mất nét;
+# ngưỡng dừng sớm cao hơn để còn cơ hội lấy được khung nét hơn trong burst.
+OCR_SHARP_MIN = float(get("OCR_SHARP_MIN", "35"))
+OCR_SHARP_GOOD = float(get("OCR_SHARP_GOOD", "5000"))
+# Dừng loạt sớm khi hai khung đủ cỡ liên tiếp gần như trùng (sai khác trung bình ảnh xám 64x48, thang 0-255): camera đã yên.
+OCR_STEADY_DIFF = float(get("OCR_STEADY_DIFF", "6"))
 OCR_CUE_MIN_GAP_S = float(get("OCR_CUE_MIN_GAP_S", "1.5"))
 OCR_GOOD_FRAMES = int(get("OCR_GOOD_FRAMES", "3"))
 # Chiều cao dòng tối thiểu tính trên ảnh UXGA (spec OCR: ~28 px/dòng).
 OCR_MIN_LINE_PX = float(get("OCR_MIN_LINE_PX", "20"))
 OCR_CAPTURE_WIDTH = int(get("OCR_CAPTURE_WIDTH", "1600"))
-# Ảnh lượt đã đủ nét cho dòng chữ thì đọc luôn, khỏi mở WebSocket (live/text_align.plan_read).
-OCR_ACCEPT_BUFFER = get("OCR_ACCEPT_BUFFER", "1") != "0"
 # Chiều cao hộp dòng (bộ dò PP-OCR, pixel thật của ảnh) từ đó ảnh lượt SVGA đọc ngang UXGA; thấp hơn thì xin `capture`
 # cỡ nhỏ nhất đủ. Chọn theo evaluations bench (docs/2026-10-22-toi-uu-anh-ocr.md).
 OCR_READ_LINE_PX = float(get("OCR_READ_LINE_PX", "14"))
@@ -589,13 +628,6 @@ OCR_READ_LINE_PX = float(get("OCR_READ_LINE_PX", "14"))
 OCR_TARGET_LINE_PX = float(get("OCR_TARGET_LINE_PX", "18"))
 # Dưới ngưỡng này (đã tính cả UXGA) chữ nhỏ tới mức không đọc nổi: vào căn khung để bảo người dùng lại gần.
 OCR_HOPELESS_LINE_PX = float(get("OCR_HOPELESS_LINE_PX", "12"))
-# `text_align.blur_ratio` của vùng chữ dưới ngưỡng này = mờ rõ rệt (rung tay >= sigma 2 px: F1 đọc chữ 0,69 -> 0,51): chụp lại
-# MỘT lần sau câu "Giữ yên." Đặt thấp để không chụp lại oan ảnh kính (nhiễu OV2640); 0 = tắt.
-OCR_BLUR_RATIO = float(get("OCR_BLUR_RATIO", "3.5"))
-# Chờ bấy nhiêu giây sau "Giữ yên." rồi mới chụp lại (cho tay kịp yên).
-OCR_BLUR_SETTLE_S = float(get("OCR_BLUR_SETTLE_S", "1.0"))
-# Chờ ảnh `capture` tới tối đa bao lâu (kính 4G: UXGA ~14 s) trước khi dùng ảnh lượt.
-OCR_CAPTURE_WAIT_S = float(get("OCR_CAPTURE_WAIT_S", "12"))
 # "auto" = PP-OCR det (ONNX, `TEXT_DET_MODEL_PATH`) nếu có file, không thì bộ dò hình thái OpenCV.
 TEXT_DETECTOR = get("TEXT_DETECTOR", "auto")
 
@@ -614,11 +646,20 @@ HAZARD_REPEAT_S = float(get("HAZARD_REPEAT_S", "2"))
 HAZARD_LEVEL1_GAP_S = float(get("HAZARD_LEVEL1_GAP_S", "5"))
 # Mức thấp nhất được gửi cho kính. 2 = bỏ mức 1 (vật xa/ngoài lối đi) cho đỡ ồn; 1 = gửi cả mức 1.
 HAZARD_MIN_LEVEL = int(get("HAZARD_MIN_LEVEL", "2"))
+# 17/12 (người dùng chốt): cảnh báo vật cản LUÔN là âm thanh tới kính (0x05 nếu kính khai urgent_audio, không thì 0x02),
+# không còn khung JSON `hazard` cho kính. Đã bỏ công tắc HAZARD_OUTPUT.
 # Logic hazard: "area" = luật diện tích hộp (hành vi cũ, mặc định); "predict" = ước lượng khoảng cách +
 # dự đoán quỹ đạo, xếp mức theo thời gian tới hành lang (TTE). Chỉ bật bằng env.
 HAZARD_LOGIC = get("HAZARD_LOGIC", "area")
 # Luật area theo từng vật (mặc định từ 09/12: vật đứng yên không nhắc mãi). Đặt 0 để quay về luật area cũ.
 HAZARD_AREA_V2 = get("HAZARD_AREA_V2", "1") == "1"
+# Gemma UIT (đường FIND_GEMMA_*) kiểm nhãn hộp YOLO: chỉ nêu tên vật khi Gemma chắc, vật lạ là "vật cản", sàn/tường thì bỏ
+# (live/hazard_label.py). Đo 17/12: HAZARD_LABEL_MIN 0,6 đủ bỏ nhãn phân vân; 560 token p50/p90 273/301 ms, 280 token sai gấp đôi.
+HAZARD_LABEL = get("HAZARD_LABEL", "1" if FIND_GEMMA else "0") == "1"
+HAZARD_LABEL_MIN = float(get("HAZARD_LABEL_MIN", "0.6"))
+HAZARD_LABEL_EMPTY_MIN = float(get("HAZARD_LABEL_EMPTY_MIN", "0.9"))
+HAZARD_LABEL_TIMEOUT_S = float(get("HAZARD_LABEL_TIMEOUT_S", "1.5"))
+HAZARD_LABEL_SOFT_TOKENS = int(get("HAZARD_LABEL_SOFT_TOKENS", "560"))
 HAZARD_VEHICLE_MIN_SCORE = float(get("HAZARD_VEHICLE_MIN_SCORE", "0.55"))
 # Luật area: khoảng nhìn lại diện tích và thời gian xác nhận cùng mức (ms).
 HAZARD_APPROACH_MS = float(get("HAZARD_APPROACH_MS", "125"))
@@ -630,6 +671,10 @@ HAZARD_CAM_SIZE = get("HAZARD_CAM_SIZE", "qvga")
 HAZARD_CAM_FPS = int(get("HAZARD_CAM_FPS", "15"))
 if HAZARD_CAM_SIZE not in ("qvga", "vga") or HAZARD_CAM_FPS not in (5, 8, 10, 12, 15):
     raise ValueError("HAZARD_CAM_SIZE phải là qvga hoặc vga, HAZARD_CAM_FPS phải là 5, 8, 10, 12 hoặc 15")
+# Dự báo nhiều khung cho area v2. Nhịp xin từ kính chỉ dùng khi gửi lệnh cam.
+HAZARD_EARLY_WARNING = get("HAZARD_EARLY_WARNING", "adaptive")
+if HAZARD_EARLY_WARNING not in ("off", "fast", "adaptive"):
+    raise ValueError("HAZARD_EARLY_WARNING phải là off, fast hoặc adaptive")
 # Camera danh nghĩa của kính: góc nhìn ngang và độ cao so với mặt đất.
 HAZARD_CAM_HFOV_DEG = float(get("HAZARD_CAM_HFOV_DEG", "66.0"))
 HAZARD_CAM_HEIGHT_M = float(get("HAZARD_CAM_HEIGHT_M", "1.6"))
@@ -685,7 +730,7 @@ TTS_LM_FP16 = get("TTS_LM_FP16", "1") != "0"
 TTS_CODEC_FP16 = get("TTS_CODEC_FP16", "1") != "0"
 # Spec §7.2: bỏ lượt Clef trên partial nếu còn lượt đang chạy. 0 = vẫn gọi (thử nghiệm độ trễ).
 EARLY_CLASSIFY_SKIP_INFLIGHT = get("EARLY_CLASSIFY_SKIP_INFLIGHT", "1") != "0"
-MSG_ANNOUNCE = get("MSG_ANNOUNCE", "name").strip().lower()
+MSG_ANNOUNCE = get("MSG_ANNOUNCE", "ask").strip().lower()
 NAV_AUTO_ALERT = get("NAV_AUTO_ALERT", "1") == "1"
 # Chế độ cảnh báo vật cản (nav live) tự tắt sau chừng này giây nếu người dùng không tắt (12/12: 30 phút). 0 = không giới hạn.
 NAV_MAX_S = float(get("NAV_MAX_S", "1800"))

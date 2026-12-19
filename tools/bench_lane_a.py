@@ -114,7 +114,6 @@ async def main():
     ap.add_argument("--out", required=True)
     a = ap.parse_args()
 
-    import config
     from lanes import general
     from models import llm
 

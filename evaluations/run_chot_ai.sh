@@ -28,12 +28,8 @@ echo "--- C2b/C2c cảnh báo chữ số chưa chắc · test"
 "$PY" -m bench.ocr_numconf --split test
 echo "--- C2c ViTextVQA test"
 "$PY" -m bench.ocr_vitextvqa --out "$OUT/ocr_vitextvqa"
-echo "--- C3 đọc tiền v2 · 1 khung τ MONEY_MIN_PROB (mặc định 0,999), chọn nhãn + system"
-"$PY" -m bench.money_vnd --path choice --choice-prompt sys --split test
-echo "--- C3 đọc tiền · 3 khung τ0,98 (tham chiếu v1, người dùng đã bác vì trễ)"
-"$PY" -m bench.money_multi --split test
-echo "--- C3 đọc tiền v2 · thời gian tới câu nói đầu tiên, ghép đôi cũ vs v2 (60 ảnh test có tiền)"
-"$PY" -m bench.money_turn_latency --n 60
+echo "--- C3 đọc tiền · model tự đếm và trả lời"
+"$PY" -m bench.money_vnd --split test
 echo "--- C4 VQA · VizWiz val 300 câu, intent ask"
 "$PY" -m bench.vqa_vizwiz --intent ask --out "$OUT/vqa_vizwiz"
 echo "--- C4 trễ VQA A/B"

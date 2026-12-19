@@ -322,9 +322,12 @@ def cmd_replay(args) -> None:
 
 def cmd_summary(args) -> None:
     cache = Path(args.cache)
-    rows = {r["id"]: r for r in _rows(cache, args.sets)}
+    ids = {r["id"] for r in _rows(cache, args.sets)}
     for name in args.names:
-        res = _load(cache, name)
+        res = {rid: row for rid, row in _load(cache, name).items() if rid in ids}
+        if not res:
+            print(f"{name}: n=0")
+            continue
         src, lat = {}, []
         n = len(res)
         for rid, r in res.items():

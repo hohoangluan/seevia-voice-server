@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 
 import config
 from app import app
-from live import hazard
+from live import hazard, hazard_audio, protocol
 from live.session import sessions
 from models import clef
 from pipeline import intent_early
@@ -93,7 +93,7 @@ def test_alert_on_off_still_drive_live_nav(world):  # noqa: F811
     rec.text = "BẬT CẢNH BÁO"
     labels["bật cảnh báo"] = clef.ClefResult("alert_on", 0.9)
     r = _turn("n4")
-    assert "x-cue" not in r.headers and r.headers["x-live"] == "nav"  # câu "Đã bật chế độ di chuyển an toàn." là lời nói
+    assert "x-cue" not in r.headers and r.headers["x-live"] == "nav"  # câu "Đã bật cảnh báo vật cản." là lời nói
     assert sessions.claim(r.headers["x-live-token"]) is not None
     assert sessions.active(DEV) is not None
     rec.text = "TẮT CẢNH BÁO"
@@ -143,7 +143,11 @@ def _live_hazards(monkeypatch, boxes):
         session.closed.set()
         end = time.monotonic() + 3
         while time.monotonic() < end:
-            msg = json.loads(ws.receive_text())
+            frame = ws.receive()
+            if "bytes" in frame:
+                got.append(frame["bytes"])
+                continue
+            msg = json.loads(frame["text"])
             if msg["t"] == "end":
                 break
             if msg["t"] == "hazard":
@@ -166,9 +170,9 @@ def test_level1_not_sent_by_default(world, monkeypatch):  # noqa: F811
 def test_level1_sent_when_min_level_lowered(world, monkeypatch):  # noqa: F811
     monkeypatch.setattr(config, "HAZARD_MIN_LEVEL", 1)
     got = _live_hazards(monkeypatch, _LEVEL1)
-    assert got and got[0]["level"] == 1
+    assert got == [protocol.audio(hazard_audio.clip(1, "left", "chair"))]  # âm thanh, không JSON
 
 
 def test_level3_still_sent_by_default(world, monkeypatch):  # noqa: F811
     got = _live_hazards(monkeypatch, _LEVEL3)
-    assert got and got[0]["level"] == 3
+    assert got == [protocol.audio(hazard_audio.clip(3, "center", "motorbike"))]  # âm thanh, không JSON

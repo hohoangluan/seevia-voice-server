@@ -18,6 +18,7 @@ from dataclasses import dataclass
 
 import config
 from handlers.chat import clock_answer
+from live.find_target import is_object_request
 from pipeline import intent_classifier as classifier
 
 logger = logging.getLogger("blind_assist")
@@ -52,17 +53,101 @@ _FIND_VISUAL = (
     r"(?:cái|chiếc|đồ vật|hình (?:tròn|vuông|tam giác|chữ nhật))"
 )
 _EXPLICIT_FIND = re.compile(_FIND_VISUAL + r"\b")
+_NOT_VISUAL_FIND = (
+    r"^(?:(?:tôi|mình|em|hãy) )?(?:đừng|khỏi|thôi|không(?: muốn| cần)?) (?:tìm|kiếm)(?! thấy)"
+    r"|^(?:(?:bạn có thể|hãy|xin|làm ơn|tôi muốn) )?tìm (?:kiếm )?(?:thông tin|trên mạng|trên google)"
+)
+
+_SPEAKER = re.compile(r"\b(?:tui|tớ)\b")
+
+
+def _plain(text: str) -> str:
+    """Chữ thường, một khoảng trắng, "tui/tớ" thành "tôi" để mọi luật hiểu cách xưng miền Nam như nhau."""
+    return _SPEAKER.sub("tôi", " ".join(text.lower().split()))
+
 
 _CURRENT_LOCATION = re.compile(
-    r"(?:(?:cho (?:tôi|mình|em) biết|bạn có biết) )?"
-    r"(?:(?:(?:tôi|mình|em|ta|chúng ta) )?(?:hiện )?đang ở (?:đâu|chỗ nào)"
-    r"|(?:đây|chỗ này) là (?:đâu|chỗ nào))"
-    r"(?: vậy| thế| nhỉ| ạ)*"
+    r"(?:(?:cho (?:tôi|mình|em) (?:biết|hỏi)|bạn có biết|bạn ơi|kính ơi) )?(?:(?:bây giờ|giờ|hiện tại|hiện giờ|lúc này) )?"
+    r"(?:(?:(?:(?:tôi|mình|em|ta|chúng ta) )?(?:hiện )?đang|(?:tôi|mình)) (?:đứng )?ở (?:đâu|chỗ nào|khu nào|khu vực nào)(?: đây)?"
+    r"|(?:đây|chỗ này|nơi này) là (?:đâu|chỗ nào|nơi nào|khu nào|khu vực nào))"
+    r"(?: vậy| thế| nhỉ| ạ| rồi| nè| hả| ta| á| dậy| vầy| trời)*"
 )
 
 
 def is_location_question(text: str) -> bool:
-    return _CURRENT_LOCATION.fullmatch(" ".join(text.lower().split()).rstrip("?!.,…")) is not None
+    return _CURRENT_LOCATION.fullmatch(_plain(text).rstrip("?!.,…")) is not None
+
+
+# Câu nhắc tới thứ đang ở quanh người hỏi: phải nhìn ảnh, dù bộ phân loại coi là trò chuyện (kính 17/12: "Cô gái trước
+# mặt tôi là ai" -> chat, trả lời không nhìn ảnh).
+_IN_VIEW = re.compile(
+    r"\b(?:trước (?:mặt|mắt)|(?:phía trước|phía sau|bên (?:trái|phải|cạnh)|xung quanh|cạnh|trên tay) (?:của )?(?:tôi|mình|em)"
+    r"|(?:tôi|mình|em) đang (?:cầm|nhìn)|trong (?:khung )?(?:ảnh|hình))\b"
+)
+
+
+def is_about_view(text: str) -> bool:
+    return _IN_VIEW.search(_plain(text)) is not None
+
+
+# Decision gộp mô tả cảnh vào ask. Chỉ tách lại khi cả câu hỏi về cảnh hiện tại.
+# Khớp riêng "có gì", "trước mặt" sẽ lấy cả câu đọc biển, tìm đồ và kiểm tra lối đi.
+_VIEW = r"(?:(?:phía )?trước (?:mặt|mắt)|phía trước|xung quanh|chung quanh|quanh đây)(?: tôi| mình)?"
+_ROOM = r"(?:(?:căn )?phòng(?: này)?|khu vực này)"
+_SCENE = rf"(?:không gian|khung cảnh|quang cảnh|cảnh vật|cảnh)(?: (?:này|hiện tại|bên ngoài|{_VIEW}))?"
+_OBJECTS = r"(?:(?:những|các) )?(?:đồ vật|vật thể|đồ đạc|vật dụng|đồ dùng|mọi thứ)"
+_PLEASE = r"(?: (?:giúp|giùm|cho)(?: tôi| mình)?)?"
+_WHATS_HERE = r"(?:đang )?có (?:những )?(?:(?:vật|đồ|đồ đạc|cái|cảnh) )?gì"
+_SCENE_REQUEST = re.compile(
+    r"(?:(?:kính|bạn) ơi )?(?:bạn |kính )?(?:hãy |có thể |xin |làm ơn )?"
+    rf"(?:(?:mô tả|miêu tả|tả)(?: lại)?{_PLEASE} (?:{_SCENE}|{_VIEW}|(?:toàn bộ )?{_ROOM})"
+    rf"|(?:đọc tên|kể tên|liệt kê|cho biết|mô tả){_PLEASE} {_OBJECTS} (?:{_VIEW}|trong {_ROOM}|trong tầm nhìn)"
+    rf"|(?:nhìn|quét|xem|soát|đọc vị|cho biết|cho tôi biết)(?: lại)?{_PLEASE} (?:xem |tổng thể )?{_SCENE}"
+    rf"|(?:đọc|báo|cho biết|cho tôi biết|mô tả) (?:tình hình {_VIEW}|bố cục {_ROOM})"
+    rf"|(?:(?:xem|nhìn|soát|cho biết)(?: lại)?{_PLEASE} (?:xem |coi )?)?"
+    rf"(?:{_SCENE}|{_VIEW}|(?:trong )?{_ROOM}) "
+    rf"(?:{_WHATS_HERE}|(?:như )?thế nào|ra sao|trống hay đông|có (?:ai|người|lối (?:ra|thoát)|cửa (?:ra|thoát hiểm)) không)"
+    rf"|(?:nhìn(?: quanh)?|quét) xem (?:{_WHATS_HERE}|(?:tôi|mình) (?:đang )?(?:đứng |ngồi )?"
+    r"(?:gần|cạnh|trước) (?:những |cái )?gì)"
+    rf"|(?:{_WHATS_HERE}|cái gì)(?: ở)? {_VIEW})"
+    rf"{_PLEASE}(?: vậy| thế| đi| xem| nhé| ạ| nhỉ| được không)*"
+)
+
+
+def is_scene_request(text: str) -> bool:
+    words = " ".join(re.findall(r"\w+", text.casefold()))
+    return bool(_SCENE_REQUEST.fullmatch(words))
+
+
+_HELD_ITEM = re.compile(
+    r"(?:(?:kính ơi|cho tôi hỏi) )?(?:tôi|mình|ta|em) (?:đang )?(?:cầm|nắm|giữ) "
+    r"(?:cái |vật |thứ )?gì(?: thế| vậy| đấy| đây| ạ| nhỉ)*"
+)
+_ITEM_USE = re.compile(
+    r"(?:cái|vật|thứ|chai|lọ|hộp|gói) (?:này|đó|kia) "
+    r"(?:(?:có thể |có )?(?:dùng|ăn|uống) (?:được không|làm gì|để làm gì|thế nào|như thế nào)|"
+    r"có (?:công dụng|tác dụng) gì)(?: thế| vậy| ạ| nhỉ)*"
+)
+_IMAGE_FOLLOWUP = re.compile(
+    r"(?:(?:còn )?mặt (?:sau|trước|bên)(?: của (?:nó|cái này))? (?:có |nó )?(?:ghi|viết|in|có) (?:chữ )?gì|"
+    r"(?:nó )?(?:dùng|uống|ăn) (?:để làm gì|làm gì|được không|như thế nào)|"
+    r"nó (?:có |là )?(?:màu|vị|hãng|loại|thương hiệu) (?:gì|nào)|"
+    r"(?:còn )?(?:hạn sử dụng|hạn dùng) (?:đến |tới )?(?:ngày nào|bao giờ|khi nào|ngày bao nhiêu))"
+    r"(?: thế| vậy| ạ| nhỉ)*"
+)
+
+
+def is_held_item_question(text: str) -> bool:
+    return bool(_HELD_ITEM.fullmatch(" ".join(re.findall(r"\w+", text.casefold()))))
+
+
+def is_item_use_question(text: str) -> bool:
+    return bool(_ITEM_USE.fullmatch(" ".join(re.findall(r"\w+", text.casefold()))))
+
+
+def is_image_followup(text: str) -> bool:
+    words = " ".join(re.findall(r"\w+", text.casefold()))
+    return bool(_IMAGE_FOLLOWUP.fullmatch(words) or _ITEM_USE.fullmatch(words))
 
 
 # Nhận câu hỏi về cách dùng kính, giữ các câu nhờ làm việc ngay như "gọi cho mẹ được không".
@@ -140,9 +225,11 @@ _RULES: tuple[tuple[re.Pattern, str, str], ...] = tuple(
         (r"^nhanh cho|nhắn tin|nhắn cho|nhắn giúp|nhắn giùm|nhắn lại cho|nhắn với|gửi (?:tin nhắn|tin|lời nhắn)", "message_send", ""),
         (r"gọi cho|gọi điện|gọi điện thoại", "contact_call", ""),
         (r"đọc lại", "ocr", "reread"),
+        (_NOT_VISUAL_FIND, "chat", ""),
         (_FIND_VISUAL, "find", ""),
         (r"tóm tắt", "ocr", "summarize"),
-        (r"mệnh giá|tờ tiền|số tiền|bao nhiêu tiền|tiền gì", "money", ""),
+        (r"mệnh giá|tờ tiền|số tiền|bao nhiêu tiền|tiền gì|(?:đếm|đọc|xem|nhận diện) tiền|"
+         r"(?:mấy|bao nhiêu) tờ(?! (?:giấy|báo|đơn|rơi))", "money", ""),
         (r"nguyên văn|y nguyên|từng chữ", "ocr", "raw"),
         (r"chuyên ngành|hợp đồng|đơn thuốc|toa thuốc|hướng dẫn sử dụng", "ocr", "specialized"),
         (r"^(?:hãy |xin |làm ơn )?đọc", "ocr", "read"),
@@ -226,21 +313,39 @@ class Decision:
 
 
 def keyword_rule(text: str) -> tuple[str, str] | None:
-    lowered = (text or "").strip().lower()
+    lowered = _SPEAKER.sub("tôi", (text or "").strip().lower())
     if is_ride_request(lowered) or is_feature_question(lowered):
         return "chat", "read"
+    if is_scene_request(lowered):
+        return "space", "read"
+    if is_held_item_question(lowered) or is_item_use_question(lowered):
+        return "ask", "read"
     for pattern, intent, mode in _RULES:
         if pattern.search(lowered):
             return intent, mode or "read"
+    if is_object_request(text or ""):
+        return "find", "read"
     return None
 
 
 _SHORT_STOP = re.compile(r"(?:(?:tắt|ngắt|dừng|ngừng)(?: đi| lại| ngay)?|rừng đi|dừng dẫn)")
+# Chỉ khi đang dẫn đường. Khớp trọn lời yêu cầu để không nhận lời kể, lời phủ định hay nội dung SMS.
+_NAV_STOP = re.compile(
+    r"(?:(?:hãy|xin|làm ơn) )?(?:tắt|dừng|ngừng|ngưng|thôi|huỷ|hủy) (?:hết |chế độ |chức năng )?"
+    r"(?:(?:chỉ|dẫn) (?:đường|hướng)|lộ trình|(?:thông )?báo (?:hướng|đường))"
+    r"(?: này| đi| ngay| lại| (?:giúp|giùm|cho) (?:tôi|mình)| nhé| ạ)*"
+)
 _STATE_CHANGES = {"alert_on", "alert_off", "nav_start", "nav_stop", "music_play", "music_stop", "music_volume"}
 
 
 def contextual_stop(text: str, state: dict) -> str | None:
-    if not _SHORT_STOP.fullmatch(" ".join(text.lower().split()).strip(" .!?…")):
+    words = " ".join(text.lower().split()).strip(" .!?…")
+    if state.get("walking_navigation") or state.get("navigating"):
+        if _NAV_STOP.fullmatch(words):
+            return "nav_stop"
+        if not state.get("music_playing") and not state.get("alerting"):
+            words = re.sub(r" (?:giúp|giùm|cho) (?:tôi|mình)$", "", words)
+    if not _SHORT_STOP.fullmatch(words):
         return None
     if state.get("walking_navigation"):
         return "nav_stop"
@@ -310,7 +415,10 @@ class EarlyIntent:
                 return
             result = t.result()
             if result is not None and result.confidence >= config.CLEF_MIN_CONFIDENCE:
-                self._set_guess(result.intent, result.ocr_mode, "model")
+                if is_scene_request(text):
+                    self._set_guess("space", "read", "keyword")
+                else:
+                    self._set_guess(result.intent, result.ocr_mode, "model")
 
         task.add_done_callback(done)
 
@@ -333,6 +441,9 @@ class EarlyIntent:
         if rule is not None and rule[0] == "chat":
             return Decision("chat", needs_web=needs_web_rule(text), source="keyword-chat")
 
+        if is_held_item_question(text) or is_item_use_question(text):
+            return Decision("ask", source="keyword-image", seconds=time.monotonic() - started)
+
         # Câu ≤ 2 từ không khớp luật: tiếng ồn quán cà phê hay thành "Anh đi", "Đi", "Các bạn" (kính 11/12). Vẫn cho qua
         # bộ phân loại để lệnh ngắn thật ("Gọi mẹ", "Thời tiết", "Tả cảnh") chạy, nhưng KHÔNG cho đổi trạng thái
         # (bật/tắt cảnh báo, chỉ đường, nhạc) và không trò chuyện dự phòng khi bộ phân loại hỏng.
@@ -349,6 +460,8 @@ class EarlyIntent:
             result, source = await self._hedged(text, task)
 
         if result is not None and result.confidence >= config.CLEF_MIN_CONFIDENCE:
+            if result.intent != "space" and rule and rule[0] == "space" and is_scene_request(text):
+                return Decision("space", source="keyword-scene", seconds=time.monotonic() - started)
             intent, mode = result.intent, result.ocr_mode
             # Luật từ khoá chắc hơn model ở chế độ OCR ("tóm tắt", "đọc lại" nói thẳng ra).
             if result.intent == "ocr" and rule is not None and rule[0] == "ocr":
@@ -357,8 +470,12 @@ class EarlyIntent:
             # gold dev 2026-10-21 có câu này bị Gemma gán `ask`.
             if result.intent == "ask" and rule is not None and rule[0] == "ocr":
                 intent, mode = rule
-            if rule is not None and rule[0] == "find" and _EXPLICIT_FIND.search(text.strip().lower()):
+            if rule is not None and rule[0] == "find" and (
+                _EXPLICIT_FIND.search(text.strip().lower()) or is_object_request(text)
+            ):
                 intent, mode = rule
+            if intent == "chat" and not result.needs_web and is_about_view(text):
+                intent, mode = "ask", "read"
             decision = Decision(
                 intent, mode, result.needs_web, source,
                 result.confidence, time.monotonic() - started,
@@ -370,7 +487,7 @@ class EarlyIntent:
             if (intent in _STATE_CHANGES and rule is not None and rule[0] not in _STATE_CHANGES
                     and not confident_state_change(decision)):
                 return Decision(*rule, source="keyword")
-            if short and intent in _STATE_CHANGES:
+            if short and intent in _STATE_CHANGES and not self._stops_alert(decision, text):
                 return Decision("", source="no_speech")
             return decision
 
@@ -392,6 +509,11 @@ class EarlyIntent:
         if short:
             return Decision("", source="no_speech")
         return Decision("chat", source="fallback-chat", seconds=time.monotonic() - started)
+
+    def _stops_alert(self, decision: Decision, text: str) -> bool:
+        """"Cản đi" lúc đang cảnh báo: STT mất chữ đầu của "Tắt cảnh báo vật cản đi" (kính 17/12)."""
+        return (decision.intent == "alert_off" and bool(self.device_state.get("alerting"))
+                and decision.confidence >= 0.9 and re.search(r"\b(?:cản|cảnh|báo)\b", text.lower()) is not None)
 
     async def _hedged(self, text: str, cached: asyncio.Task | None):
         """Lượt phân loại trên partial chưa xong: bắn thêm lượt mới, lấy lượt về trước."""

@@ -11,7 +11,7 @@ Giao thức (JSON text; binary có byte đầu là loại):
                     (live, giữ nguyên `live/protocol.py`) | pong | error
 
 Khung debug (`hello.debug=true`, dùng cho công cụ kiểm; kính thật không gửi nên không đổi gì): trace | say | det | ocr
-| mode, JSON text, gửi không chờ khoá audio và nuốt mọi lỗi gửi (xem `docs/FIRMWARE_ENDPOINTS.md`, mục Debug).
+| mode, JSON text, gửi không chờ khoá audio và nuốt mọi lỗi gửi (xem `docs/reference/GLASSES_PROTOCOL.md`, mục Debug).
 Trang demo của ban giám khảo KHÔNG đóng vai kính: nó xem qua `WS /v2/observe` (`live/observers.py`), nhận một bản sao
 mọi thứ kính gửi/nhận cùng khung debug mà kính không phải khai `debug`.
 
@@ -36,12 +36,13 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 
 import config
 from lanes import phone
-from live import messages, phone_events, protocol
+from live import camera_caps, messages, phone_events, protocol
 from live.observers import ANY_DEVICE, observers
 from live.session import sessions
+from live.sos_taps import SosTaps
 from live.ws_adapter import LiveSocket
-from pipeline import conversation, final_router
-from pipeline import adpcm, cues, device_ctx, guard, metrics, pending_action, speech, usage_sessions, usage_turn
+from pipeline import conversation, emergency_voice, final_router, orientation
+from pipeline import adpcm, cues, device_ctx, guard, metrics, pending_action, speech, tts, usage_sessions, usage_turn
 from pipeline import turn_audit, turn_trace
 from pipeline import turn as turn_v2
 from pipeline.image_buffer import image_buffer
@@ -91,6 +92,8 @@ class _Turn:
         self.task: asyncio.Task | None = None
         self.started = False
         self.cancelled_in_run = False
+        self.sos_repeat = False  # bấm dồn dập tiếp khi chưa nghe tới "Bấm nút để huỷ"
+        self.cancel_heard_s: float | None = None  # câu khẩn cấp: bao lâu sau khối audio đầu thì nghe tới câu đó
         self.glasses: dict = {}  # t_press_ms / t_release_ms từ turn_start / turn_end
         self.attempt_id: str | None = None  # lượt thống kê (pipeline/usage_turn.py)
         self.first_chunk_at: float | None = None  # lúc gửi khối audio đầu của lời đáp (monotonic)
@@ -98,6 +101,7 @@ class _Turn:
         self.stt = ""  # chữ nghe được, gửi kèm `reply` cho kính in Serial
         self.cues: list[str] = []
         self.audit: turn_audit.Audit | None = None
+        self.image_task: asyncio.Task | None = None  # ảnh lượt đang được xoay đúng chiều
         self.intent = ""
         self.spoken = ""
 
@@ -110,6 +114,7 @@ class _Turn:
 
 
 _SIM_CALL_MAX_S = 120
+_HEAR_LAG_S = 0.3  # nghỉ giữa hai câu + đường truyền xuống kính và lần bấm đi lên
 
 
 class DeviceSession:
@@ -120,6 +125,7 @@ class DeviceSession:
         self.per_device = False  # xác thực bằng token riêng của kính (C0); chỉ khi đó mới gọi điện/nhắn tin
         self.cue_version = 0
         self.firmware = ""  # `hello.fw` của kính, gắn vào sự kiện thống kê
+        self.camera = camera_caps.DEFAULT  # `hello.camera` + `hello.urgent_audio` (17/12, OV3660)
         self.session_id = secrets.token_hex(6)
         # Lượt đã gửi xong lời đáp, chờ kính báo `played` (turn id -> _Turn).
         self._usage_playing: dict[str, _Turn] = {}
@@ -130,6 +136,7 @@ class DeviceSession:
         self._sim_call = False
         self._sim_call_timer: asyncio.TimerHandle | None = None  # mất `call_ended` không được chặn báo tin mãi
         self._app_call_timer: asyncio.TimerHandle | None = None
+        self._notice_timer: asyncio.TimerHandle | None = None  # vừa báo tin: tin tới thêm gộp vào lần sau
         self._hazard_timer: asyncio.TimerHandle | None = None
         self.walking = None
         self._walking_lock = asyncio.Lock()
@@ -137,6 +144,8 @@ class DeviceSession:
         self._nav_alert_epoch = 0
         self._send_lock = asyncio.Lock()
         self._turn: _Turn | None = None
+        self._sos = SosTaps()
+        self._emergency_prepare: asyncio.Task | None = None  # dựng sẵn câu đọc tên liên hệ khẩn cấp
         self._spoken: dict[str, list[str]] = {}  # turn id -> câu đã vào TTS, gửi kèm `reply_end`
         self._live_task: asyncio.Task | None = None
         self._live_session = None
@@ -322,7 +331,8 @@ class DeviceSession:
         device_ctx.per_device.set(self.per_device)
         device_ctx.say.set(self._say_hook)  # thread TTS (copy context) báo từng câu vào TTS; không ai nghe thì bỏ
         try:
-            ok = {"t": "hello_ok", "session": self.session_id, "cue_version": cues.CUE_VERSION, "ping_s": PING_S}
+            ok = {"t": "hello_ok", "session": self.session_id, "cue_version": cues.CUE_VERSION, "ping_s": PING_S,
+                  **self._turn_image()}
             if self.debug:
                 ok["debug"] = True
             await self.send_json(ok, tee=False)
@@ -330,6 +340,10 @@ class DeviceSession:
             self.emit_mode()
             contacts.prefetch(self.device)
             phone_contacts.prefetch(self.device, hello=True)
+            if self.per_device:
+                self._emergency_prepare = asyncio.create_task(emergency_voice.prepare(self.device))
+                for event in phone_events.take_missed(self.device):
+                    self.receive_phone_event(event)
             await self._loop()
         except WebSocketDisconnect as exc:
             logger.info("v2 session %s: đóng reason=peer_disconnect code=%s", self.session_id, exc.code)
@@ -345,6 +359,14 @@ class DeviceSession:
                 if _registry.get(self.device) is self:
                     conversation.forget_image(self.device)
                     del _registry[self.device]
+
+    def _turn_image(self) -> dict:
+        """Cỡ ảnh lượt (0x01) server muốn, trường phẳng vì kính parse JSON phẳng. Chỉ gửi cho kính khai `camera`
+        (kính cũ giữ SVGA như trước)."""
+        if not self.camera.declared:
+            return {}
+        return {"turn_size": self.camera.fit(config.TURN_IMAGE_SIZE), "turn_quality": config.TURN_IMAGE_QUALITY,
+                "turn_images": config.TURN_IMAGE_MAX}
 
     async def _hello(self) -> bool:
         try:
@@ -381,8 +403,11 @@ class DeviceSession:
         fw = str(hello.get("fw", ""))[:40]
         self.firmware = fw if fw.replace(".", "").replace("-", "").replace("_", "").replace("+", "").isalnum() else ""
         self._hello_info = usage_sessions.device_info(hello)
-        logger.info("v2 session %s: hello device=%s per_device=%s fw=%s accept=%s", self.session_id, device,
-                    self.per_device, str(hello.get("fw", ""))[:32], str(hello.get("accept", ""))[:80])
+        self.camera = camera_caps.parse(hello)
+        logger.info("v2 session %s: hello device=%s per_device=%s fw=%s accept=%s camera=%s/%s urgent=%s",
+                    self.session_id, device, self.per_device, str(hello.get("fw", ""))[:32],
+                    str(hello.get("accept", ""))[:80], self.camera.sensor, self.camera.max_size,
+                    self.camera.urgent_audio)
         return True
 
     async def _close(self, code: int) -> None:
@@ -413,6 +438,9 @@ class DeviceSession:
         if self._shut:
             return
         self._shut = True
+        for _, event in self._phone_events:  # tin chưa kịp đọc: để dành cho phiên nối lại
+            phone_events.keep_missed(event)
+        self._phone_events.clear()
         end = "replaced" if self._replaced else self._usage_end
         usage_sessions.close_session(self._usage_conn, end)
         usage_sessions.connection_ended(self.device, end)
@@ -420,11 +448,12 @@ class DeviceSession:
         for task in [*self._debug_tasks, *self._status_tasks, self._debug_pump]:
             if task is not None:
                 task.cancel()
-        for timer in (self._sim_call_timer, self._app_call_timer, self._hazard_timer):
+        for timer in (self._sim_call_timer, self._app_call_timer, self._notice_timer, self._hazard_timer):
             if timer is not None:
                 timer.cancel()
         await self.stop_walking()
-        await self._cancel_work(reason)
+        # Mạng kính hay rớt ngay sau khi báo tin: nối lại rồi nói "đọc đi" vẫn phải đọc đúng tin vừa báo.
+        await self._cancel_work(reason, keep_notice=True)
 
     # ---------- báo đổi chế độ ----------
     def _announce(self, text: str) -> None:
@@ -468,7 +497,7 @@ class DeviceSession:
         self._playback_pending.clear()
 
     async def _cancel_work(self, reason: str, keep_nav: bool = False,
-                           keep_questions: bool = False) -> None:
+                           keep_questions: bool = False, keep_notice: bool = False) -> None:
         """Huỷ lệnh chờ làn D, lượt và live đang chạy.
 
         `keep_nav`: lượt mới/`cancel` của nút bấm KHÔNG được tắt cảnh báo vật cản — người
@@ -478,7 +507,7 @@ class DeviceSession:
         pending_action.begin_turn(self.device, reason)  # huỷ đồng hồ trước khi chờ task dừng
         self._clear_playback()
         if not keep_questions:
-            phone.clear_pending(self.device)
+            phone.clear_pending(self.device, keep_notice)
         tasks = []
         self._results.clear()  # bấm nút/huỷ/ngắt: người dùng đã chuyển sang việc khác, bỏ câu kết quả chưa đọc
         if self._result_task is not None:
@@ -554,7 +583,11 @@ class DeviceSession:
             if turn is not None and str(frame.get("turn", turn.id)) == turn.id:
                 if turn.audit is not None:
                     turn.audit.event("ws_in", frame=frame)
+                first_end = "t_release_ms" not in turn.glasses  # `turn_end` lặp không được tính thành lần bấm mới
                 turn.glasses["t_release_ms"] = frame.get("t_release_ms")
+                sos = first_end and self._sos.released(turn.glasses.get("t_press_ms"), frame.get("t_release_ms"), turn.sos_repeat)
+                if sos:
+                    turn.glasses["sos"] = sos
                 if turn.marks is not None:
                     turn.marks.mark("turn_end")
                 turn.audio_q.put_nowait(None)
@@ -618,13 +651,14 @@ class DeviceSession:
             if len(payload) > config.DEVICE_MAX_IMAGE_BYTES:
                 await self.error("too_large")
             elif payload:
-                image_buffer.put(self.device, turn.id, payload)
-                if turn.audit is not None:
-                    turn.audit.event("image", bytes=len(payload))
-                    turn.audit.save("image.jpg", payload)
                 if turn.marks is not None:
                     turn.marks.image(len(payload))
-                observers.binary(self.device, data)  # 0x01 + JPEG: đúng ảnh kính gửi lúc bấm nút
+                if orientation.active():
+                    # Nhận chiều ảnh mất vài chục ms GPU: không giữ vòng nhận audio. Nối đuôi để nhiều ảnh một lượt
+                    # vẫn vào buffer đúng thứ tự; router chờ ảnh tối đa IMAGE_WAIT_S như khi ảnh tới muộn.
+                    turn.image_task = asyncio.create_task(self._store_upright(turn, payload, turn.image_task))
+                else:
+                    self._store_turn_image(turn, payload, 0)
         elif kind == T_TURN_AUDIO:
             if turn is None:
                 return
@@ -639,12 +673,29 @@ class DeviceSession:
         else:
             await self.error("bad_frame")
 
+    async def _store_upright(self, turn: _Turn, payload: bytes, previous: asyncio.Task | None) -> None:
+        if previous is not None:
+            await asyncio.wait({previous})
+        jpeg, degrees = await asyncio.to_thread(orientation.of(self.device).turn_image, payload)
+        self._store_turn_image(turn, jpeg, degrees)
+
+    def _store_turn_image(self, turn: _Turn, jpeg: bytes, degrees: int) -> None:
+        image_buffer.put(self.device, turn.id, jpeg)
+        if turn.audit is not None:
+            n = image_buffer.count(self.device, turn.id)
+            turn.audit.event("image", bytes=len(jpeg), n=n, **({"rotated": degrees} if degrees else {}))
+            # image.jpg = ảnh lúc bấm (công cụ tra lượt đọc tên này); ảnh thêm trong lúc nói: image-2.jpg…
+            turn.audit.save("image.jpg" if n <= 1 else f"image-{n}.jpg", jpeg)
+        observers.binary(self.device, bytes([T_TURN_IMAGE]) + jpeg)  # đúng ảnh server dùng cho lượt này
+
     # ---------- lượt ----------
     async def _turn_start(self, frame: dict) -> None:
         from handlers.action_flow import device_state
 
         if self._shut:
             return
+        heard = self._cancel_hint_heard()  # TRƯỚC khi huỷ: lượt cũ mất sau bước đó
+        repeat = not heard and self._hammering(frame.get("t_press_ms"))
         marks = turn_trace.Marks()  # TRƯỚC khi huỷ việc cũ: đây là lúc nhận `turn_start`
         self._turn_idle.clear()  # TRƯỚC khi huỷ: việc dựng lại cảnh báo do huỷ OCR sinh ra sẽ chờ lượt này
         self._usage_cut_playing()  # bấm nút giữa lúc kính còn đọc lời đáp trước
@@ -658,7 +709,8 @@ class DeviceSession:
             state.update(navigating=True, walking_navigation=True)
             if not state["most_recent"]:
                 state["most_recent"] = "navigating"
-        if not guard.limiters()[0].allow(self.device):
+        # Bấm thêm khi lệnh khẩn cấp đang đọc lại: từ chối lượt này là mất cuộc gọi trong im lặng.
+        if not repeat and not guard.limiters()[0].allow(self.device):
             self._turn_idle.set()
             await self.error("rate_limited")
             return
@@ -673,7 +725,27 @@ class DeviceSession:
         self._turn = turn
         observers.text(self.device, {"t": "turn_start", "turn": turn.id})
         gen = pending_action.generation(self.device)
+        turn.sos_repeat = repeat
+        if not repeat and pending_action.cancelled_by(self.device, gen) == "emergency_call":
+            turn.glasses["sos"] = "cancelled"
+            if heard:
+                self._sos.cancelled()
         turn.task = asyncio.create_task(self._run_turn(turn, state, gen))
+
+    def _cancel_hint_heard(self) -> bool:
+        """Người đeo đã nghe tới "Bấm nút để huỷ" của lệnh khẩn cấp ở lượt gần nhất?"""
+        turn = self._turn
+        return (turn is not None and turn.cancel_heard_s is not None and turn.first_chunk_at is not None
+                and time.monotonic() - turn.first_chunk_at >= turn.cancel_heard_s)
+
+    def _hammering(self, press: object) -> bool:
+        """Lần bấm này nối tiếp dồn dập loạt bấm khẩn cấp? Người đang hoảng loạn, không phải muốn huỷ."""
+        turn = self._turn
+        if not config.BUTTON_SOS or turn is None or turn.glasses.get("sos") not in ("now", "silent"):
+            return False
+        release = turn.glasses.get("t_release_ms")
+        return (type(press) is int and type(release) is int
+                and 0 <= press - release <= config.BUTTON_SOS_RAPID_MS)
 
     async def _run_turn(self, turn: _Turn, state: dict, gen: int) -> None:
         turn.started = True
@@ -703,6 +775,9 @@ class DeviceSession:
                 reply, released = Reply(cues=["system_busy"]), time.monotonic()
             turn.cues = list(reply.cues)
             turn.intent = reply.intent
+            if reply.intent == "emergency_call" and reply.awaits_action and isinstance(reply.speech, list):
+                first = reply.speech[0].splitlines()[0]
+                turn.cancel_heard_s = config.V2_AUDIO_PREROLL_SECONDS + tts.speaking_seconds(first) + _HEAR_LAG_S
             sending = True
             await self._send_reply(turn, reply, released)
         except (WebSocketDisconnect, RuntimeError) as exc:
@@ -743,6 +818,10 @@ class DeviceSession:
             async with self._audio_lock:  # không xen audio với lượt/kết quả/outbox khác
                 if valid is not None and not valid():
                     return
+                if reply.intent == "message_read":
+                    # Sắp đọc mọi tin, hoặc chỉ các tin vừa báo (hay người dùng nói để sau): tin chưa báo thì giữ lại.
+                    everything = reply.private_speech and not (reply.params or {}).get("sources")
+                    self._drop_message_events(announced_only=not everything)
                 if reply.intent == "message_read" and reply.private_speech:
                     await self._send_sms_reply(turn, reply, released)
                 else:
@@ -820,14 +899,14 @@ class DeviceSession:
             parent = turn_audit.for_request(request_id)
             if parent is not None and parent.device == self.device:
                 turn.audit = parent
+        # Tin nhắn: trang giám sát thấy và nghe đủ như kính (người dùng chốt 17/12), nhưng không ghi vào hồ sơ lượt.
         audit = None if reply.private_speech else turn.audit
         sent = bytearray() if audit is not None else None
-        say_token = device_ctx.say.set(None) if reply.private_speech else None
         spoken = self._spoken[turn.id] = []
         try:
             if not has_audio and cue_ok and reply.cues:
                 self._track_playback(turn.id, 0)
-            await self.send_json(frame, tee=not reply.private_speech)
+            await self.send_json(frame)
             if audit is not None:
                 audit.event("ws_out", frame=frame)
             if turn.marks is not None:
@@ -842,7 +921,7 @@ class DeviceSession:
                     _iter_in_thread(body, getattr(reply.speech, "abort", None))
                 ) as chunks:
                     async for chunk in chunks:
-                        await self.send_bytes(protocol.audio(chunk), tee=not reply.private_speech)
+                        await self.send_bytes(protocol.audio(chunk))
                         if sent is not None:
                             sent.extend(chunk)
                         audio_bytes += len(chunk)
@@ -859,14 +938,12 @@ class DeviceSession:
                 self._track_playback(turn.id, duration)
             frame = {"t": "reply_end", "turn": turn.id,
                      "text": turn_trace.clip(" ".join(spoken), turn_trace.TEXT_MAX_BYTES)}
-            await self.send_json(frame, tee=not reply.private_speech)
+            await self.send_json(frame)
             if audit is not None:
                 audit.event("ws_out", frame=frame)
             if turn.marks is not None:
                 turn.marks.mark("reply_end")
         finally:
-            if say_token is not None:
-                device_ctx.say.reset(say_token)
             if audit is not None:
                 turn.spoken = " ".join(spoken)
                 if request_id is None:
@@ -917,13 +994,13 @@ class DeviceSession:
                 return
             self._sim_call = True
             self._sim_call_timer = self._evloop.call_later(_SIM_CALL_MAX_S, self.receive_phone_event, {"type": "call_ended"})
-        elif config.MSG_ANNOUNCE not in ("name", "full"):
+        elif config.MSG_ANNOUNCE == "off":
             return
-        else:
+        elif kind == "app_call_incoming":
             now = time.monotonic()
             self._phone_seen = {key: stamp for key, stamp in self._phone_seen.items()
                                 if now - stamp < phone_events.WINDOW_S}
-            key = (kind, event.get("app"), event["sender"], event.get("number_tail"))
+            key = (event["app"], event["sender"])
             if key in self._phone_seen:
                 return
             self._phone_seen[key] = now
@@ -953,41 +1030,50 @@ class DeviceSession:
             return False
         if event["type"] == "app_call_incoming":
             return True
-        return not self._nav_suspended and self._app_call_timer is None
+        return not self._nav_suspended and self._app_call_timer is None and self._notice_timer is None
 
     def _end_app_call_window(self) -> None:
         self._app_call_timer = None
         self._kick_results()
 
-    async def _read_announcement(self, event: dict) -> None:
-        from handlers.phone import handle_message_read_sim
-
-        kind = event["type"]
-        is_message = kind in ("sms_received", "app_message_received")
-        read_full = is_message and config.MSG_ANNOUNCE == "full"
-        text = phone_events.announcement(event)
-        if is_message and not read_full:
-            text += " Nói đọc tin nhắn để nghe."
-        async with self._audio_lock:
-            async def say(line, key=None):
-                turn = _Turn(f"result-phone-{secrets.token_hex(8)}")
-                reply = Reply(speech=[line], intent="result", lane="D", private_speech=True)
-                return await self._send_with_receipt(turn, reply, time.monotonic(), key)
-
+    def _message_notice(self) -> str:
+        """Gom mọi tin đang chờ báo thành một câu và mở câu hỏi "Bạn có muốn nghe đọc không?"."""
+        waiting = [event for _, event in self._phone_events if event["type"] in phone_events.MESSAGES]
+        self._drop_message_events()
+        previous = phone.peek_confirm(self.device, "message_read")
+        sources = dict((previous or {}).get("sources") or {})  # tin đã báo mà chưa trả lời: cộng dồn
+        for event in waiting:
+            if previous is not None and event.get("announced"):
+                continue  # lần báo trước bị cắt ngang, đã đếm rồi
+            name = phone_events.source(event)
+            sources[name] = sources.get(name, 0) + 1
+        ask = previous is not None or not phone.has_pending(self.device)  # không chen vào câu hỏi khác đang chờ
+        if ask:
+            token = conversation.current_capture.set(None)  # không gắn vào lượt đã khởi động hàng đợi
             try:
-                if not await say(text) or not read_full:
-                    return
-                lines = handle_message_read_sim(
-                    None, "", app=event.get("app"), sender=event["sender"], number_tail=event.get("number_tail"),
-                )
-                async with contextlib.aclosing(_iter_in_thread(lines)) as stream:
-                    async for line in stream:
-                        if (self._sim_call or self._hazard_timer is not None or
-                                (self._phone_events and self._phone_events[0][1]["type"] == "app_call_incoming")):
-                            return
-                        key = line.key if isinstance(line, messages.SmsUtterance) else None
-                        if not await say(line, key):
-                            return
+                phone.set_pending_confirm(self.device, "message_read", {"sources": sources})
+            finally:
+                conversation.current_capture.reset(token)
+        self._notice_timer = self._evloop.call_later(phone_events.NOTICE_GAP_S, self._end_notice_gap)
+        return phone_events.message_notice(sources, ask)
+
+    def _drop_message_events(self, announced_only: bool = False) -> None:
+        self._phone_events = collections.deque(
+            (item for item in self._phone_events if item[1]["type"] not in phone_events.MESSAGES
+             or (announced_only and not item[1].get("announced"))),
+            maxlen=self._phone_events.maxlen,
+        )
+
+    def _end_notice_gap(self) -> None:
+        self._notice_timer = None
+        self._kick_results()
+
+    async def _read_announcement(self, text: str) -> None:
+        async with self._audio_lock:
+            turn = _Turn(f"result-phone-{secrets.token_hex(8)}")
+            reply = Reply(speech=[text], intent="result", lane="D", private_speech=True)
+            try:
+                await self._send_with_receipt(turn, reply, time.monotonic())
             except TimeoutError:
                 logger.info("Kính chưa xác nhận phát xong thông báo điện thoại")
             except Exception:  # noqa: BLE001 - TTS errors can contain private speech
@@ -1011,14 +1097,31 @@ class DeviceSession:
             if self._results:
                 request_id, text, valid = self._results.popleft()
             elif self._announcement_ready():
+                event = self._phone_events[0][1]
+                if event["type"] in phone_events.MESSAGES:
+                    waiting = [item for item in self._phone_events if item[1]["type"] in phone_events.MESSAGES]
+                    try:
+                        await self._read_announcement(self._message_notice())
+                    except asyncio.CancelledError:
+                        # Bấm nút cắt ngang: câu hỏi vẫn mở để đáp ngay. Nói việc khác thì lượt sau báo lại.
+                        cut = [(stamp, {**event, "announced": True}) for stamp, event in waiting]
+                        if self._shut:  # rớt mạng giữa câu: phiên nối lại báo lại
+                            for _, event in cut:
+                                phone_events.keep_missed(event)
+                        else:
+                            self._phone_events.extend(cut)
+                            if self._notice_timer is not None:
+                                self._notice_timer.cancel()
+                                self._notice_timer = None
+                        raise
+                    continue
                 item = self._phone_events.popleft()
-                event = item[1]
                 if event["type"] == "app_call_incoming":
                     if self._app_call_timer is not None:
                         self._app_call_timer.cancel()
                     self._app_call_timer = self._evloop.call_later(phone_events.WINDOW_S, self._end_app_call_window)
                 try:
-                    await self._read_announcement(event)
+                    await self._read_announcement(phone_events.call_notice(event))
                 except asyncio.CancelledError:
                     if not self._shut and (event["type"] != "call_incoming" or self._sim_call):
                         self._phone_events.appendleft(item)
@@ -1122,12 +1225,17 @@ class DeviceSession:
         return True
 
     async def _send_live_text(self, data: str) -> None:
-        if '"hazard"' in data and json.loads(data).get("t") == "hazard":
+        if '"hazard"' in data and (frame := json.loads(data)).get("t") == "hazard":
             from lanes.nav_live import HAZARD_QUIET_S
 
             if self._hazard_timer is not None:
                 self._hazard_timer.cancel()
             self._hazard_timer = self._evloop.call_later(HAZARD_QUIET_S, self._end_hazard_window)
+            from live import hazard_audio
+
+            # Luôn là âm thanh (17/12): kính không bao giờ nhận khung JSON `hazard`.
+            await hazard_audio.send(self, frame["level"], frame["dir"], frame["kind"])
+            return
         await self.send_text(data)
 
     def _end_hazard_window(self) -> None:
@@ -1138,7 +1246,9 @@ class DeviceSession:
         from lanes import nav_live, ocr_live
 
         sock = LiveSocket(self._send_live_text, self.send_bytes, speak_cues=self.cue_version < cues.CUE_VERSION,
-                          audio_lock=self._audio_lock, debug=self.emit_debug, latest_only=live.mode == "nav")
+                          audio_lock=self._audio_lock, debug=self.emit_debug, latest_only=live.mode == "nav",
+                          camera=self.camera,
+                          upright=orientation.of(self.device).live_frame if orientation.active() else None)
         runner = ocr_live.run if live.mode == "ocr" else nav_live.run
         if live.mode == "nav":  # bật lại / dựng lại sau OCR live: vẫn cùng phiên chế độ cảnh báo
             usage_sessions.open_session("alert_mode", self.device)
@@ -1190,14 +1300,25 @@ async def _iter_in_thread(body, abort: Callable[[], None] | None = None):
     stop = threading.Event()
     done = object()
 
+    def offer(item) -> None:
+        # Kính có thể ngắt trong khi TTS còn dựng tiếng. Không gửi trả vào loop đã đóng.
+        if stop.is_set():
+            return
+        try:
+            loop.call_soon_threadsafe(queue.put_nowait, item)
+        except RuntimeError:
+            if not loop.is_closed():
+                raise
+            stop.set()
+
     def worker() -> None:
         try:
             for chunk in body:
                 if stop.is_set():
                     break
-                loop.call_soon_threadsafe(queue.put_nowait, chunk)
+                offer(chunk)
         except BaseException as exc:  # noqa: BLE001
-            loop.call_soon_threadsafe(queue.put_nowait, exc)
+            offer(exc)
         finally:
             close = getattr(body, "close", None)
             if close is not None:
@@ -1205,7 +1326,7 @@ async def _iter_in_thread(body, abort: Callable[[], None] | None = None):
                     close()
                 except Exception:  # noqa: BLE001
                     pass
-            loop.call_soon_threadsafe(queue.put_nowait, done)
+            offer(done)
 
     device_ctx.run_in_thread(worker, name="ws-reply")
     finished = False

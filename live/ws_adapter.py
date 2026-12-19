@@ -21,7 +21,7 @@ from functools import cache
 from pathlib import Path
 
 import config
-from live import protocol
+from live import camera_caps, protocol
 from pipeline import adpcm, cues, speech
 
 _QUEUE_MAX = 8  # runner chỉ giữ khung mới nhất (_Mailbox); đầy thì bỏ khung cũ nhất
@@ -43,7 +43,13 @@ class LiveSocket:
         audio_lock: asyncio.Lock | None = None,
         debug: Callable[[dict], None] | None = None,
         latest_only: bool = False,
+        camera: camera_caps.CameraCaps = camera_caps.DEFAULT,
+        upright: Callable[[bytes], bytes] | None = None,
     ) -> None:
+        # Xoay khung cho đúng chiều (pipeline/orientation.py), chạy ở thread ngay trước khi runner nhận khung.
+        self._upright = upright
+        # Năng lực camera/loa kính khai trong hello (cỡ ảnh lớn nhất, khung âm thanh khẩn 0x05).
+        self.camera = camera
         # Khoá kênh audio 0x02 của phiên: mỗi câu nói (outbox nav, OCR, cue đọc thay clip) giữ nó trọn câu
         # để không xen với câu trả lời của lượt / kết quả hành động. Khung JSON không cần khoá.
         self.audio_lock = audio_lock
@@ -78,7 +84,11 @@ class LiveSocket:
 
     # --- phía runner ---
     async def receive(self) -> dict:
-        return await self._inbox.get()
+        msg = await self._inbox.get()
+        if self._upright is not None and msg.get("bytes"):
+            jpeg = await asyncio.to_thread(self._upright, msg["bytes"][1:])
+            msg = {**msg, "bytes": msg["bytes"][:1] + jpeg}
+        return msg
 
     async def send_text(self, data: str) -> float | None:
         """Với cue chuyển sang audio, trả số giây phát còn lại ước tính."""

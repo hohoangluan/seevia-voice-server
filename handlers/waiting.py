@@ -7,7 +7,6 @@ thị không nhìn được màn hình nên quãng im đó không phân biệt �
 
 from collections.abc import Callable, Iterator, Sequence
 import queue
-import threading
 
 import config
 from pipeline import device_ctx

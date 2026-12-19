@@ -1,11 +1,15 @@
 """Image Buffer (§6): ảnh lúc bấm nút, giữ trong RAM theo `(device, turn)`, hạn 30 s.
 
+Từ 17/12 kính được gửi tới `TURN_IMAGE_MAX` ảnh trong một lượt (lúc bấm rồi trong lúc nói). `get()` trả ảnh tốt nhất:
+ảnh mới nhất nếu đủ nét, không thì ảnh nét hơn hẳn (xem `_pick`). Chỉ chấm độ nét khi lượt có từ hai ảnh.
+
 Ảnh tới TRƯỚC audio, nên mọi bước tiền xử lý (giải mã, thu nhỏ cho Gemma) chạy
 ngay lúc ảnh vào, ở thread nền — khi bản ghi cuối xong thì ảnh đã sẵn, không
 nằm trên đường chờ. Không ghi đĩa (spec: không lưu ảnh giấy tờ).
 """
 
 import io
+import logging
 import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -15,6 +19,7 @@ from PIL import Image
 import config
 
 _POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="image-prep")
+logger = logging.getLogger("blind_assist")
 
 
 def resize_jpeg(jpeg: bytes, max_side: int, quality: int = 85) -> bytes:
@@ -36,12 +41,26 @@ def resize_jpeg(jpeg: bytes, max_side: int, quality: int = 85) -> bytes:
 
 
 class Entry:
-    __slots__ = ("jpeg", "arrived_at", "_llm")
+    __slots__ = ("jpeg", "arrived_at", "_llm", "_sharp")
 
     def __init__(self, jpeg: bytes) -> None:
         self.jpeg = jpeg
         self.arrived_at = time.monotonic()
         self._llm: Future = _POOL.submit(self._prepare)
+        self._sharp: Future | None = None
+
+    def score_soon(self) -> None:
+        if self._sharp is None:
+            from pipeline import image_quality  # cv2 nạp chậm: chỉ cần khi lượt có nhiều ảnh
+
+            self._sharp = _POOL.submit(image_quality.jpeg_sharpness, self.jpeg)
+
+    def sharpness(self) -> float:
+        self.score_soon()
+        try:
+            return self._sharp.result()
+        except Exception:  # noqa: BLE001 - ảnh hỏng không thắng ảnh nào
+            return -1.0
 
     def _prepare(self) -> bytes:
         try:
@@ -57,10 +76,31 @@ class Entry:
         return self._llm.result()
 
 
+def _pick(entries: list[Entry]) -> Entry:
+    """Ảnh mới nhất nếu đủ nét; chưa đủ thì ảnh nét hơn nó ít nhất TURN_IMAGE_SHARPER lần (nếu có)."""
+    latest = entries[-1]
+    if len(entries) == 1:
+        return latest
+    scores = [entry.sharpness() for entry in entries]
+    best = max(range(len(entries)), key=scores.__getitem__)
+    keep = scores[-1] >= config.TURN_IMAGE_SHARP_OK or scores[best] < scores[-1] * config.TURN_IMAGE_SHARPER
+    choice = len(entries) - 1 if keep else best
+    logger.info("ảnh lượt: chọn %d/%d (độ nét %s)", choice + 1, len(entries), " ".join(f"{v:.2f}" for v in scores))
+    return entries[choice]
+
+
+class _Slot:
+    __slots__ = ("entries", "choice")
+
+    def __init__(self) -> None:
+        self.entries: list[Entry] = []
+        self.choice: tuple[int, Entry] | None = None  # (số ảnh lúc chọn, ảnh đã chọn)
+
+
 class ImageBuffer:
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._entries: dict[tuple[str, str], Entry] = {}
+        self._entries: dict[tuple[str, str], _Slot] = {}
         # Sự kiện "ảnh đã tới", kèm lúc tạo để dọn cả những lượt không bao giờ có ảnh.
         self._arrived: dict[tuple[str, str], tuple[threading.Event, float]] = {}
 
@@ -72,25 +112,47 @@ class ImageBuffer:
 
     def _prune(self, now: float) -> None:
         ttl = config.IMAGE_BUFFER_TTL_S
-        for key in [k for k, e in self._entries.items() if now - e.arrived_at > ttl]:
+        for key in [k for k, slot in self._entries.items() if now - slot.entries[-1].arrived_at > ttl]:
             del self._entries[key]
         for key in [k for k, (_, t) in self._arrived.items() if now - t > ttl]:
             del self._arrived[key]
 
     def put(self, device: str, turn: str, jpeg: bytes) -> Entry:
+        """Thêm một ảnh của lượt, giữ `TURN_IMAGE_MAX` ảnh mới nhất."""
         entry = Entry(jpeg)
         with self._lock:
             self._prune(entry.arrived_at)
-            self._entries[(device, turn)] = entry
+            slot = self._entries.get((device, turn))
+            if slot is None:
+                slot = self._entries[(device, turn)] = _Slot()
+            slot.entries = [*slot.entries, entry][-config.TURN_IMAGE_MAX:]
+            slot.choice = None
+            several = len(slot.entries) > 1
+            entries = slot.entries
             self._event((device, turn)).set()
+        if several:
+            for item in entries:  # chấm nền ngay khi có ảnh thứ hai: lúc router cần thì đã xong
+                item.score_soon()
         return entry
+
+    def count(self, device: str, turn: str) -> int:
+        with self._lock:
+            slot = self._entries.get((device, turn))
+            return len(slot.entries) if slot is not None else 0
 
     def get(self, device: str, turn: str) -> Entry | None:
         with self._lock:
-            entry = self._entries.get((device, turn))
-            if entry is not None and time.monotonic() - entry.arrived_at > config.IMAGE_BUFFER_TTL_S:
+            slot = self._entries.get((device, turn))
+            if slot is None or time.monotonic() - slot.entries[-1].arrived_at > config.IMAGE_BUFFER_TTL_S:
                 return None
-            return entry
+            entries, choice = slot.entries, slot.choice
+        if choice is not None and choice[0] == len(entries):
+            return choice[1]
+        picked = _pick(entries)  # ngoài khoá: chờ chấm độ nét vài ms
+        with self._lock:
+            if slot.entries is entries:
+                slot.choice = (len(entries), picked)
+        return picked
 
     def wait(self, device: str, turn: str, timeout: float) -> Entry | None:
         """Chờ ảnh của lượt này tới (kính gửi ảnh và audio tuần tự)."""

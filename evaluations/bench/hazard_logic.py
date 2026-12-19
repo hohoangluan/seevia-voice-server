@@ -99,7 +99,7 @@ def predict_maker(params):
 def simulate(scn: hs.Scenario, make=BaselinePipeline) -> dict:
     pipe = make()
     levels, beeps, step_us = [], [], []
-    bdir, bz, bx = [], [], []                      # hướng gửi kính + Z, X thật của vật chính tại khung bíp
+    bdir, bz, bx, kinds = [], [], [], []                      # hướng gửi kính + Z, X thật của vật chính tại khung bíp
     times = list(scn.times) if scn.times else [k * hs.DT for k in range(scn.n_frames)]
     for k, dets in enumerate(scn.frames):
         ego = scn.ego[k] if scn.ego else None
@@ -110,11 +110,12 @@ def simulate(scn: hs.Scenario, make=BaselinePipeline) -> dict:
         if sent:
             beeps.append((k, hz.level))
             bdir.append(hz.dir)
+            kinds.append(hz.kind)
             bz.append(float(scn.Z[k]) if k < len(scn.Z) else None)
             bx.append(float(scn.X[k]) if k < len(scn.X) else None)
     return {"type": scn.type, "seed": scn.seed, "positive": scn.positive, "t_danger_frame": scn.t_danger_frame,
             "n_frames": scn.n_frames, "minutes": scn.minutes, "levels": "".join(str(l) for l in levels),
-            "beeps": beeps, "group": scn.group, "t_visible_frame": scn.t_visible_frame,
+            "beeps": beeps, "beep_kind": kinds, "group": scn.group, "t_visible_frame": scn.t_visible_frame,
             "times": [round(float(x), 4) for x in times], "t_clear_frame": scn.t_clear_frame, "beep_dir": bdir,
             "beep_z": bz, "beep_x": bx, "_us": step_us}
 
@@ -144,6 +145,25 @@ def dir_truth(x: float | None) -> str | None:
     return "left" if x < -hs.LANE_HALF else "right" if x > hs.LANE_HALF else "center"
 
 
+# Hai tình huống lộ diện chỉ có một vật thuộc lớp đích. Xe đỗ có thể phát
+# cảnh báo cả trước và sau lúc người đi bộ bước ra từ phía sau xe.
+_SUDDEN_TARGET = {"sudden_person_behind_car": "person", "sudden_motorbike_alley": "motorbike"}
+
+
+def _first_warning(rec: dict, td: int) -> int | None:
+    """Chỉ số trong danh sách bíp. Bản cũ thiếu lớp nên chỉ kiểm được thời điểm."""
+    sudden = rec.get("group") == "sudden"
+    tv = rec.get("t_visible_frame") if sudden else 0
+    if tv is None or tv >= td:
+        return None
+    kind = _SUDDEN_TARGET.get(rec.get("type", "").partition("+")[0]) if sudden else None
+    kinds = rec.get("beep_kind")
+    for i, (k, level) in enumerate(rec["beeps"]):
+        if level >= 2 and tv <= k < td and (kind is None or kinds is None or kinds[i] == kind):
+            return i
+    return None
+
+
 def score(rec: dict) -> dict:
     """Từ một bản ghi mô phỏng -> các số của kịch bản (chấm lại được từ per_sample, không cần mô phỏng).
     Nhóm "sudden": kịp thời = bíp mức>=2 trước t_danger VÀ <= 2 khung kể từ khung đầu thấy vật (spec 5.4)."""
@@ -153,20 +173,20 @@ def score(rec: dict) -> dict:
            "n_sent_level_changes": int(sum(1 for a, b in zip(beeps, beeps[1:]) if a[1] != b[1])),
            "n_frame_level_changes": int(sum(1 for a, b in zip(rec["levels"], rec["levels"][1:]) if a != b))}
     if td is not None:
-        first = next((k for k, lvl in beeps if lvl >= 2 and k < td), None)
+        j = _first_warning(rec, td)
+        first = beeps[j][0] if j is not None else None
         out["miss"] = int(first is None)
         out["lead_s"] = None if first is None else _tt(rec, td) - _tt(rec, first)
         out["timely"] = int(first is not None and out["lead_s"] >= LEAD_REQUIRED_S)
         tv = rec.get("t_visible_frame")
-        if rec.get("group") == "sudden" and tv is not None:
-            out["max_lead_s"] = _tt(rec, td) - _tt(rec, tv)
-            out["impossible"] = int(td - tv < 1)               # lead tối đa < 1 khung: loại khỏi mẫu số
+        if rec.get("group") == "sudden":
+            out["impossible"] = int(tv is None or tv >= td)
+            out["max_lead_s"] = None if out["impossible"] else _tt(rec, td) - _tt(rec, tv)
             out["reveal_delay_s"] = None if first is None else _tt(rec, first) - _tt(rec, tv)
             out["timely_sudden"] = int(first is not None and (first - tv) <= SUDDEN_MAX_FRAMES)
             out["timely"] = out["timely_sudden"]               # nhóm sudden dùng định nghĩa này
         # hướng: bíp mức>=2 đầu tiên (trước t_danger) khớp phía vật theo hình học
-        if first is not None and rec.get("beep_dir"):
-            j = next(i for i, (k, _) in enumerate(beeps) if k == first)
+        if j is not None and rec.get("beep_dir"):
             tr = dir_truth(rec["beep_x"][j])
             out["dir_correct"] = None if tr is None else int(rec["beep_dir"][j] == tr)
     tc = rec.get("t_clear_frame")

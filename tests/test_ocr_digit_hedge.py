@@ -166,3 +166,31 @@ def test_low_grade_hedges_even_when_model_dropped_the_digits(monkeypatch):
 def test_high_grade_without_digits_does_not_hedge(monkeypatch):
     text, _ = _read_alt(monkeypatch, ["Nhà thuốc Long Châu.\n[[chắc: 100]]"], "alt-nodigit-hi")
     assert ocr_live.DIGIT_HEDGE not in text
+
+
+@pytest.mark.parametrize("marker", [
+    "[[chắc: 999]]", "[[chắc: -95]]", "[[chắc: 95 hoặc 40]]", "[[chắc: 100",
+    "[[chắc: 100]]\n[[chắc: 10]]",
+])
+def test_invalid_grade_cannot_suppress_digit_warning(monkeypatch, marker):
+    text, _ = _read_alt(monkeypatch, ["Tầng 7.\n", marker], "invalid-grade")
+    assert text.startswith("Tầng 7.") and ocr_live.DIGIT_HEDGE in text
+    assert "[[" not in text and "chắc:" not in text
+
+
+def test_brackets_in_ocr_text_preserved_before_and_after_a_number(monkeypatch):
+    pieces = ["Mã [", "[123]] của phòng ", "8.\n[[chắc: 97]]"]
+    text, _ = _read_alt(monkeypatch, pieces, "ocr-brackets")
+    assert text.strip() == "Mã [[123]] của phòng 8."
+    assert ocr_live.last_text("ocr-brackets") == text.strip()
+
+
+def test_partial_logprobs_do_not_suppress_digit_warning(monkeypatch):
+    async def fake(messages, max_tokens=None, on_logprobs=None, **extra):
+        on_logprobs([{"token": "Tầng 1", "logprob": 0.0}])
+        yield "Tầng 12."
+
+    monkeypatch.setattr(llm, "stream_chat", fake)
+    monkeypatch.setattr(config, "OCR_DIGIT_HEDGE_PROB", 0.9)
+    text = "".join(asyncio.run(_drain(ocr_live.read_image(_jpeg(), "raw", "partial-digits"))))
+    assert ocr_live.DIGIT_HEDGE in text

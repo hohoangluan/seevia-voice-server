@@ -19,7 +19,6 @@ import asyncio
 import json
 import math
 import re
-import statistics
 import sys
 import time
 from collections import Counter, defaultdict

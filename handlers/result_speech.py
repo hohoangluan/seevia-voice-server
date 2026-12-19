@@ -37,6 +37,7 @@ _ERROR_SPEECH = {
     # chưa từng mua; nói rõ nguyên nhân thì họ biết phải nâng cấp.
     "SUBSCRIPTION_INACTIVE": "Tài khoản nhạc đang dùng gói miễn phí nên chưa phát được đúng bài này.",
     "CURRENT_LOCATION_UNAVAILABLE": "Không lấy được vị trí hiện tại.",
+    "LOCATION_DISABLED": "Điện thoại đang tắt định vị. Bạn bật Vị trí trên điện thoại rồi thử lại.",
     "LOCATION_PERMISSION_DENIED": "Ứng dụng chưa được cấp quyền vị trí.",
     # Không đoán hộ một địa điểm gần đúng: nói thẳng là không tìm thấy để người
     # dùng đọc lại tên, còn hơn đưa họ tới nhầm chỗ.
@@ -123,7 +124,12 @@ def _success_speech(operation: str, result: dict) -> str:
         return _SMS_READ_FETCHED
 
     if operation == "emergency_call":
-        sms = "đã gửi tin nhắn vị trí" if result.get("sms_sent") else "chưa gửi được tin nhắn vị trí"
+        # Android có thể gửi SMS cả khi không lấy được GPS. Callback không có thông tin tọa độ.
+        sms = "chưa rõ tin nhắn khẩn cấp đã gửi chưa"
+        if result.get("sms_sent") is True:
+            sms = "đã gửi tin nhắn khẩn cấp"
+        elif result.get("sms_sent") is False:
+            sms = "chưa gửi được tin nhắn khẩn cấp"
         return f"Đang gọi khẩn cấp tới {result.get('contact', 'số đã cài')}, {sms}."
 
     if operation == "music_play":
@@ -162,6 +168,11 @@ def _success_speech(operation: str, result: dict) -> str:
 def error_speech(code: str) -> str:
     """Câu nói cho một mã lỗi nghiệp vụ (để nơi khác nhận ra câu đó khi nó được đọc)."""
     return _ERROR_SPEECH[code]
+
+
+def failure_speech(operation: str) -> str:
+    """Câu nói khi action thất bại không rõ mã (để nơi khác nhận ra câu đó khi nó được đọc)."""
+    return _GENERIC_FAILURE[operation]
 
 
 def speak_result(operation: str, data: dict | None) -> str:

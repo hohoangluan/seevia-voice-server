@@ -24,7 +24,7 @@ from starlette.concurrency import run_in_threadpool
 
 import config
 from handlers import chat
-from pipeline import adpcm, cues, device_ctx, final_router, guard, phrases, stt, tts
+from pipeline import adpcm, cues, device_ctx, final_router, guard, orientation, phrases, stt, tts
 from pipeline import metrics, turn_audit, usage_turn
 from pipeline import turn as turn_v2
 from pipeline.image_buffer import image_buffer
@@ -77,7 +77,7 @@ _BYTES_PER_SAMPLE = 2
 
 MP3_FORMAT = f"mp3;bitrate={tts.MP3_BITRATE_KBPS}kbps;rate={tts.OUTPUT_SAMPLE_RATE};channels=1"
 
-# Chuỗi board đọc để tự cấu hình decoder ADPCM (`docs/HUONG_DAN_SERVER.md` §2B).
+# Chuỗi board đọc để tự cấu hình decoder ADPCM (`docs/guides/SERVER_GUIDE.md` §2B).
 ADPCM_FORMAT = (
     f"ima_adpcm;rate={adpcm.SAMPLE_RATE};channels=1;block={adpcm.BLOCK_ALIGN}"
 )
@@ -380,6 +380,8 @@ async def receive_device_event(request: Request) -> dict:
     matched = session is not None and session.per_device
     if matched:
         session.receive_phone_event(event)
+    else:
+        phone_events.keep_missed(event)
     return {"status": "ok", "data": {"matched": matched}}
 
 
@@ -679,6 +681,8 @@ async def process(
             audio_bytes = await audio.read()
             turn_id = f"process-{idx}"
             if image_bytes:
+                if orientation.active():
+                    image_bytes, _ = await asyncio.to_thread(orientation.of(device).turn_image, image_bytes)
                 image_buffer.put(device, turn_id, image_bytes)
 
             loop = asyncio.get_running_loop()
@@ -756,7 +760,7 @@ async def process(
     )
 
 
-# ── Voice server v2 (docs/superpowers/specs/2026-10-19-voice-server-architecture-design.md) ──
+# ── Voice server v2 (docs/design/specs/2026-10-19-voice-server-architecture-design.md) ──
 #
 # Ba đường cùng host (§5): `/v2/image` (ảnh lúc bấm nút), `/v2/turn` (audio
 # chunked trong lúc nói), `/v2/live` (WebSocket realtime cho làn B/C). Cả ba là
@@ -810,6 +814,7 @@ async def warm_v2() -> None:
     """Bắt tay TLS tới Clef/Gemma, chọn đường Gemma nhanh nhất, nạp detector."""
     if not config.V2_WARM:
         return
+    from lanes import find_live
     from live import hazard, text_align
     from models import clef, llm
 
@@ -824,9 +829,10 @@ async def warm_v2() -> None:
     results = await asyncio.gather(
         clef.warm(), warm_gemma(),
         asyncio.to_thread(text_align.detector), asyncio.to_thread(hazard.detector),
+        asyncio.to_thread(find_live.warm_common_detector), asyncio.to_thread(orientation.warm),
         return_exceptions=True,
     )
-    for name, result in zip(("clef", "gemma", "text-det", "hazard"), results):
+    for name, result in zip(("clef", "gemma", "text-det", "hazard", "find", "orient"), results):
         if isinstance(result, BaseException):
             logger.warning("warm %s lỗi: %r", name, result)
     logger.info("warm v2 xong %.2fs", time.monotonic() - started)
@@ -849,7 +855,10 @@ async def image_lane(request: Request) -> Response:
         parts.append(chunk)
     data = b"".join(parts)
     if data:
-        image_buffer.put(_device_id(request), request.headers.get("x-turn-id", ""), data)
+        device = _device_id(request)
+        if orientation.active():
+            data, _ = await asyncio.to_thread(orientation.of(device).turn_image, data)
+        image_buffer.put(device, request.headers.get("x-turn-id", ""), data)
     return Response(status_code=204)
 
 

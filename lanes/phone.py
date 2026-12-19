@@ -13,7 +13,6 @@ lo phần đầu: lấy tham số NHANH NHẤT có thể.
 
 import asyncio
 import json
-import json
 import logging
 import re
 import threading
@@ -79,8 +78,11 @@ _KINSHIP = {"mẹ", "bố", "ba", "má", "cha", "chị", "anh", "em", "cô", "ch
 _NAME_STOP = {"là", "rằng", "ơi", "nhé", "nha", "về", "đang", "sắp", "hôm", "ngày", "tôi", "mai", "nay", "đã", "đừng",
               "hãy", "nói", "bảo", "rồi", "ở", "có", "không", "đi", "cho", "với"}
 _MESSAGE_HEAD = re.compile(
-    r"^nhanh cho\s+(.+)|(?:nhắn|gửi)(?: tin(?: nhắn)?| lời nhắn)?(?: nhắn)?(?: giúp| giùm)?(?: lại)?(?: cho| với)?\s+(.+)", re.I,
+    r"^nhanh cho\s+(.+)|(?:(?:à|ờ|ừ|ừm|ơ|dạ|vâng|hãy|xin|làm ơn|bạn hãy|bạn có thể|kính ơi)\s+)*"
+    r"(?:nhắn|gửi)(?: tin(?: nhắn)?| lời nhắn)?(?: nhắn)?(?: giúp| giùm)?(?: lại| thêm)?(?: cho| với)?\s+(.+)", re.I,
 )
+_BODY_SEPARATOR = re.compile(r"\s+(?:là|rằng)\s+|\s*:\s*", re.I)
+_SMS_REFERENCE = re.compile(r"(?:anh|chị|em|cô|chú|bác|bạn|ông|bà|người) (?:ấy|đó|vừa rồi)", re.I)
 _TEXT_LEAD = re.compile(r"^(?:là|rằng|nói|bảo|:|rằng là)\s+", re.I)
 _TAIL = re.compile(r"\s+(?:giúp tôi|giùm tôi|cho tôi|với|nhé|nha|đi|ngay|luôn)\s*$", re.I)
 
@@ -113,6 +115,47 @@ def _clean(value: str) -> str:
 def _clean_text(value: str) -> str:
     """Lời nhắn giữ nguyên "nhé/đi/với" cuối câu (khác tên/địa chỉ): chỉ bỏ khoảng trắng và ngoặc kép."""
     return " ".join(value.split()).strip("\"'")
+
+
+def explicit_sms(text: str) -> dict | None:
+    """Tách phần người nhận trước khi đọc bất kỳ từ lệnh nào trong nội dung."""
+    match = _MESSAGE_HEAD.match(text.strip())
+    if match and match[2]:
+        parts = _BODY_SEPARATOR.split(match[2], maxsplit=1)
+        if len(parts) == 2 and _clean(parts[0]) and _clean_text(parts[1]):
+            return {"contact_name": _clean(parts[0]), "text": _clean_text(parts[1])}
+    return None
+
+
+def sms_reference(sms: dict) -> bool:
+    return _SMS_REFERENCE.fullmatch(sms["contact_name"]) is not None
+
+
+async def _resolve_sms_reference(text: str, sms: dict, book: phone_contacts.Book | None) -> dict:
+    """Chỉ dùng tên đã đọc lại trong phản hồi gần nhất, không lấy tên từ lời nhắn."""
+    history = conversation.extraction_history.get()
+    body = {"text": sms["text"]}
+    if not history or history[-1]["role"] != "assistant":
+        return body
+    previous = history[-1]["content"]
+    match = re.match(r"(?:Đã|Đang) gọi cho ([^.!?\n]+)\.|Nhắn cho ([^:\n]+):", previous, re.I)
+    if not match:
+        return body
+    name = (match[1] or match[2]).strip()
+    if not name or _SMS_REFERENCE.fullmatch(name):
+        return body
+    if book is not None:
+        candidates = tuple(n for n in book if n.casefold() == name.casefold())
+        return {**body, "phone_book": True, "candidates": candidates}
+    schema = phone_tools.json_schema("message_send")
+    fields = "; ".join(f"{k} = {phone_tools.slot_description(k)}" for k in schema["required"])
+    try:
+        found = await llm.generate_json(_extraction_prompt(fields, text), schema)
+    except llm.LLMError:
+        return body
+    if _contact_key(str(found.get("contact_name") or "")) != _contact_key(name):
+        return body
+    return {**body, "contact_name": name}
 
 
 def fallback_slot(slot: str, text: str) -> str:
@@ -239,8 +282,13 @@ async def extract(intent: str, text: str) -> dict:
         return params
 
     device_book = phone_contacts.cached(device_ctx.current.get()) if slot == "contact_name" else None
+    sms = explicit_sms(text) if intent == "message_send" else None
+    if sms and sms_reference(sms):
+        return await _resolve_sms_reference(text, sms, device_book)
     if device_book is not None:
         return await extract_phone_contact(intent, text, device_book)
+    if sms:
+        return sms
     started = time.monotonic()
     uses_contacts = slot == "contact_name"
     book = contacts.cached_names() if uses_contacts else None
@@ -329,9 +377,63 @@ async def _tool_args(
 
 
 _CALL_HEAD = re.compile(r"^gọi(?: điện(?: thoại)?)?(?: cho)?\s+(.+)$", re.I)
-_CONTACT_TOOL_TIMEOUT_S = 1.2
+# 16/12: 1,2 s đặt cho Gemini Flash-Lite (p50 0,5 s). Terra (từ 12/12) p50 ~1,2 s, p90 ~1,6 s: quá nửa lượt hết giờ ->
+# không lấy được tên trong danh bạ SIM (đo 18/64 đúng). 2,5 s phủ đuôi Terra.
+_CONTACT_TOOL_TIMEOUT_S = 2.5
 _SMS_SOUND_HEAD = re.compile(r"^(?:nàng|nắng|nhàng) cho\s+(.+)$", re.I)
+# Chỉ dùng sau khi đã phân loại message_send. Động từ đầu bị méo thì phải xác nhận.
+_UNCLEAR_SMS_HEAD = re.compile(r"^\w+ cho\s+(.+)$", re.I)
 CONTACT_INTENTS = {"contact_call", "message_send"}
+# Từ đệm quanh tên người nhận: đứng trước tên ("gọi vào số của Long", "nhắn hộ tớ cho bà …") hoặc mở đầu phần đuôi sau
+# tên ("gọi cho mẹ giúp con với"). Không có xưng hô (anh/chị/em/con…) vì đó có thể là một phần của tên.
+_NAME_LEAD = frozenset("vào số của cho tới đến điện thoại máy giúp giùm hộ dùm tôi tui tớ mình với ngay liền luôn lại".split())
+_NAME_TAIL = frozenset("giúp giùm hộ dùm để với đi nhé nhá nha nhen nghen hen ạ ngay luôn liền coi thử nhanh lẹ nhỉ".split())
+# Chữ mở đầu lời nhắn không thể là chữ sau của một tên ("nhắn cho mẹ con sắp về"): gặp nó thì ranh giới tên đã rõ, không
+# cần hỏi "Nhắn cho mẹ phải không?". Cố ý bỏ "mai/sáng/tài/bảo/anh/em…" vì cũng là tên người ("chị Hoa Mai", "út Anh").
+_BODY_LEAD = frozenset(
+    "lời tin con cháu nhớ đừng chờ đợi đang sắp đã vừa về mang rước đón gọi ăn khóa chiều tối trưa hôm bữa nay giờ".split()
+)
+_BODY_PREFIX = re.compile(r"^(?:(?:lời nhắn|tin nhắn|tin|bảo|nói)\s+)+", re.I)
+_BODY_FILLER = _TEXT_FILLER | {"một", "tui", "tớ", "hộ", "dùm"}
+
+
+def _clean_body(value: str) -> str:
+    """Lời nhắn không ranh giới "là/rằng": bỏ "lời nhắn/tin/bảo" ở đầu; chỉ còn từ đệm ("một tin nhắn") = chưa có nội dung."""
+    body = _BODY_PREFIX.sub("", _clean_text(value))
+    return "" if all(_contact_key(word) in _BODY_FILLER for word in body.split()) else body
+
+
+def _name_span(words: list[str], name: str) -> int | None:
+    """Vị trí `name` trong `words` khi mọi từ đứng trước nó đều là từ đệm; không thì None."""
+    key, n = _contact_key(name), len(name.split())
+    if not key:
+        return None
+    for i in range(len(words) - n + 1):
+        if _contact_key(" ".join(words[i:i + n])) == key:
+            return i
+        if _contact_key(words[i]) not in _NAME_LEAD:
+            return None
+    return None
+
+
+def _name_ends_sms(spoken: str, name: str) -> bool:
+    """Lệnh nhắn không nội dung, tên đứng cuối sau "cho/tới/đến": "tôi cần gửi tin tới bác Hùng", "… cho bố hộ tôi"."""
+    words, key, n = spoken.split(), _contact_key(name), len(name.split())
+    for i in range(len(words) - n, 0, -1):
+        if _contact_key(" ".join(words[i:i + n])) == key:
+            return (_contact_key(words[i - 1]) in {"cho", "tới", "đến"}
+                    and all(_contact_key(word) in _BODY_FILLER | _NAME_TAIL for word in words[i + n:]))
+    return False
+
+
+def _framed_name(heard: str, name: str) -> bool:
+    """Tên nghe được (đã biết ranh giới) chỉ gồm `name` bọc trong từ đệm: "vào số của long", "mẹ giúp con"."""
+    words = _SELF_FIX.split(heard)[-1].split()  # "mẹ à nhầm cho bà cố" -> chỉ xét phần sau lần tự sửa
+    i = _name_span(words, name)
+    if i is None:
+        return False
+    tail = words[i + len(name.split()):]
+    return not tail or _contact_key(tail[0]) in _NAME_TAIL
 
 
 def explicit_contact_intent(text: str) -> str | None:
@@ -371,18 +473,32 @@ async def extract_phone_contact(intent: str, text: str, book: phone_contacts.Boo
     """Local exact/phonetic path, then bounded tool calling for uncertain names and SMS."""
     spoken = text.strip()
     payload = {}
+    # Khi biết ranh giới tên, không cho tool cắt tên hoặc chọn người trong nội dung SMS.
+    fixed_name = False
     if name_only:
         heard = _clean(spoken)
+        fixed_name = True
     elif intent == "contact_call":
         match = _CALL_HEAD.fullmatch(spoken)
         heard = _clean(match[1]) if match else ""
+        fixed_name = bool(match)
     else:
         match = _MESSAGE_HEAD.match(spoken)
-        misheard = _SMS_SOUND_HEAD.fullmatch(spoken)
-        heard = _clean(match[1] or match[2]) if match else _clean(misheard[1]) if misheard else ""
-        parts = re.split(r"\s+(?:là|rằng)\s+|\s*:\s*", heard, maxsplit=1, flags=re.I)
-        if len(parts) == 2 and (contact_names.match(parts[0], book) or contact_names.prefixes(parts[0], book)):
-            heard, payload["text"] = parts[0], _clean_text(parts[1])
+        if match:
+            rest = match[1] or match[2]
+        else:
+            unclear = _UNCLEAR_SMS_HEAD.fullmatch(spoken)
+            rest = unclear[1] if unclear else ""
+        parts = _BODY_SEPARATOR.split(rest, maxsplit=1)
+        heard = _clean(parts[0])
+        if len(parts) == 2:
+            fixed_name = True
+            payload["text"] = _clean_text(parts[1])
+            if not match or match[1]:  # không nghe rõ "nhắn/gửi", kể cả "nhanh cho ..."
+                candidates = contact_names.match(heard, book) or contact_names.prefixes(heard, book)
+                return {**payload, "candidates": candidates, "heard": heard, "phone_book": True}
+        elif not match and not _SMS_SOUND_HEAD.fullmatch(spoken):
+            heard = ""
     local = contact_names.match(heard, book)
     if len(local) == 1:
         return {**payload, "contact_name": local[0], "phone_book": True}
@@ -396,13 +512,49 @@ async def extract_phone_contact(intent: str, text: str, book: phone_contacts.Boo
         args = None
     if args is not None:
         chosen = args["contact"]
-        heard = _clean(args["contact_heard"]) or heard
-        body = _clean_text(args.get("text") or "")
-        if intent == "message_send" and not name_only and body:
+        extracted = _clean(args["contact_heard"])
+        clear_split = False  # lời nhắn không "là/rằng" nhưng ranh giới tên vẫn rõ
+        if intent == "message_send" and not fixed_name and rest:
+            # Không có "là/rằng": một tên ở giữa câu có thể là người được nhắc tới. Chỉ nhận tên đứng đầu (sau từ đệm
+            # như "hộ tớ cho", sau lần tự sửa "mẹ à không cho chị") và giữ nguyên toàn bộ phần còn lại.
+            n = len(extracted.split())
+            corrected = _SELF_FIX.split(rest)[-1]
+            for part in dict.fromkeys((corrected, rest)):
+                words = part.split()
+                i = _name_span(words, extracted)
+                if i is not None:
+                    break
+            else:
+                return {"phone_book": True, "candidates": ()}
+            tail = words[i + n:]
+            body = _clean_body(" ".join(tail))
+            if body:
+                payload["text"] = body
+            keys = {_contact_key(name) for name in book}
+            clear_split = (
+                part == corrected
+                and (_contact_key(tail[0]) in _BODY_LEAD if body else
+                     all(_contact_key(word) in _BODY_FILLER | _NAME_TAIL for word in tail))
+                # "vợ tôi" có trong danh bạ thì "vợ" + "tôi …" không rõ ranh giới
+                and not any(_contact_key(" ".join([extracted, *tail[:k]])) in keys for k in range(1, len(tail) + 1))
+            )
+        if not fixed_name and extracted and f" {_contact_key(extracted)} " in f" {_contact_key(spoken)} ":
+            heard = extracted
+        body = _clean_body(args.get("text") or "")
+        if (intent == "message_send" and not fixed_name and not rest and body
+                and f" {_contact_key(body)} " in f" {_contact_key(spoken)} "):
             payload["text"] = body
+        if intent == "message_send" and not fixed_name and not rest and not body and extracted:
+            clear_split = _name_ends_sms(spoken.strip(".,!?"), extracted)
         if chosen in book and chosen != contact_names.UNKNOWN:
-            if not heard or contact_names.similar(heard, chosen):
+            # similar() chỉ đủ để hỏi lại. Một từ chung như "Minh" không xác định người nhận.
+            if contact_names.match(heard, book) == (chosen,) and (intent != "message_send" or fixed_name or clear_split):
                 return {**payload, "contact_name": chosen, "phone_book": True}
+            # Biết ranh giới tên ("gọi cho mẹ giúp con với"): LLM chọn đúng tên nằm giữa các từ đệm thì gọi luôn.
+            if fixed_name and contact_names.match(extracted, book) == (chosen,) and _framed_name(heard, extracted):
+                return {**payload, "contact_name": chosen, "phone_book": True}
+            if intent == "message_send" and fixed_name and not contact_names.similar(heard, chosen):
+                return {**payload, "candidates": (), "heard": heard, "phone_book": True}
             # LLM chọn một tên không giống tên nghe được: không gửi thẳng, hỏi "Ý bạn là … phải không?".
             logger.info("danh bạ: LLM chọn %r không giống %r -> hỏi lại", chosen, heard)
             return {**payload, "candidates": (chosen,), "heard": heard, "phone_book": True}
@@ -411,7 +563,7 @@ async def extract_phone_contact(intent: str, text: str, book: phone_contacts.Boo
                 name for name in args["candidates"]
                 if isinstance(name, str) and name in book and heard and contact_names.similar(heard, name)
             ))[:3]
-    elif intent == "message_send" and not name_only:
+    elif intent == "message_send" and not fixed_name:
         # The fallback can be uncertain about where a longer name ends. Ask for
         # confirmation before using a name taken from this less precise split.
         fallback = fallback_message(spoken)
@@ -450,6 +602,8 @@ def _extracted_values(intent: str, reply: dict) -> dict:
         k: (_clean_text if k == "text" else _clean)(str(reply.get(k) or ""))
         for k in phone_tools.extraction_slots(intent)
     }
+    # Tên bài/ca sĩ chuẩn: chỉ để tra Spotify, giữ hoa thường như model viết (Spotify so không phân biệt hoa thường).
+    values.update({k: " ".join(str(reply.get(k) or "").split())[:120] for k in phone_tools.optional_slots(intent)})
     return {k: v for k, v in values.items() if v}
 
 
@@ -502,6 +656,9 @@ def speech(intent: str, text: str, params: dict) -> Iterator[str]:
 _SAY_AGAIN = {
     result_speech.error_speech("INVALID_DESTINATION"): {"nav_start"},
     result_speech.error_speech("SONG_NOT_FOUND"): {"music_play"},
+    # 16/12 kính thật: "Bật bài … nơi này có anh" lỗi PLAYBACK_FAILED -> câu này -> "Nơi này có anh" nói lại bị hiểu là chat.
+    result_speech.failure_speech("music_play"): {"music_play"},
+    result_speech.failure_speech("navigation_start"): {"nav_start"},
 }
 
 
@@ -539,6 +696,15 @@ CONFIRM_INTENTS = {"contact_call", "emergency_call", "message_send", "music_play
 SELF_ONLY_INTENTS = {"music_play", "nav_start"}
 
 
+# Mỗi câu kết thúc bằng xuống dòng để TTS đọc riêng: câu sau dựng sẵn, và biết lúc nào người dùng nghe tới nó.
+EMERGENCY_CANCEL_HINT = "Bấm nút để huỷ."
+
+
+def emergency_line(name: str | None) -> str:
+    # Khẩn cấp = gọi người thân đã cài trong app, không phải 115.
+    return f"Đang gọi khẩn cấp cho {name}." if name else "Đang gọi người thân khẩn cấp."
+
+
 def readback(intent: str, params: dict) -> str:
     """Câu đọc lại cố định trước khi thi hành."""
     if intent == "contact_call":
@@ -546,8 +712,7 @@ def readback(intent: str, params: dict) -> str:
     if intent == "message_send":
         return f"Nhắn cho {params.get('contact_name', '')}: {params.get('text', '')}."
     if intent == "emergency_call":
-        # Khẩn cấp = gọi người thân đã cài trong app, không phải 115.
-        return "Đang gọi người thân khẩn cấp, bấm nút để huỷ."
+        return f"{emergency_line(params.get('contact_name'))}\n{EMERGENCY_CANCEL_HINT}\n"
     if intent == "music_play":
         # Chỉ đọc lại điều đã nghe được, KHÔNG nói "đang mở/đã mở": lúc này điện thoại chưa nhận lệnh nào, và nếu
         # STT nghe sai tên bài ("bùi lê rù") thì người dùng cần nghe nguyên văn để kịp huỷ. Việc có phát được hay
@@ -557,7 +722,7 @@ def readback(intent: str, params: dict) -> str:
         song = re.sub(r"^(?:bài hát|bài|nhạc)\s+", "", params["song"].strip(), flags=re.I)
         return f"Mở nhạc {song}." if song else "Mở nhạc."
     if intent == "nav_start":
-        return f"Chỉ đường đi bộ tới {params.get('destination', '')}."
+        return f"Điểm đến là {params.get('destination', '')}. Nếu sai, bấm nút để huỷ."
     raise KeyError(intent)
 
 
@@ -569,7 +734,7 @@ def ask_confirm(intent: str, params: dict) -> str:
     if intent == "message_send":
         return f"Nhắn cho {name} phải không?" if name else hearfix.generic_confirm(intent)
     if intent == "message_read":
-        return "Đọc tin nhắn mới phải không?"
+        return "Bạn có muốn nghe đọc không?"
     if intent == "emergency_call":
         return "Gọi người thân khẩn cấp phải không?"
     if intent == "music_play":
@@ -651,6 +816,18 @@ def is_cancel(text: str) -> bool:
     return bool(norm) and (is_no(text) or (len(norm.split()) <= 6 and _CANCEL.search(norm) is not None))
 
 
+# Khi đọc nội dung SMS, chỉ huỷ theo câu điều khiển trọn vẹn. "Con không về nữa" vẫn là lời nhắn.
+_CANCEL_SMS = re.compile(
+    r"(?:(?:thôi|huỷ|hủy|tôi|mình|xin|làm ơn) )*(?:(?:đừng|không|khỏi|huỷ|hủy|thôi) (?:(?:cần|muốn|có) )*"
+    r"(?:gửi|nhắn)(?: tin(?: nhắn)?| lời nhắn)?(?: cho \w+(?: \w+){0,2})?(?: nữa)?|bỏ đi|bỏ qua|huỷ lệnh|hủy lệnh)"
+    r"(?: đi| nhé| nha| ạ)*"
+)
+
+
+def cancels_sms_body(text: str) -> bool:
+    return is_no(text) or _CANCEL_SMS.fullmatch(_norm(text)) is not None
+
+
 # Lời "có" bị STT nghe méo nhưng còn đuôi xác nhận ("Đúng rồi" -> "Năm rồi", "Đúng vậy" -> "Chúng vậy"). Chỉ dùng
 # cho lệnh vô hại/đảo ngược được (cảnh báo, dừng, mở nhạc, chỉ đường), không cho gọi/nhắn người khác.
 def is_fuzzy_yes(text: str) -> bool:
@@ -709,6 +886,13 @@ def set_pending_confirm(device: str, intent: str, params: dict) -> None:
         _CONFIRM[device] = (intent, params, time.monotonic(), _question_action(device, intent))
 
 
+def peek_confirm(device: str, intent: str) -> dict | None:
+    """Tham số của câu hỏi xác nhận `intent` còn hạn, không lấy ra."""
+    with _PENDING_LOCK:
+        item = _CONFIRM.get(device)
+    return item[1] if item and item[0] == intent and time.monotonic() - item[2] <= _CONFIRM_TTL_S else None
+
+
 def walking_selection(text: str, choices: tuple[poi.Place, ...]) -> poi.Place | None:
     """Resolve the answer to the one destination question."""
     selected = hearfix.fold(text)
@@ -758,10 +942,17 @@ _CONTACT_QUESTIONS: dict[str, tuple[contact_names.Question, float, conversation.
 _BODY_TTL_S = 90.0
 
 
-def clear_pending(device: str) -> None:
-    """Bỏ câu hỏi chờ và đánh dấu lệnh bị huỷ trong sổ hội thoại."""
+def clear_pending(device: str, keep_notice: bool = False) -> None:
+    """Bỏ câu hỏi chờ và đánh dấu lệnh bị huỷ trong sổ hội thoại.
+
+    `keep_notice`: giữ câu hỏi có đọc tin vừa báo không (vô hại, hạn chờ vẫn tính từ lúc hỏi).
+    """
     with _PENDING_LOCK:
+        notice = _CONFIRM.get(device) if keep_notice else None
         items = [questions.pop(device, None) for questions in (_PENDING, _CONFIRM, _BODY, _CONTACT_QUESTIONS)]
+        if notice is not None and notice[0] == "message_read":
+            _CONFIRM[device] = notice
+            items.remove(notice)
     for item in items:
         if item is not None and isinstance(item[-1], conversation.PhoneAction):
             item[-1].cancel()

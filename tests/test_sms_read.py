@@ -46,8 +46,8 @@ def test_callback_formatting_does_not_consume_messages(phone_result):
             lines = list(phone.handle_message_read_sim(None, "đọc tin nhắn"))
     finally:
         conversation.current_capture.reset(token)
-    assert lines[1:] == ["Viettel nhắn: Tin mẫu 2", "Viettel nhắn: Tin mẫu 3",
-                         "Viettel nhắn: Tin mẫu 4", "Còn 1 tin nữa."]
+    assert lines[1:] == ["Viettel vừa nhắn tin với nội dung: Tin mẫu 2", "Viettel vừa nhắn tin với nội dung: Tin mẫu 3",
+                         "Viettel vừa nhắn tin với nội dung: Tin mẫu 4", "Còn 1 tin nữa."]
     assert not any(messages.was_spoken(messages.sms_key("kinh-a", str(i))) for i in range(1, 5))
     assert "Tin mẫu" not in result_speech.speak_result("sms_read", phone_result)
 
@@ -85,7 +85,7 @@ async def _ws_sms_read(monkeypatch, tmp_path, caplog):
         if frame["t"] == "reply_end":
             assert "Tin mẫu" not in frame["text"]
             if frame["turn"].startswith("result-sms-"):
-                assert not tee
+                assert tee
             sent.put_nowait(frame)
 
     async def send_bytes(_, tee=True):
@@ -130,12 +130,12 @@ async def _ws_sms_read(monkeypatch, tmp_path, caplog):
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
 
-        assert lines[-2:] == ["Viettel nhắn: Tin mẫu 2", "Viettel nhắn: Tin mẫu 3"]
+        assert lines[-2:] == ["Viettel vừa nhắn tin với nội dung: Tin mẫu 2", "Viettel vừa nhắn tin với nội dung: Tin mẫu 3"]
         assert list(phone.handle_message_read_sim(None, "đọc tin nhắn"))[1:] == [
-            "Viettel nhắn: Tin mẫu 1", "Viettel nhắn: Tin mẫu 3", "Viettel nhắn: Tin mẫu 4",
+            "Viettel vừa nhắn tin với nội dung: Tin mẫu 1", "Viettel vừa nhắn tin với nội dung: Tin mẫu 3", "Viettel vừa nhắn tin với nội dung: Tin mẫu 4",
         ]
     with device_ctx.use("kinh-b"):
-        assert list(phone.handle_message_read_sim(None, "đọc tin nhắn"))[1] == "Viettel nhắn: Tin mẫu 2"
+        assert list(phone.handle_message_read_sim(None, "đọc tin nhắn"))[1] == "Viettel vừa nhắn tin với nội dung: Tin mẫu 2"
     turn_audit.flush()
     records = "\n".join(f.read_text() for f in tmp_path.rglob("*.jsonl"))
     assert "ab_callback" in records

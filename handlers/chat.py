@@ -3,7 +3,7 @@ import re
 import threading
 import time
 from collections.abc import Iterator
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import UTC, datetime
 
 import config
 from models import vlm
@@ -112,19 +112,6 @@ def reset_location_cache() -> None:
         _LOCATION_CACHE.clear()
 
 
-def to_vn_time_str(captured_at: str | None) -> str:
-    if not captured_at:
-        return "Không có"
-    try:
-        stamp = datetime.fromisoformat(str(captured_at).replace("Z", "+00:00"))
-        if stamp.tzinfo is None:
-            stamp = stamp.replace(tzinfo=UTC)
-        vn_stamp = stamp.astimezone(timezone(timedelta(hours=7)))
-        return vn_stamp.strftime("%H:%M:%S (%d/%m/%Y)")
-    except Exception:
-        return str(captured_at)
-
-
 def _fix_age_seconds(captured_at: str | None) -> float | None:
     """Bản định vị này già bao nhiêu giây, theo đồng hồ điện thoại.
 
@@ -142,6 +129,13 @@ def _fix_age_seconds(captured_at: str | None) -> float | None:
     if stamp.tzinfo is None:
         stamp = stamp.replace(tzinfo=UTC)
     return (datetime.now(UTC) - stamp).total_seconds()
+
+
+def _near(named: tuple[str, str] | None, address: str | None) -> str:
+    if named is None:
+        return address or ""
+    name, near_address = named
+    return ", ".join(part for part in (f"gần {name}", near_address or address) if part)
 
 
 def refresh_location_once(timeout_seconds: float | None = None) -> bool:
@@ -165,7 +159,6 @@ def refresh_location_once(timeout_seconds: float | None = None) -> bool:
         return False
 
     age = _fix_age_seconds(result.get("captured_at"))
-    vn_time = to_vn_time_str(result.get("captured_at"))
     if age is not None and age > config.CHAT_LOCATION_MAX_FIX_AGE_SECONDS:
         # Điện thoại trả về vị trí cuối cùng nó biết chứ không phải fix mới —
         # app bị treo nền, hoặc định vị đang tắt. Nhận vào là dạy trợ lý trả lời
@@ -177,10 +170,11 @@ def refresh_location_once(timeout_seconds: float | None = None) -> bool:
         return False
 
     address = result.get("address")
-    where = address or f"toạ độ {result['lat']}, {result['lng']}"
+    # Người dùng cần mốc có tên để hình dung, không phải địa chỉ thô của điện thoại (chốt 17/12).
+    where = _near(goong.nearby_place(result["lat"], result["lng"]), address) or f"toạ độ {result['lat']}, {result['lng']}"
     text = (
-        f"Vị trí hiện tại của người dùng: {where} "
-        f"(toạ độ {result['lat']}, {result['lng']}).\n"
+        f"Vị trí hiện tại của người dùng: {where}.\n"
+        "Khi nói người dùng đang ở đâu, nói đúng cụm trên kèm tên địa điểm gần nhất. Không bao giờ đọc toạ độ.\n"
         # Nói thẳng là cấm hỏi lại: đo thật, chỉ đưa vị trí vào prompt thì model
         # vẫn hỏi ngược "bạn muốn xem thời tiết ở đâu?", mà người dùng khiếm thị
         # không đọc bản đồ để trả lời. Cấm đổi sang thành phố lớn vì nó từng
@@ -313,6 +307,12 @@ def _location_text() -> str:
     return fix[0] if fix else ""
 
 
+def cached_coordinates() -> tuple[float, float] | None:
+    """Tọa độ còn hạn của đúng kính đang hỏi. Không gọi điện thoại hay dùng vị trí mặc định."""
+    fix = _recent_fix()
+    return (fix[2], fix[3]) if fix is not None else None
+
+
 def place_hint() -> str:
     """Địa chỉ ngắn của vị trí trong cache (không chờ), để ghép vào câu tra web phụ thuộc nơi chốn."""
     fix = _recent_fix()
@@ -331,6 +331,10 @@ def _recent_fix():
 
 
 _WHERE_FRESH_SECONDS = 30
+_NO_ADDRESS = {
+    "LOCATION_DISABLED": "Điện thoại đang tắt định vị nên tôi chưa biết địa chỉ. Bạn bật Vị trí trên điện thoại rồi hỏi lại.",
+    "LOCATION_PERMISSION_DENIED": "Ứng dụng chưa được cấp quyền vị trí nên tôi chưa biết địa chỉ.",
+}
 
 
 def where_am_i() -> str:
@@ -342,22 +346,20 @@ def where_am_i() -> str:
         else:
             stale = fix is not None
     if fix is None:
-        return "Chưa lấy được vị trí hiện tại của bạn."
+        return _NO_ADDRESS.get(visioncare_client.location_error.get(), "Chưa lấy được vị trí hiện tại của bạn.")
     _, _, lat, lng, address = fix
     lead = "Lần định vị trước, bạn ở" if stale else "Bạn đang ở"
     if named := goong.nearby_place(lat, lng):
-        name, near_address = named
-        suffix = f", {near_address or address}" if near_address or address else ""
-        return f"{lead} gần {name}{suffix}."
+        return f"{lead} {_near(named, address)}."
     place = poi.nearest_place(lat, lng)
     if place:
         name, meters = place
         if meters <= 30:
             suffix = f", {address}" if address else ""
             return f"{lead} gần {name}{suffix}."
-        where = address or f"tọa độ {lat}, {lng}"
-        return f"{lead} {where}, gần {name} khoảng {round(meters, -1):.0f} mét."
-    return f"{lead} {address or f'tọa độ {lat}, {lng}'}."
+        where = f"{address}, " if address else ""
+        return f"{lead} {where}gần {name} khoảng {round(meters, -1):.0f} mét."
+    return f"{lead} {address}." if address else "Đã định vị được nhưng chưa tra ra tên nơi này. Bạn thử hỏi lại nhé."
 
 
 def _search_instruction(search: bool, search_failed: bool) -> str:
@@ -419,8 +421,11 @@ def handle(image: bytes, command_text: str, params: dict | None = None) -> Itera
     chính model quyết lúc sinh chữ. Giữ tham số lại để không phải sửa `router`
     và các handler khác cho khớp chữ ký.
     """
+    from handlers import describe_hazard
     from pipeline.intent_early import is_location_question
 
+    if describe_hazard.asks_clearance(command_text):
+        return iter((describe_hazard.NO_CLEARANCE,))
     if is_location_question(command_text):
         return iter((where_am_i(),))
     if not config.CHAT_ALWAYS_SEARCH:
@@ -438,13 +443,13 @@ def handle(image: bytes, command_text: str, params: dict | None = None) -> Itera
         # Cùng ba câu đó qua `search_failed=True` thì cả ba đều nói thẳng là
         # chưa tra cứu được. Một cờ boolean là toàn bộ khác biệt giữa "không
         # biết" và "bịa một quán phở có địa chỉ và khoảng cách".
-        return _remember(
-            command_text,
-            vlm.generate_stream(
-                _build_prompt(command_text, search_failed=True), search=False
-            ),
-        )
-    return _remember(command_text, _stream_with_search_fallback(command_text))
+        pieces = vlm.generate_stream(_build_prompt(command_text, search_failed=True), search=False)
+    else:
+        pieces = _stream_with_search_fallback(command_text)
+    if describe_hazard.about_path(command_text):
+        checked = describe_hazard.checked_answer("".join(pieces), scene=True, question=command_text)
+        pieces = iter((checked,))
+    return _remember(command_text, pieces)
 
 
 def _stream_with_search_fallback(command_text: str) -> Iterator[str]:

@@ -25,6 +25,8 @@ _generation: Dict[str, int] = {}
 # vừa huỷ được lệnh nào đó và nói "Đã huỷ" thay vì "chưa hỏi gì".
 _cancelled_by_turn: Dict[str, float] = {}
 _RECENT_CANCEL_S = 20.0
+# device -> (thế hệ của lượt đã huỷ, nhãn lệnh bị huỷ)
+_cancelled_label: Dict[str, tuple[int, str]] = {}
 
 
 def begin_turn(device: str, reason: str = "lượt mới") -> int:
@@ -41,6 +43,7 @@ def begin_turn(device: str, reason: str = "lượt mới") -> int:
         if action is not None:
             _cancel_locked(action, reason)
             _cancelled_by_turn[device] = time.monotonic()
+            _cancelled_label[device] = (gen, action.label)
     if action is not None:
         usage_turn.action_cancelled(action.usage_attempt, reason)
     return gen
@@ -51,6 +54,13 @@ def take_recent_cancel(device: str) -> bool:
     with _lock:
         at = _cancelled_by_turn.pop(device, None)
     return at is not None and time.monotonic() - at <= _RECENT_CANCEL_S
+
+
+def cancelled_by(device: str, gen: int) -> str | None:
+    """Nhãn lệnh chờ mà lượt thế hệ `gen` đã huỷ TRƯỚC khi chạy (lệnh đã chạy rồi thì None)."""
+    with _lock:
+        at, label = _cancelled_label.get(device, (None, None))
+    return label if at == gen else None
 
 
 def generation(device: str) -> int:
@@ -159,5 +169,5 @@ def cancel(device: str, reason: str) -> bool:
 
 def readback_delay(text: str) -> float:
     """Thời gian đọc xong `text` + đệm đầu phát + biên an toàn."""
-    return (tts.speaking_seconds(text) + config.V2_AUDIO_PREROLL_SECONDS
+    return (sum(map(tts.speaking_seconds, filter(str.strip, text.splitlines()))) + config.V2_AUDIO_PREROLL_SECONDS
             + config.ACTION_READBACK_MARGIN_S)

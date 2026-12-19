@@ -13,7 +13,7 @@ import config
 from app import app
 from handlers import action_flow
 from lanes import ocr_live, phone
-from live import hazard, text_align
+from live import hazard, hazard_audio, protocol, text_align
 from live.session import sessions
 from models import clef, llm
 from pipeline import adpcm, cues, final_router, intent_early, stt, tts
@@ -258,34 +258,18 @@ def test_ocr_reads_buffer_directly_when_frame_is_good(world):
     assert ocr_live.last_text("aa:bb")
 
 
-def test_ocr_opens_live_alignment_when_frame_is_bad(world, monkeypatch):
+def test_ocr_opens_burst_when_detector_sees_no_text(world, monkeypatch):
     rec, labels, _ = world
     rec.text = "ĐỌC GIÚP TÔI TRANG SÁCH NÀY"
     labels["đọc giúp tôi trang sách này"] = clef.ClefResult("ocr", 0.9, "read")
 
-    async def no_text(jpeg, mode, device):  # bộ dò không thấy hộp -> đọc thử -> Gemma cũng nói không có chữ
-        yield ocr_live.NO_TEXT + "\n"
+    def unexpected(*_):
+        pytest.fail("Chưa chọn ảnh đọc chữ mà đã gọi model")
 
-    monkeypatch.setattr(ocr_live, "spoken", no_text)
-    _post_image("t10", _jpeg(1600, 1200))  # trắng trơn, không chữ
+    monkeypatch.setattr(ocr_live, "spoken", unexpected)
+    _post_image("t10", _jpeg(1600, 1200))
     r = _turn("t10")
-    assert r.headers["x-cue"] == "ocr_start" and r.headers["x-live"] == "ocr"
-
-
-def test_ocr_detector_miss_still_reads_when_gemma_sees_text(world, monkeypatch):
-    """Bộ dò bỏ sót ~6 % ảnh có chữ rõ: đọc thử, Gemma đọc được thì nói luôn, không vào căn khung 12 s."""
-    rec, labels, _ = world
-    rec.text = "ĐỌC GIÚP TÔI TRANG SÁCH NÀY"
-    labels["đọc giúp tôi trang sách này"] = clef.ClefResult("ocr", 0.9, "read")
-
-    async def reads(jpeg, mode, device):
-        yield "Chương một.\n"
-        yield "Nội dung sách."
-
-    monkeypatch.setattr(ocr_live, "spoken", reads)
-    _post_image("t10b", _jpeg(1600, 1200))
-    r = _turn("t10b")
-    assert "x-live" not in r.headers and "x-cue" not in r.headers and len(r.content) > 1000
+    assert "x-cue" not in r.headers and r.headers["x-live"] == "ocr"
 
 
 def test_live_rejects_unknown_token(world):
@@ -327,38 +311,24 @@ def test_nav_live_sends_hazard_for_close_vehicle(world, monkeypatch, size, fps, 
         ws.send_text(json.dumps({"t": "hello", "device": "aa:bb", "cue_version": 2}))
         assert json.loads(ws.receive_text()) == {"t": "cam", "size": size, "fps": fps, "quality": quality, "mode": "nav"}
         ws.send_bytes(frame)
-        msg = json.loads(ws.receive_text())
-        assert msg == {"t": "hazard", "level": 3, "dir": "center", "kind": "motorbike"}
+        assert ws.receive_bytes() == protocol.audio(hazard_audio.clip(3, "center", "motorbike"))
 
 
-def test_ocr_live_aligns_captures_and_reads(world, monkeypatch):
-    monkeypatch.setattr(config, "OCR_LIVE_PERSIST", False)  # test chờ khung `end` khi đọc xong
-    monkeypatch.setattr(config, "OCR_GOOD_FRAMES", 2)
-    monkeypatch.setattr(config, "LIVE_MAX_FPS", 0)
+def test_ocr_live_burst_ends_camera_before_audio(world, monkeypatch):
+    monkeypatch.setattr(config, "OCR_SHARP_GOOD", 0)
     session = sessions.create("aa:bb", "ocr", {"mode": "read"})
-    good = bytes([1]) + _jpeg(640, 480, text_lines=True)
     with client.websocket_connect(f"/v2/live?token={session.token}") as ws:
-        assert json.loads(ws.receive_text()) == {"t": "cam", "size": "vga", "fps": 5, "quality": 12, "mode": "ocr"}
-        # Mailbox chỉ giữ ảnh mới nhất nếu khung tới dồn.
-        for _ in range(4):
-            ws.send_bytes(good)
-            time.sleep(0.1)
         assert json.loads(ws.receive_text()) == {"t": "cue", "id": "hold_still"}
-        # Dòng chữ ở khung VGA đã lớn: xin cỡ nhỏ nhất đủ (SVGA ~30 KB), không phải UXGA ~127 KB.
-        assert json.loads(ws.receive_text()) == {"t": "capture", "size": "svga"}
-        assert json.loads(ws.receive_text()) == {"t": "cue", "id": "shutter"}
-        ws.send_bytes(bytes([1]) + _jpeg(800, 600, text_lines=True))
+        assert json.loads(ws.receive_text()) == {"t": "cam", "size": "uxga", "fps": 3, "quality": 10, "mode": "ocr"}
+        ws.send_bytes(bytes([1]) + _jpeg(1600, 1200, text_lines=True))
+        assert json.loads(ws.receive_text()) == {"t": "end"}
         audio = ws.receive_bytes()
         assert audio[0] == 0x02 and len(audio) > 1
-        while True:
-            msg = ws.receive()
-            if msg.get("text"):
-                assert json.loads(msg["text"]) == {"t": "end"}
-                break
+        # Chờ đọc xong và đóng socket trước khi kiểm sổ hội thoại.
+        while ws.receive()["type"] != "websocket.close":
+            pass
     assert ocr_live.last_text("aa:bb")
 
-
-# ── cổng an toàn làn D (Task 6) ───────────────────────────────────────────────
 
 def test_keyword_only_never_triggers_lane_d(world):
     rec, labels, calls = world  # bộ phân loại không có nhãn -> trả None

@@ -2,7 +2,6 @@
 
 from collections.abc import Callable, Iterator, Sequence
 import logging
-import threading
 import time
 import uuid
 

@@ -8,6 +8,7 @@ Hướng `look_*` là hướng QUAY ĐẦU: hộp chữ chạm mép trái nghĩa
 ra ngoài bên trái -> quay sang trái.
 """
 
+import io
 import logging
 import os
 import time
@@ -16,8 +17,10 @@ from functools import lru_cache
 
 import cv2
 import numpy as np
+from PIL import Image
 
 import config
+from pipeline import image_quality
 
 logger = logging.getLogger("blind_assist")
 
@@ -176,7 +179,7 @@ def assess(boxes: list[Box], frame_w: int, frame_h: int, scale_to_capture: float
 
 
 # Cỡ ảnh `capture` mà kính chụp được (OV2640), nhỏ -> lớn: (tên, chiều rộng px). Thêm byte mạng tăng theo diện tích
-# (docs/FIRMWARE_ENDPOINTS.md: SVGA ~30 KB, XGA ~50, SXGA ~80, UXGA ~127 KB mức nén 10).
+# (docs/reference/GLASSES_PROTOCOL.md: SVGA ~30 KB, XGA ~50, SXGA ~80, UXGA ~127 KB mức nén 10).
 CAPTURE_SIZES: tuple[tuple[str, int], ...] = (("xga", 1024), ("sxga", 1280), ("uxga", 1600))
 
 
@@ -198,8 +201,14 @@ class ReadPlan:
     width: int = 0
     boxes: tuple[Box, ...] = ()
     box: Box | None = None
-    blur: float = 0.0  # `blur_ratio` của vùng chữ; 0 = không đo được. Dưới OCR_BLUR_RATIO là mờ rõ rệt -> chụp lại một lần.
+    blur: float = 0.0  # `blur_ratio` của vùng chữ trong phép đo căn khung cũ.
     gray_size: tuple[int, int] = (0, 0)  # hệ tọa độ của boxes
+    score: float = 0.0
+    reason: str | None = None
+
+
+class TextDetectionError(RuntimeError):
+    """Bộ dò chữ không xử lý được khung."""
 
 
 def line_height(boxes: list[Box], gray_w: int, native_w: int) -> float:
@@ -259,13 +268,55 @@ def plan_read(boxes: list[Box], gray_w: int, gray_h: int, native_w: int, gray: n
 
 
 def plan_jpeg(jpeg: bytes) -> ReadPlan:
-    """Ảnh lượt -> kế hoạch đọc. Giải mã hỏng -> căn khung (để người dùng chụp lại)."""
-    decoded = decode_gray(jpeg)
-    if decoded is None:
-        return ReadPlan("align")
-    gray, native_w = decoded
+    """Dò chữ và chấm ảnh lượt hoặc ảnh burst trên cùng thang rộng 800 px."""
+    try:
+        with Image.open(io.BytesIO(jpeg)) as image:
+            native_w = max(image.size)  # cạnh dài: ảnh kính có thể đã xoay dọc
+    except (OSError, ValueError, Image.DecompressionBombError):
+        return ReadPlan("burst", reason=image_quality._UNREADABLE_IMAGE)
+    flag = cv2.IMREAD_GRAYSCALE if native_w <= 800 else cv2.IMREAD_REDUCED_GRAYSCALE_2
+    gray = cv2.imdecode(np.frombuffer(jpeg, np.uint8), flag | cv2.IMREAD_IGNORE_ORIENTATION)
+    if gray is None:
+        return ReadPlan("burst", reason=image_quality._UNREADABLE_IMAGE)
+    if native_w > 800:
+        scale = 800 / max(gray.shape)
+        gray = cv2.resize(gray, (max(1, round(gray.shape[1] * scale)), max(1, round(gray.shape[0] * scale))),
+                          interpolation=cv2.INTER_AREA)
     h, w = gray.shape
-    return plan_read(detector().detect(gray), w, h, native_w, gray)
+    brightness = cv2.mean(gray)[0]
+    reason = image_quality.check(0.0, brightness, need_sharpness=False)
+    if reason == image_quality._TOO_DARK:
+        return ReadPlan("burst", width=native_w, gray_size=(w, h), reason=reason)
+    try:
+        detected = detector().detect(gray)
+    except Exception as exc:
+        raise TextDetectionError("Không chạy được bộ dò chữ") from exc
+    boxes = tuple((max(0, x0), max(0, y0), min(w, x1), min(h, y1))
+                  for x0, y0, x1, y1 in detected
+                  if min(w, x1) - max(0, x0) >= 4 and min(h, y1) - max(0, y0) >= 4)
+    score = text_score(gray, boxes)
+    if boxes:
+        # Giảm ưu tiên chi tiết giả ở khung nén/mờ, nhất là khi các hộp thay đổi giữa hai khung.
+        relative = blur_ratio(gray, list(boxes))
+        if relative:
+            score *= min(1.0, relative / 15.0)
+    return ReadPlan("burst", width=native_w, boxes=boxes, gray_size=(w, h), score=score)
+
+
+def text_score(gray: np.ndarray, boxes: tuple[Box, ...]) -> float:
+    """Độ nét điển hình của các dòng chữ, giảm điểm vùng tối và vùng cháy sáng."""
+    scores = []
+    for x0, y0, x1, y1 in boxes:
+        roi = gray[y0:y1, x0:x1]
+        # Gaussian nhẹ giảm nhiễu cảm biến và biên khối JPEG trước khi đo Laplacian.
+        smooth = cv2.GaussianBlur(roi, (3, 3), 0.5)
+        detail = cv2.Laplacian(smooth, cv2.CV_32F)[1:-1, 1:-1]
+        dark = float(np.mean(roi <= 24))
+        clipped = float(np.mean(roi >= 250))
+        # Giấy trắng thường chiếm phần lớn hộp. Chỉ phạt mạnh nếu hầu hết hộp đã bão hòa.
+        exposure = (1.0 - dark) * (1.0 - max(0.0, (clipped - 0.75) / 0.25))
+        scores.append(float(detail.var()) * exposure)
+    return float(np.median(scores)) if scores else 0.0
 
 
 @dataclass

@@ -1,22 +1,25 @@
 """Luật chỉ hướng và hợp đồng WebSocket tìm đồ với detector giả."""
 
 import asyncio
+import io
+import json
 import queue
 import threading
 import time
 from types import SimpleNamespace
 
 import pytest
+from PIL import Image
 
 import config
 from lanes import find_live, ocr_live
-from live import device_session, find_grounding, find_vlm, protocol
+from live import camera_caps, device_session, find_grounding, find_vlm, protocol
 from live.find_detector import Box
 from live.session import sessions
 from models import clef, llm
 from pipeline import final_router
 from pipeline.intent_early import Decision
-from tests.test_v2_api import world  # noqa: F401
+from tests.test_v2_api import world as world
 from tests.test_v2_session import _hello, _recv_until_end, _send_turn, _sync, client
 
 
@@ -149,13 +152,19 @@ def live_find(world, monkeypatch):
     return recognizer, labels, spoken
 
 
+def _live_jpeg(width, pixel=0):
+    file = io.BytesIO()
+    Image.new("L", (width, width * 3 // 4), pixel).save(file, format="JPEG")
+    return file.getvalue()
+
+
 def _start(ws):
     _hello(ws, device="find-live-test")
     assert ws.receive_json()["t"] == "hello_ok"
     _send_turn(ws, "find")  # command alone suffices, even without a still image
     reply, _, _ = _recv_until_end(ws, "find")
     assert reply["live"] == "ocr"
-    assert ws.receive_json() == {"t": "cam", "size": "vga", "fps": 12, "quality": 12, "mode": "ocr"}
+    assert ws.receive_json() == {"t": "cam", "size": "uxga", "fps": 4, "quality": 12, "mode": "ocr"}
 
 
 def test_websocket_find_near_then_end(live_find, monkeypatch):
@@ -170,14 +179,15 @@ def test_websocket_find_near_then_end(live_find, monkeypatch):
     with client.websocket_connect("/v2/session") as ws:
         _start(ws)
         for i in range(3):
-            jpeg = bytes([i])
+            jpeg = _live_jpeg(1600, i)
             ws.send_bytes(b"\x04" + jpeg)
             assert calls.get(timeout=2) == (jpeg, "key")
+        assert ws.receive_bytes() == b"\x02audio"
         assert ws.receive_bytes() == b"\x02audio"
         assert ws.receive_json()["t"] == "end"
         _sync(ws)
         assert sessions.active("find-live-test") is None
-    assert spoken == ["Ngay trước mặt, đưa tay ra."]
+    assert spoken == ["Thấy chìa khoá ngay trước mặt.", find_live._FOUND]
 
 
 def test_websocket_unknown_description_gets_guidance_without_translation(live_find, monkeypatch):
@@ -188,12 +198,14 @@ def test_websocket_unknown_description_gets_guidance_without_translation(live_fi
     rec.text = "TÌM VÍ MÀU NÂU"
     labels["tìm ví màu nâu"] = clef.ClefResult("find", 0.98)
     monkeypatch.setattr(config, "FIND_VLM", True)
+    monkeypatch.setattr(config, "FIND_GEMMA_WHERE", True)
     monkeypatch.setattr(find_live, "timeout_s", lambda: 2.0)
     called = []
 
-    async def locate(frame, command):
+    async def locate(frame, command, *, with_where=False):
         called.append(command.lower())
-        return find_vlm.Location(_box(scale=0.5))
+        assert with_where
+        return find_vlm.Location(_box(scale=0.5), where="trên bàn")
 
     async def unexpected(*args, **kwargs):
         pytest.fail("Tên lạ phải vào thẳng VLM ảnh")
@@ -201,17 +213,18 @@ def test_websocket_unknown_description_gets_guidance_without_translation(live_fi
     monkeypatch.setattr(find_vlm, "locate", locate)
     monkeypatch.setattr(find_live, "target_prompt", unexpected)
     frame = np.random.default_rng(3).integers(40, 180, size=(180, 240), dtype=np.uint8)
-    jpeg = cv2.imencode(".jpg", frame)[1].tobytes()
+    jpeg = cv2.imencode(".jpg", cv2.resize(frame, (1600, 1200)))[1].tobytes()
     with client.websocket_connect("/v2/session") as ws:
         _start(ws)
         for _ in range(10):
             ws.send_bytes(b"\x04" + jpeg)
             time.sleep(0.06)
         assert ws.receive_bytes() == b"\x02audio"
+        assert ws.receive_bytes() == b"\x02audio"
         assert ws.receive_json()["t"] == "end"
         _sync(ws)
     assert called == ["tìm ví màu nâu"]
-    assert spoken == ["Ngay trước mặt, đưa tay ra."]
+    assert spoken == ["Thấy ví màu nâu ngay trước mặt, trên bàn.", find_live._FOUND]
 
 
 def test_websocket_find_timeout_without_frames(live_find, monkeypatch):
@@ -222,7 +235,7 @@ def test_websocket_find_timeout_without_frames(live_find, monkeypatch):
         assert ws.receive_json()["t"] == "end"
         _sync(ws)
         assert sessions.active("find-live-test") is None
-    assert live_find[2] == ["Hết thời gian tìm đồ."]
+    assert live_find[2] == ["Tôi không nhận được hình từ kính. Kiểm tra kết nối rồi thử lại."]
 
 
 @pytest.mark.parametrize("stop", ("cancel", "turn_start"))
@@ -239,7 +252,7 @@ def test_websocket_cancel_while_detector_running(live_find, monkeypatch, stop):
     try:
         with client.websocket_connect("/v2/session") as ws:
             _start(ws)
-            ws.send_bytes(b"\x04frame")
+            ws.send_bytes(b"\x04" + _live_jpeg(1600))
             assert entered.wait(2)
             if stop == "turn_start":
                 recognizer.text = "DỪNG"
@@ -290,3 +303,162 @@ def test_mode_frame_tells_find_apart_from_reading(monkeypatch, params, ocr, find
     monkeypatch.setattr(device_session.sessions, "active", lambda device: SimpleNamespace(mode="ocr", params=params))
     frame = device_session.DeviceSession._mode_frame(SimpleNamespace(device="d-mode", walking=None))
     assert frame["ocr"] is ocr and frame.get("find", False) is find
+
+
+def test_missing_target_keeps_spoken_guidance_without_repeating_every_frame():
+    guide = find_live.Guidance()
+    hints = []
+    for frame in range(480):
+        now = frame / 12
+        guide.observe([], now)
+        if line := guide.announcement(now):
+            hints.append((now, line))
+    assert [line for _, line in hints] == ["scan_left", "scan_right", "scan_left", "scan_right", "scan_left"]
+    for first, second in zip(hints, hints[1:]):
+        assert 7.9 <= second[0] - first[0] <= 8.2
+
+
+def test_no_duplicate_scan_while_recovery_owns_the_guidance():
+    guide = find_live.Guidance()
+    for frame in range(480):
+        now = frame / 12
+        guide.observe([], now)
+        assert guide.announcement(now, allow_scan=False) is None
+
+
+@pytest.mark.parametrize("text", ("Tìm cái ghế", "Tìm giúp tôi cái cốc", "Kiếm ly nhé"))
+def test_generic_target_accepts_one_stable_candidate(text):
+    assert find_live._generic_request(text)
+    small, large = _box(x=0.23, score=0.81), _box(x=0.65, scale=0.33, score=0.77)
+    assert find_live._generic_boxes([small, large], None) == [large]
+    assert find_live._generic_boxes([small, large], small) == [small]
+    assert find_live._generic_boxes([large], small) == []
+    assert not find_live._generic_boxes([_box(score=0.46)], None)
+    assert not find_live._generic_boxes([_box(0.2, score=0.61), _box(0.75, score=0.6)], None)
+
+
+@pytest.mark.parametrize("text", ("Tìm ghế màu đỏ", "Tìm cốc của tôi", "Tìm chìa khóa", "Ví đâu rồi"))
+def test_specific_object_never_chooses_arbitrary_candidate(text):
+    assert not find_live._generic_request(text)
+
+
+def test_camera_gap_is_spoken_once_until_new_frames(monkeypatch):
+    spoken = []
+    guidance = find_live.Guidance()
+    guidance.last_said = "right"
+    async def speak(ws, phrases):
+        spoken.extend(phrases)
+
+    class Frames:
+        closed = False
+        n = 0
+        async def take(self, timeout):
+            self.n += 1
+            self.closed = self.n >= 5
+            return None
+
+    frames = Frames()
+    times = [10, 11, 14, 15, 17, 19]
+    monkeypatch.setattr(find_live, "time", SimpleNamespace(monotonic=lambda: times[frames.n]))
+    monkeypatch.setattr(ocr_live, "speak_ws", speak)
+    async def run():
+        return await find_live._follow(None, frames, SimpleNamespace(closed=asyncio.Event()),
+                                       None, guidance, None)
+    asyncio.run(run())
+    assert spoken == [ocr_live.CAMERA_WAIT]
+    for i in range(3):
+        guidance.observe([_box(x=0.75)], 17 + i / 12)
+    assert guidance.announcement(17.2) == "right"
+    assert guidance.announcement(19.2) is None
+
+
+@pytest.mark.parametrize("text", ("Tiếng giúp tôi cái ghế", "Giúp tôi tìm chiếc ghế", "Kiếm hộ em cái ghế"))
+def test_find_lane_recovers_noun_when_help_phrase_is_clear(text):
+    assert find_live.target_name(text) == "ghế"
+    assert find_live._generic_request(text)
+    assert not find_live._generic_request(text + " màu xanh")
+    assert not find_live._generic_request(text + " của tôi")
+
+
+def test_camera_counts_received_frames_and_steps_down_to_xga(monkeypatch, caplog):
+    now = 10.0
+    monkeypatch.setattr(find_live, "time", SimpleNamespace(monotonic=lambda: now))
+    caplog.set_level("INFO", logger="blind_assist")
+    commands = []
+
+    async def send(text):
+        commands.append(json.loads(text))
+
+    async def check():
+        nonlocal now
+        box = find_live._FindMailbox()
+        ws = SimpleNamespace(send_text=send, camera=camera_caps.CameraCaps("ov3660", "qxga"))
+        await box.camera(ws, camera_caps.of(ws).fit(config.FIND_CAM_SIZE))
+        old = _live_jpeg(800)
+        box.put(old)
+        assert box.frame is None
+        fresh = _live_jpeg(1600)
+        for _ in range(5):
+            box.put(fresh)  # kể cả JPEG bị mailbox ghi đè
+        assert box.frames == 5 and box.bytes == 5 * len(fresh)
+        now += 3
+        assert await box.adapt(ws, now)
+        assert box.frame is None
+        box.put(old)
+        assert box.frames == 0  # ảnh nhỏ hơn ngưỡng SXGA
+        now += 3
+        assert await box.adapt(ws, now)
+        now += 3
+        assert not await box.adapt(ws, now)
+        assert [cmd["size"] for cmd in commands] == ["uxga", "sxga", "xga"]
+        assert all(cmd["fps"] == 4 and cmd["mode"] == "ocr" for cmd in commands)
+        assert "1.67 fps, 5 khung" in caplog.text
+
+    asyncio.run(check())
+
+
+def test_camera_svga_glasses_start_at_svga_and_never_step_down(monkeypatch):
+    """Kính XIAO 16/12 khai `max: svga`: tìm đồ xin SVGA, nhận ảnh 800 px, fps thấp cũng không hạ cỡ (không có cỡ nhỏ hơn
+    đáng dùng) và không bao giờ xin lớn hơn."""
+    now = 10.0
+    monkeypatch.setattr(find_live, "time", SimpleNamespace(monotonic=lambda: now))
+    commands = []
+
+    async def send(text):
+        commands.append(json.loads(text))
+
+    async def check():
+        nonlocal now
+        box = find_live._FindMailbox()
+        ws = SimpleNamespace(send_text=send, camera=camera_caps.parse({"camera": {"sensor": "ov2640", "max": "svga"}}))
+        await box.camera(ws, camera_caps.of(ws).fit(config.FIND_CAM_SIZE))
+        jpeg = _live_jpeg(800)
+        box.put(jpeg)
+        assert box.frame is not None and box.frames == 1
+        now += 3
+        assert not await box.adapt(ws, now)
+        assert [cmd["size"] for cmd in commands] == ["svga"]
+
+    asyncio.run(check())
+
+
+def test_camera_keeps_uxga_at_min_fps_and_honors_legacy_ceiling(monkeypatch):
+    now = 10.0
+    monkeypatch.setattr(find_live, "time", SimpleNamespace(monotonic=lambda: now))
+
+    async def send(text):
+        assert json.loads(text)["size"] == "uxga"
+
+    async def check():
+        nonlocal now
+        box = find_live._FindMailbox()
+        ws = SimpleNamespace(send_text=send)
+        await box.camera(ws, camera_caps.of(ws).fit("qxga"))
+        jpeg = _live_jpeg(1440)
+        for _ in range(6):
+            box.put(jpeg)
+        now += 3
+        assert not await box.adapt(ws, now)
+        assert box.frames == 6
+
+    asyncio.run(check())

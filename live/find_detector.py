@@ -20,6 +20,10 @@ class Box:
     def center_x(self) -> float:
         return (self.x1 + self.x2) / 2
 
+    @property
+    def narrow(self) -> bool:
+        return min(self.x2 - self.x1, self.y2 - self.y1) < 0.04
+
     def iou(self, other: "Box") -> float:
         width = max(0, min(self.x2, other.x2) - max(self.x1, other.x1))
         height = max(0, min(self.y2, other.y2) - max(self.y1, other.y1))
@@ -84,31 +88,100 @@ class Detector:
         self.target = target
 
     def detect(self, jpeg: bytes, target: str, confidence: float) -> list[Box]:
-        import cv2
-        import numpy as np
-        import torch
-        from ultralytics.utils import nms, ops
-
         if not jpeg:
             return []
-        frame = cv2.imdecode(np.frombuffer(jpeg, dtype=np.uint8), cv2.IMREAD_COLOR)
-        if frame is None:
-            return []
-        h, w = frame.shape[:2]
-        image = self.letterbox(image=frame)
-        rgb = np.ascontiguousarray(image[:, :, ::-1].transpose(2, 0, 1))
-        # Dùng cùng nn.Module khi đổi prompt. Predictor mặc định giữ một bản sao model riêng.
-        with torch.inference_mode():
-            self.set_target(target)
-            dtype = next(self.model.parameters()).dtype
-            tensor = torch.from_numpy(rgb).to(device=self.device, dtype=dtype).unsqueeze(0) / 255.0
-            prediction = self.model(tensor)
-            # YOLOE segment trả ((prediction, prototypes), features). Chỉ dùng hộp.
-            if not self.world:
-                prediction = prediction[0][0]
-            det = nms.non_max_suppression(prediction, confidence, nc=self.num_classes, max_det=8,
-                                          end2end=getattr(self.model, "end2end", False))[0]
-            det[:, :4] = ops.scale_boxes(image.shape[:2], det[:, :4], (h, w))
-            det[:, [0, 2]] /= w
-            det[:, [1, 3]] /= h
-            return [Box(*row) for row in det[:, :5].cpu().tolist()]
+        self.set_target(target)
+        return _predict(self.model, self.device, self.letterbox, jpeg, confidence,
+                        self.num_classes, segment=not self.world)
+
+
+# Chỉ khớp toàn bộ prompt đã đo. "water bottle" và "red backpack" không được
+# rút gọn thành "bottle" hay "backpack" vì sẽ bỏ mất yêu cầu riêng của người dùng.
+COMMON_TARGETS = {
+    "cup, drinking glass": ("cup", 0.55),
+    "chair": ("chair", 0.65),
+    "bottle": ("bottle", 0.60),
+    "bowl": ("bowl", 0.45),
+    "backpack": ("backpack", 0.50),
+    "handbag": ("handbag", 0.50),
+    "cell phone": ("cell phone", 0.50),
+    "laptop": ("laptop", 0.45),
+    "book": ("book", 0.60),
+    "remote control": ("remote", 0.65),
+    "spoon": ("spoon", 0.45),
+}
+
+
+_CONTINUE_CONFIDENCE = 0.40
+
+
+def continuing_boxes(boxes: list[Box], target: str, previous: Box) -> list[Box]:
+    """Chỉ bù nhịp tụt điểm khi vật vẫn được nhận dạng trong chính ảnh mới."""
+    threshold = COMMON_TARGETS[target][1]
+    strong = [b for b in boxes if b.score > threshold]
+    if strong:
+        return strong
+    # Không dùng hộp yếu để kết thúc phiên khi vật đã ở giữa và lấp đầy khung.
+    matches = [b for b in boxes if b.score > _CONTINUE_CONFIDENCE and b.iou(previous) >= 0.50
+               and not (0.42 <= b.center_x <= 0.58 and b.area >= 0.18)]
+    return matches if len(matches) == 1 else []
+
+
+class CommonDetector:
+    """Bộ dò COCO cố định, dùng lại cùng trọng số khi đổi loại vật."""
+
+    def __init__(self, weights: Path) -> None:
+        if not weights.is_file():
+            raise FileNotFoundError(weights)
+        import torch
+        from ultralytics import YOLO
+        from ultralytics.data.augment import LetterBox
+
+        self.device = torch.device("cuda:0")
+        self.letterbox = LetterBox(new_shape=(640, 640), auto=True, stride=32)
+        model = YOLO(str(weights)).model
+        self.ids = {name: i for i, name in model.names.items()}
+        if not all(label in self.ids for label, _ in COMMON_TARGETS.values()):
+            raise ValueError("Trọng số tìm đồ thiếu lớp COCO")
+        self.model = model.to(self.device).eval().fuse(verbose=False).half()
+
+    def detect(self, jpeg: bytes, target: str, previous: Box | None = None) -> list[Box]:
+        label, confidence = COMMON_TARGETS[target]
+        score = confidence if previous is None else _CONTINUE_CONFIDENCE
+        boxes = _predict(self.model, self.device, self.letterbox, jpeg, score,
+                         len(self.ids), class_id=self.ids[label])
+        return boxes if previous is None else continuing_boxes(boxes, target, previous)
+
+
+def _predict(model, device, letterbox, jpeg: bytes, confidence: float, nc: int, *,
+             segment: bool = False, class_id: int | None = None) -> list[Box]:
+    import cv2
+    import numpy as np
+    import torch
+    from ultralytics.utils import nms, ops
+
+    if not jpeg:
+        return []
+    frame = cv2.imdecode(np.frombuffer(jpeg, dtype=np.uint8), cv2.IMREAD_COLOR)
+    if frame is None:
+        return []
+    h, w = frame.shape[:2]
+    image = letterbox(image=frame)
+    rgb = np.ascontiguousarray(image[:, :, ::-1].transpose(2, 0, 1))
+    # Dùng cùng nn.Module khi đổi prompt. Predictor mặc định giữ một bản sao model riêng.
+    with torch.inference_mode():
+        dtype = next(model.parameters()).dtype
+        tensor = torch.from_numpy(rgb).to(device=device, dtype=dtype).unsqueeze(0) / 255.0
+        prediction = model(tensor)
+        # YOLOE segment trả ((prediction, prototypes), features). Chỉ dùng hộp.
+        if segment:
+            prediction = prediction[0][0]
+        det = nms.non_max_suppression(prediction, confidence, nc=nc, max_det=100 if class_id is not None else 8,
+                                      end2end=getattr(model, "end2end", False))[0]
+        if class_id is not None:
+            # Các lớp khác có thể chiếm cả tám vị trí đầu.
+            det = det[det[:, 5] == class_id][:8]
+        det[:, :4] = ops.scale_boxes(image.shape[:2], det[:, :4], (h, w))
+        det[:, [0, 2]] /= w
+        det[:, [1, 3]] /= h
+        return [Box(*row) for row in det[:, :5].cpu().tolist()]

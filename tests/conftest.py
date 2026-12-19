@@ -8,7 +8,8 @@ import pytest
 # bản test đã viết theo — nhánh chính Gemma vLLM, mọi việc qua nhánh phụ, không dự phòng. Đặt TRƯỚC `import config`
 # (biến môi trường thắng `.env`). Test cần cấu hình khác tự monkeypatch.
 for _key, _value in (("LLM_PROVIDER", "vllm"), ("LLM_ALT_PROVIDER", ""), ("LLM_ROUTE", "*=alt"),
-                     ("LLM_FALLBACK", "0"), ("LLM_ALT_FIRST_TOKEN_S", "0")):
+                     ("LLM_FALLBACK", "0"), ("LLM_ALT_FIRST_TOKEN_S", "0"),
+                     ("CAMERA_ROTATE", "0")):  # ảnh test là byte giả / cảnh vẽ: không nạp model nhận chiều
     os.environ[_key] = _value
 
 import config  # noqa: E402
@@ -70,6 +71,7 @@ def legacy_joins(monkeypatch, request):
 def no_v2_network_warm(monkeypatch):
     """`with TestClient(app)` chạy startup: không để nó bắt tay tới Clef/Gemma thật."""
     monkeypatch.setattr(config, "V2_WARM", False)
+    monkeypatch.setattr(config, "HAZARD_LABEL", False)  # .env thật bật: test không được gửi khung hình ra Gemma
 
 
 TEST_DEVICE_TOKEN = "test-device-token"

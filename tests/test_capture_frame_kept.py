@@ -53,14 +53,3 @@ def test_small_live_frame_does_not_overwrite_big_capture():
 def test_without_pending_capture_fps_cap_still_applies():
     kept = _run([_frame(320), _frame(640)], want_width=0)
     assert ocr_live._jpeg_size(kept)[0] == 320  # khung thứ hai tới sát bị bỏ như cũ
-
-
-def test_wait_frame_clears_expectation():
-    async def go():
-        box = ocr_live._Mailbox()
-        session = LiveSession("tok", "t", "ocr")
-        box.closed = True
-        assert await ocr_live._wait_frame(box, session, 720, 1.0) is None
-        return box.want_width
-
-    assert asyncio.run(go()) == 0

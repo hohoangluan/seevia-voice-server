@@ -44,7 +44,7 @@ Report: `reports/HAZARD.md`. Run: `run_hazard.sh`. Baseline cần chép: YOLO-OD
 
 ## Gói L — LLM nhìn ảnh (C2a VinText, C2b SROIE, C2c ViTextVQA, C4 VizWiz-VQA)
 
-Code VH: `lanes/ocr_live.py` (`read_image`, `spoken`, `_prompt`), `models/ocr/prompts.py`, `docs/ARCHITECTURE_OCR.md` (3 chế độ: tìm đường production của chế độ **"hỏi về chữ"** — grep; nếu không có hàm riêng thì dùng `llm.stream_chat` với `prompts._COMMON` + câu hỏi, cùng tham số `read_image`, và ghi rõ), `lanes/general.py` (`messages`, `answer`, `short_first_sentence`), `models/llm/client.py`.
+Code VH: `lanes/ocr_live.py` (`read_image`, `spoken`, `_prompt`), `models/ocr/prompts.py`, `docs/reference/OCR_ARCHITECTURE.md` (3 chế độ: tìm đường production của chế độ **"hỏi về chữ"** — grep; nếu không có hàm riêng thì dùng `llm.stream_chat` với `prompts._COMMON` + câu hỏi, cùng tham số `read_image`, và ghi rõ), `lanes/general.py` (`messages`, `answer`, `short_first_sentence`), `models/llm/client.py`.
 LLM xa (`llm.uit.edu.vn`, Gemma 4 26B), đã kiểm chạy (TTFT ~0,16 s văn bản). **Gọi tuần tự** (không song song). Lỗi mạng: thử lại 2 lần, ghi `error` vào per_sample, không dừng cả lượt. Cache đầu ra theo id mẫu (`results/<task>/cache.jsonl`) để chạy lại/chấm lại không gọi lại LLM.
 Độ trễ mỗi mẫu: `ttft_ms` (mảnh đầu tiên ra khỏi `spoken()`/`answer()` = lúc TTS có thể bắt đầu) và `total_ms`.
 

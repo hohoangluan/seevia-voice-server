@@ -12,7 +12,7 @@ Bàn đo gồm:
 - `cmd`: câu gold dev/test + câu lệnh bổ sung (tools/stt_bench_texts.py), 3 giọng mỗi câu,
   bản sạch (TTS + đệm im lặng) và bản nhiễu (SNR10 + ADPCM, như đường kính -> server);
 - `vietmed`: giọng THẬT, mẫu phân tầng 168 clip từ tập test VietMed (dựng lại theo mô tả
-  docs/EXTERNAL_VALIDATION_DATASETS.md vì bộ gốc không còn trên đĩa), dùng đo WER và việc
+  docs/benchmarks/EXTERNAL_VALIDATION_DATASETS.md vì bộ gốc không còn trên đĩa), dùng đo WER và việc
   hotword có chèn từ lệnh vào lời nói thường hay không.
 """
 

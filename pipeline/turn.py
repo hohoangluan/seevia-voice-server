@@ -24,7 +24,7 @@ from pipeline import conversation, device_ctx, final_router, metrics, pending_ac
 from pipeline.final_router import Speculation, TurnContext
 from pipeline.intent_early import Decision
 from pipeline.image_buffer import image_buffer
-from pipeline.intent_early import EarlyIntent, LANE, is_location_question, is_ride_request, keyword_rule
+from pipeline.intent_early import EarlyIntent, LANE, is_location_question, is_ride_request, is_scene_request, keyword_rule
 from pipeline.prewarm import Prewarmer
 from pipeline.reply import Reply
 from pipeline.stt_stream import StreamingTranscriber
@@ -157,7 +157,8 @@ def _speculate(ctx: TurnContext, early: EarlyIntent, text: str) -> None:
     if ((ctx.sim_ringing and ctx.sim_ringing() and phone.ringing_intent(text))
             or is_location_question(text) or is_ride_request(text) or clock_answer(text)):
         return
-    guess = early.guess or keyword_rule(text)
+    # Bản ghi cuối đã đủ câu yêu cầu tả cảnh. Không dùng dự đoán cũ từ câu chưa đủ.
+    guess = ("space", "read") if is_scene_request(text) else early.guess or keyword_rule(text)
     if not config.SPECULATIVE_FINAL or guess is None:
         return
     intent, mode = guess
@@ -167,16 +168,15 @@ def _speculate(ctx: TurnContext, early: EarlyIntent, text: str) -> None:
         return  # lượt thật mới có tool tra cứu hoặc ảnh mới nhất của phiên nav
     loop = asyncio.get_running_loop()
     if LANE.get(intent) == "A" and not (intent == "ocr" and mode == "reread"):
-        image = None
+        entry = None
         if intent in general.VISION_INTENTS:
             entry = image_buffer.get(ctx.device, ctx.turn_id)
             if entry is None or not entry.prepared():
                 return
-            image = entry.llm_jpeg()  # đã thu nhỏ sẵn lúc ảnh vào, không chặn loop
-        ctx.spec_history = conversation.context_for(intent, 0.0, ctx.context_turns)
-        ctx.spec_answer = Speculation(
-            (intent, text), general.answer(intent, text, image, history=ctx.spec_history),
-        )
+        ctx.spec_history = final_router.answer_history(ctx, intent, text, 0.0)
+        pieces = (general.answer_frame(entry, intent, text, ctx.spec_history) if entry is not None
+                  else general.answer(intent, text, None, history=ctx.spec_history))
+        ctx.spec_answer = Speculation((intent, text), pieces, source=entry)
     elif intent in phone.SLOT:
         ctx.spec_params = ((intent, text), loop.create_task(phone.extract(intent, text)))
 
@@ -243,13 +243,18 @@ async def run(
         stop.set()
         await partials
 
+        # Bấm nút 3 lần (live/sos_taps.py): không chờ STT hay bộ phân loại.
+        sos = (glasses or {}).get("sos")
+        if sos == "now" and ef is not None and ef.task is not None:
+            ef.task.cancel()
+
         ring_text_ready = (
             sim_ringing is not None and sim_ringing() and ef is not None
             and ef.key == transcriber.span_key() and phone.ringing_intent(ef.text)
         )
         if ring_text_ready and ef.task is not None and not ef.task.done():
             ef.task.cancel()  # có bản STT rồi, không đợi Decision đang gọi dở
-        elif ef is not None and ef.task is not None:
+        elif ef is not None and ef.task is not None and sos != "now":
             try:
                 await ef.task  # chốt sớm đang dở thì chờ nốt, rẻ hơn làm lại
             except Exception:
@@ -261,7 +266,10 @@ async def run(
         if audit is not None:
             audit.event("vad", span=transcriber.span_key() if segmenter is not None else None, level_dbfs=level)
 
-        if not transcriber.has_speech:
+        if sos == "now":
+            text, decision = "", Decision("emergency_call", source="button")
+            t_final = t_intent = time.monotonic()
+        elif not transcriber.has_speech:
             # VAD không thấy tiếng. Im thật -> no_speech ngay; có âm (VAD bỏ sót lời méo qua loa/mic) -> giải cả đoạn,
             # chỉ nhận khi đủ tin cậy. Nhả nút nhanh để dừng thì không đoán chữ từ ồn.
             text = ""
@@ -316,7 +324,14 @@ async def run(
         if audit is not None:
             audit.event("stt_final", text=text)
         reply = None
-        if button_stop and not transcriber.rejected_audio and not text.strip():
+        if sos == "silent" and decision.source == "no_speech":
+            sos, decision = "now", Decision("emergency_call", source="button")
+        elif sos == "silent":
+            glasses.pop("sos", None)  # lượt này có lời: không còn là khẩn cấp
+        elif sos == "cancelled" and decision.source == "no_speech":
+            # Lần bấm này vừa huỷ cuộc gọi khẩn cấp: nói rõ, không dùng nó để dừng thêm việc khác.
+            reply = Reply(speech=[final_router.EMERGENCY_CANCELLED], intent="chat", lane="A", counted=False)
+        if reply is None and sos != "now" and button_stop and not transcriber.rejected_audio and not text.strip():
             reply = _bypass(device, device_state)
             if reply is not None:
                 decision = Decision(reply.intent, source="bypass")
@@ -331,10 +346,15 @@ async def run(
         llm_usage.bind_attempt(attempt_id)
         ctx.capture = conversation.Capture(book, text)
         ctx.song_confidence = getattr(transcriber, "song_confidence", None)
+        ctx.span_confidence = getattr(transcriber, "span_confidence", None)
         if reply is None:
             token = conversation.current_capture.set(ctx.capture)
             try:
-                reply = await final_router.route(ctx, decision, text)
+                if sos == "now":
+                    logger.info("v2 turn %s: bấm nút 3 lần -> gọi người thân khẩn cấp", turn_id)
+                    reply = await final_router.emergency_by_button(ctx)
+                else:
+                    reply = await final_router.route(ctx, decision, text)
             finally:
                 conversation.current_capture.reset(token)
         t_route = time.monotonic()

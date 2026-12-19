@@ -46,7 +46,7 @@ def test_unsure_music_command_plays_after_readback(ctx, backend, confidence):
 def test_navigation_starts_after_readback(ctx):
     reply = run(ctx, "nav_start", {"destination": "chợ Bến Thành"}, confidence=1.0)
     assert not reply.reprompt
-    assert list(reply.speech) == ["Chỉ đường đi bộ tới chợ Bến Thành."]
+    assert list(reply.speech) == ["Điểm đến là chợ Bến Thành. Nếu sai, bấm nút để huỷ."]
 
 
 def test_music_wait_is_short_and_progress_claims_nothing():
@@ -62,7 +62,7 @@ def run_text(ctx, intent, text, params, confidence=0.94):
 def test_emergency_calls_without_question(ctx):
     for text in ("Cấp cứu gọi người thân giúp tôi", "Tôi không thở được, cấp cứu"):
         reply = run_text(ctx, "emergency_call", text, {})
-        assert list(reply.speech) == ["Đang gọi người thân khẩn cấp, bấm nút để huỷ."], text
+        assert list(reply.speech) == ["Đang gọi người thân khẩn cấp.\nBấm nút để huỷ.\n"], text
 
 
 @pytest.mark.parametrize("text", ["Đừng gọi cấp cứu", "Không cần cấp cứu đâu", "Nếu cấp cứu thì kính làm gì",

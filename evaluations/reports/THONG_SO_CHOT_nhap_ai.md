@@ -81,5 +81,5 @@ Giá trị là mặc định thật được đọc từ `vh-chot/config.py`; bi
 - Máy dùng chung, tải trung bình khoảng 10 trong ghi chú lượt chốt. C6 ghi `loadavg_end` = 14,06 / 11,74 / 10,82; tải thay đổi trong khi chạy nên độ trễ là số đo tại máy lúc đó.
 - Lượt 1 có cache cũ đã loại khỏi phần so sánh: `results/chot/lan1_cache_cu/`.
 - C3 có thêm phép thử 3 khung trong `results/money_vnd/20261021-1741_multi_test.json`, nhưng đó là tham chiếu B3 của v1, không phải dòng 1 khung τ=0,999 trong bảng. Lượt trễ ghép đôi cũ/v2: `20261021-1742_turn_latency_n60.json`; lần chạy thứ hai trên `vh-chot` commit `706e08f`: `20261021-1750_turn_latency_n60.json`.
-- C3 luồng đọc lại có số offline trong `docs/superpowers/specs/2026-10-21-doc-tien-3-khung-design.md` §2: sai 2,7%, đúng 65,8%, từ chối 31,5%. Đây là số từ spec được brief chỉ định, không phải số của bảng JSON 1 khung.
+- C3 luồng đọc lại có số offline trong `docs/design/specs/2026-10-21-doc-tien-3-khung-design.md` §2: sai 2,7%, đúng 65,8%, từ chối 31,5%. Đây là số từ spec được brief chỉ định, không phải số của bảng JSON 1 khung.
 - C4 có đánh giá mù Codex tại `reports/VQA_ASK_CHOT.md`; độ trễ A/B nằm ở `results/vqa_vizwiz/20261021-1747_latency_ab.json`. Bảng độ trễ chính phía trên dùng tổng hợp `general_ask.json`.

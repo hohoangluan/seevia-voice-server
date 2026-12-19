@@ -1,5 +1,7 @@
 """Câu "tôi đang ở đâu": địa điểm có tên riêng gần nhất từ Goong, lỗi thì rơi về OSM."""
 
+import pytest
+
 from handlers import chat
 from services import goong, poi
 
@@ -129,3 +131,33 @@ def test_destination_without_key_or_on_error_uses_osm(monkeypatch):
 
     monkeypatch.setattr(goong._session, "get", fail)
     assert goong.find_destination("chợ", 10.8, 106.7) == osm
+
+
+@pytest.mark.parametrize("detail", [
+    {"name": "Chợ Cũ", "geometry": {"location": {"lat": 10.8, "lng": 106.7}}},
+    {"name": "Chợ Mới", "geometry": {"location": {"lat": 0, "lng": 0}}},
+    {"name": "Chợ Mới", "geometry": {"location": {"lat": 91, "lng": 106.7}}},
+    {"name": "Chợ Mới", "geometry": {"location": {"lat": 10.8, "lng": float("nan")}}},
+    {"name": "Chợ Mới", "geometry": {"location": {"lat": "10.8", "lng": None}}},
+])
+def test_direct_lookup_rejects_mismatched_or_unusable_detail(monkeypatch, detail):
+    _fake_places(monkeypatch, [("Chợ Mới", "Phường A", 30, 10.8, 106.7)])
+    get = goong._get
+    monkeypatch.setattr(goong, "_get", lambda url, **kw:
+                        {"result": detail} if url.endswith("detail") else get(url, **kw))
+    assert goong.find_destination("chợ mới", 10.8, 106.7) == ()
+
+
+def test_malformed_provider_response_still_allows_osm(monkeypatch):
+    osm = (poi.Place("Chợ Mới", 10.8, 106.7),)
+    monkeypatch.setattr(poi, "find_destination", lambda *_: osm)
+    monkeypatch.setattr(goong.config, "GOONG_API_KEY", "k")
+    monkeypatch.setattr(goong, "_get", lambda *a, **kw: [])
+    assert goong.find_destination("chợ mới", 10.8, 106.7) == osm
+    assert goong.nearby_place(10.8, 106.7) is None
+
+
+def test_nearby_skips_invalid_location_before_valid_one(monkeypatch):
+    bad = {**_RESULTS[2], "name": "Sai", "geometry": {"location": {"lat": float("nan"), "lng": 106.7}}}
+    _serve(monkeypatch, [bad, _RESULTS[2]])
+    assert goong.nearby_place(10.8, 106.7)[0] == "Quán Phở Đoàn"

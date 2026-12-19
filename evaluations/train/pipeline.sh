@@ -78,6 +78,7 @@ done
 bench_model() {
   local tag=$1 onnx=$2 cls=$3 g
   local envs=()
+  [ -z "$cls" ] && envs+=(HAZARD_MODEL_PROFILE=coco)
   [ -n "$onnx" ] && envs+=("HAZARD_MODEL_PATH=$onnx")
   [ -n "$cls" ] && envs+=("HAZARD_CLASSES_JSON=$cls")
   g=$(pick_gpu); say "đo $tag trên GPU $g"

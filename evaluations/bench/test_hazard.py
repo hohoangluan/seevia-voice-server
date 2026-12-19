@@ -11,6 +11,44 @@ from bench import hazard_logic as hl  # noqa: E402
 from bench import hazard_scenarios as hs  # noqa: E402
 
 
+def test_detector_uses_runtime_profile_and_class_mapping(monkeypatch):
+    class FakeOnnx:
+        provider = "CUDAExecutionProvider"
+
+        def __init__(self, path, size, *, obstacle=False):
+            self.obstacle = obstacle
+
+        def detect(self, _):
+            return []
+
+    monkeypatch.setattr(hd.hazard, "OnnxYolo", FakeOnnx)
+    builtin = hd.config.HAZARD_MODEL_PROFILE == "obstacle" and not hd.config.HAZARD_CLASSES_JSON
+    assert hd.load_detector(320).obstacle == builtin
+    if builtin or hd.config.HAZARD_CLASSES_JSON:
+        assert set(hd.MAPPED) == set(hd.OBSTACLE_CLASSES)
+        assert hd.VH_TO_OBS["pole"] == "pole"
+    else:
+        assert len(hd.MAPPED) == 9 and "pole" not in hd.VH_TO_OBS
+    assert hd.VH_TO_OBS["hydrant"] == "fire_hydrant"
+
+
+def test_rescore_retains_original_class_set(monkeypatch, tmp_path):
+    import json
+    import sys
+
+    for full in (True, False):
+        classes = sorted(set(hd._mapping(full).values()))
+        source = tmp_path / "original.json"
+        source.write_text(json.dumps({"meta": {"config": {"mapped_classes": classes}}, "imgsz": {}}))
+        with monkeypatch.context() as patch:
+            patch.setattr(hd, "MAPPED", [])
+            patch.setattr(hd, "VH_TO_OBS", {})
+            patch.setattr(sys, "argv", ["hazard_detect", "--rescore", str(source), "--out", str(tmp_path)])
+            hd.main()
+            assert hd.MAPPED == classes
+            assert ("pole" in hd.VH_TO_OBS) == full
+
+
 def test_source_and_group():
     assert hd.source_of("000000000307.jpg") == "coco" and hd.group_of("000000000307.jpg") == "coco"
     assert hd.source_of("000123.jpg") == "voc" and hd.group_of("000123.jpg") == "non_coco"
@@ -133,8 +171,15 @@ def test_sudden_t_visible():
             for s in range(25):
                 sc = hs.generate(t, s, split)
                 assert sc.group == "sudden" and sc.positive, (t, s, split)
-                assert sc.t_visible_frame is not None and sc.t_visible_frame <= sc.t_danger_frame
-                assert sc.times[sc.t_danger_frame] - sc.times[sc.t_visible_frame] <= 2.5, (t, s, split)
+                # Có thể mất toàn bộ khung của vật chính trước mốc. Không lấy xe che khuất làm mốc thấy người.
+                target = "person" if t.startswith("sudden_person") else "motorbike"
+                first = next((k for k, frame in enumerate(sc.frames) if any(d.kind == target for d in frame)), None)
+                assert first == sc.t_visible_frame, (t, s, split)
+                if first is None or first >= sc.t_danger_frame:
+                    result = hl.score(hl.simulate(sc, hl.DeadPipeline))
+                    assert result["impossible"] == 1 and result["timely"] == 0
+                else:
+                    assert 0 < sc.times[sc.t_danger_frame] - sc.times[first] <= 2.5, (t, s, split)
 
 
 def test_safe_labels_hold():
@@ -159,7 +204,8 @@ def test_times_monotonic():
             assert len(sc.times) == len(sc.ego) == len(sc.frames) == len(sc.Z) == len(sc.X)
             assert all(b > a for a, b in zip(sc.times, sc.times[1:])), (t, split)
     dts = np.diff(hs.generate("same_dir_person", 0, "test").times)
-    assert dts.min() >= 0.10 - 1e-9 and dts.std() > 0.01          # test: dt jitter + khung rớt
+    # Bộ sinh trong VH luôn sử dụng 8 hình/giây.
+    assert dts.min() >= 0.10 - 1e-9 and dts.std() > 0.01
     assert np.allclose(np.diff(hs.generate("same_dir_person", 0, "dev").times), hs.DT)
 
 
@@ -193,6 +239,42 @@ def test_sudden_timely_definition():
     # loại impossible ra khỏi mẫu số của summarize
     recs = [_fake(14, 10, [(11, 3)]), _fake(10, 10, [])]
     assert hl.summarize(recs)["overall"]["n_positive"] == 1 and hl.summarize(recs)["overall"]["n_impossible"] == 1
+
+
+def test_sudden_pre_reveal_does_not_count_or_hide_later_beeps():
+    # Bản ghi cũ chưa lưu tên lớp.
+    assert hl.score(_fake(20, 10, [(9, 3)]))["miss"] == 1
+    s = hl.score(_fake(20, 10, [(9, 3), (10, 1), (12, 2)]))
+    assert s["timely"] == 1 and s["miss"] == 0
+    assert abs(s["reveal_delay_s"] - 2 * hs.DT) < 1e-9
+    assert abs(s["lead_s"] - 8 * hs.DT) < 1e-9
+    assert hl.score(_fake(20, 10, [(9, 3), (13, 2)]))["timely"] == 0
+    assert hl.score(_fake(20, 10, [(9, 3), (20, 3)]))["miss"] == 1
+
+
+def test_sudden_only_counts_the_target_after_reveal():
+    r = _fake(18, 10, [(9, 3), (10, 3), (12, 2)])
+    r.update(type="sudden_person_behind_car+gait", beep_kind=["car", "car", "person"],
+             beep_x=[-1, -1, 0], beep_dir=["right", "right", "center"])
+    s = hl.score(r)
+    assert s["timely"] == 1 and s["dir_correct"] == 1 and s["n_sent"] == 3
+    assert abs(s["reveal_delay_s"] - 2 * hs.DT) < 1e-9
+    r["beep_kind"][-1] = "car"
+    assert hl.score(r)["miss"] == 1
+
+
+def test_sudden_no_opportunity_excluded():
+    for tv in (None, 10, 11):
+        s = hl.score(_fake(10, tv, [(8, 2)]))
+        assert s["impossible"] == 1 and s["miss"] == 1 and s["timely"] == 0
+        assert s["lead_s"] is None and s["reveal_delay_s"] is None
+
+
+def test_sudden_simulation_records_emitted_class():
+    scene = hs.generate("sudden_person_behind_car", 0, "test")
+    r = hl.simulate(scene, hl.AlwaysCriticalPipeline)
+    assert r["beeps"] and r["beep_kind"] == ["x"] * len(r["beeps"])
+    assert hl.score(r)["miss"] == 1
 
 
 def _st(timely, fa, sb=0.1, p90=100.0, delay=100.0, by=None):
@@ -337,7 +419,7 @@ def test_tail_metric_fake_records():
     assert hl.score(rec(10, [(8, 3)]))["tail_after_clear_s"] == 0.0           # bíp cuối trước t_clear
     assert "tail_after_clear_s" not in hl.score(rec(10, []))                  # không bíp: không tính
     assert "tail_after_clear_s" not in hl.score(rec(None, [(8, 3)]))          # không có t_clear: không tính
-    recs = [rec(10, [(10 + k, 2)]) for k in (0, 4, 8, 12, 16)]                # đuôi 0; 0,5; 1,0; 1,5; 2,0 s
+    recs = [dict(rec(10, [(10 + k, 2)]), times=[i / 8 for i in range(40)]) for k in (0, 4, 8, 12, 16)]                # đuôi 0; 0,5; 1,0; 1,5; 2,0 s
     tb = hl.tail_block([hl.score(r) for r in recs])
     assert abs(tb["p50"] - 1.0) < 1e-9 and abs(tb["pct_over_1s"] - 0.4) < 1e-9 and tb["n"] == 5
     st = __import__("bench.hazard_grid", fromlist=["x"]).config_stats([dict(r, _us=[1.0]) for r in recs])

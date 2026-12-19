@@ -11,7 +11,7 @@ from pathlib import Path
 
 import config
 from handlers import chat
-from lanes import general, ocr_live, phone
+from lanes import general, ocr_live
 from models import clef, llm
 from models.clef import client
 from pipeline import device_ctx, final_router, intent_early

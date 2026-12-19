@@ -22,6 +22,7 @@ from websockets.asyncio.client import connect
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, ".."))
 from pipeline import adpcm  # noqa: E402
+from live.protocol import FRAME_URGENT_AUDIO  # noqa: E402
 
 FAKE_PORT, WEB_PORT = 18777, 18780
 
@@ -52,7 +53,10 @@ async def drain(ws, seconds, got, send_live=None):
         except asyncio.TimeoutError:
             continue
         if isinstance(msg, bytes):
-            got.setdefault("audio", bytearray()).extend(msg[1:])
+            if msg[0] == FRAME_URGENT_AUDIO:
+                got.setdefault("urgent", []).append(msg[1:])
+            else:
+                got.setdefault("audio", bytearray()).extend(msg[1:])
         else:
             f = json.loads(msg)
             got.setdefault(f["t"], []).append(f)
@@ -102,7 +106,9 @@ def check_observer(got):
         want = ("bin", b"\x04" + jpeg(*size))
         assert any(got[i - 1] == want for i in idx if i), f"{t} không đi sau đúng khung JPEG đã tính"
     hazard_frames = [i for i, (kind, frame) in enumerate(got) if kind == "json" and frame["t"] == "det" and frame["sent"]]
-    assert hazard_frames and all(kinds[i - 2] == "hazard" for i in hazard_frames), "hazard phải tới trước JPEG + det"
+    assert hazard_frames, "thiếu det của cảnh báo"
+    for i in hazard_frames:  # cảnh báo luôn là clip âm thanh, không còn JSON hazard
+        assert got[i - 2][0] == "bin" and got[i - 2][1][0] == FRAME_URGENT_AUDIO
     assert kinds.count("glasses") >= 2 and got[-1][1].get("online") is False, "thiếu khung kính ngắt"
 
 
@@ -121,7 +127,7 @@ async def main():
         await asyncio.sleep(0.3)
         async with connect(f"ws://127.0.0.1:{WEB_PORT}/api/v2/session", max_size=2_100_000) as ws:
             await ws.send(json.dumps({"t": "hello", "device": "demo-web", "token": "", "debug": True,
-                                      "cue_version": 0, "accept": "ima_adpcm"}))
+                                      "cue_version": 0, "accept": "ima_adpcm", "urgent_audio": True}))
             ok = json.loads(await ws.recv())
             assert ok["t"] == "hello_ok" and ok["debug"] is True, ok
             mode0 = json.loads(await ws.recv())
@@ -160,7 +166,10 @@ async def main():
             assert any(f["boxes"] and 0 <= f["boxes"][0]["box"][0] <= 1 for f in dets)
             sent = [f for f in dets if f["sent"]]
             assert sent and sent[0]["hazard"]["kind"] == "car" and sent[0]["hazard"]["level"] >= 2, "không có det sent"
-            assert g["hazard"], "không có khung hazard"
+            assert "hazard" not in g and len(g["urgent"]) == len(sent)
+            for clip in g["urgent"]:
+                assert len(clip) % adpcm.BLOCK_ALIGN == 0
+                assert np.any(adpcm.decode_blocks(clip))
 
             # lượt 4-5: gọi điện có xác nhận (pending) rồi kết quả result-*
             g = await turn(ws, "t4")

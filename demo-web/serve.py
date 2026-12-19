@@ -21,7 +21,7 @@ chỉ chuyển byte hai chiều sau cái bắt tay `Upgrade: websocket`.
 Chỉ dùng thư viện chuẩn: máy trình bày không cần cài thêm gì.
 
     python demo-web/serve.py                       # server kính ở 127.0.0.1:8000
-    python demo-web/serve.py --upstream http://192.168.1.20:8000
+    python demo-web/serve.py --upstream http://<host>:8000
 
 Client là máy khác (laptop BGK) thì chạy trên máy đặt server:
 

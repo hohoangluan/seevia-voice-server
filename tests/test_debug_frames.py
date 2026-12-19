@@ -7,7 +7,7 @@ import time
 from fastapi.testclient import TestClient
 
 from app import app
-from live import hazard
+from live import hazard, hazard_audio, protocol
 from tests.test_v2_api import _jpeg, _gemma, world  # noqa: F401 (fixture)
 from tests.test_v2_session import _chat, _hello_debug, _send_turn, _hello
 
@@ -84,7 +84,8 @@ def test_debug_turn_emits_mode_trace_say(world):  # noqa: F811
     assert "mode" in kinds[kinds.index("reply_end"):]  # device_state có thể đổi sau lượt
 
 
-def test_debug_nav_frame_has_boxes_and_sent(world, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("urgent", [True, False])
+def test_debug_nav_frame_has_boxes_and_sent(world, monkeypatch, urgent):  # noqa: F811
     class FakeYolo:
         def detect(self, bgr):
             return [hazard.Detection("motorbike", "vehicle", 0.9, (0.35, 0.2, 0.75, 0.95))]
@@ -94,7 +95,7 @@ def test_debug_nav_frame_has_boxes_and_sent(world, monkeypatch):  # noqa: F811
     rec.text = "BẬT CẢNH BÁO VẬT CẢN"
     labels["bật cảnh báo vật cản"] = _gemma("alert_on")
     with client.websocket_connect("/v2/session") as ws:
-        _hello_debug(ws, device="dbg-nav")
+        _hello(ws, device="dbg-nav", debug=True, **({"urgent_audio": True} if urgent else {}))
         ws.receive_text(), ws.receive_text()  # hello_ok + mode
         _send_turn(ws, "N")
         frames = _frames_until_end(ws, "N")
@@ -103,12 +104,17 @@ def test_debug_nav_frame_has_boxes_and_sent(world, monkeypatch):  # noqa: F811
         modes = [f for f in frames if f["t"] == "mode"]
         ws.send_bytes(bytes([4]) + _jpeg(320, 240, background=128))
         det, deadline = None, time.monotonic() + 10
+        audio, hazards = [], []
         while det is None and time.monotonic() < deadline:
             msg = ws.receive()
+            if msg.get("bytes"):
+                audio.append(msg["bytes"])
             if msg.get("text"):
                 frame = json.loads(msg["text"])
                 if frame["t"] == "mode":
                     modes.append(frame)
+                if frame["t"] == "hazard":
+                    hazards.append(frame)
                 if frame["t"] == "det":
                     det = frame
     assert any(m["obstacle"] for m in modes)  # live nav bật -> khung mode báo obstacle
@@ -116,40 +122,25 @@ def test_debug_nav_frame_has_boxes_and_sent(world, monkeypatch):  # noqa: F811
     box = det["boxes"][0]
     assert box["kind"] == "motorbike" and box["level"] == 3 and box["box"] == [0.35, 0.2, 0.75, 0.95]
     assert det["hazard"] == {"level": 3, "dir": "center", "kind": "motorbike"} and det["sent"] is True
+    pack = protocol.urgent_audio if urgent else protocol.audio
+    assert audio == [pack(hazard_audio.clip(3, "center", "motorbike"))] and not hazards
 
 
-def test_ocr_live_debug_frame_has_pixel_boxes(monkeypatch):
+def test_ocr_debug_frame_has_pixel_boxes_for_the_selected_jpeg(monkeypatch):
     import asyncio
 
-    from lanes import ocr_live
+    import config
     from live import text_align
-    from live.session import LiveSession
-    from tests.test_v2_units import _FakeNavWS
+    from tests.test_anh_ocr import BurstRig, _plan
 
-    monkeypatch.setattr(text_align, "detector", lambda: text_align.MorphDetector())
-    seen = []
-
-    class Ws(_FakeNavWS):
-        debug = staticmethod(seen.append)
-
-    async def go():
-        ws, session = Ws(), LiveSession("tok", "dev", "ocr", {"mode": "read"})
-        task = asyncio.create_task(ocr_live.run(ws, session))
-        await ws.inbox.put({"type": "websocket.receive", "bytes": bytes([1]) + _jpeg(640, 480, text_lines=True)})
-        for _ in range(300):
-            if seen:
-                break
-            await asyncio.sleep(0.01)
-        session.closed.set()
-        await ws.inbox.put({"type": "websocket.disconnect", "code": 1000})
-        await asyncio.gather(task, return_exceptions=True)
-
-    asyncio.run(go())
-    frame = seen[0]
-    assert frame["t"] == "ocr" and (frame["w"], frame["h"]) == (640, 480)
-    assert frame["boxes"] and all(0 <= b[0] < b[2] <= 640 and 0 <= b[1] < b[3] <= 480 for b in frame["boxes"])
-    assert frame["phase"] == "align" and frame["target"] == text_align.target_region(640, 480)
-    assert frame["capture"] is False and (frame["cue"] is None or isinstance(frame["cue"], str))
+    rig = BurstRig(monkeypatch)
+    jpeg = _jpeg(2048, 1536, text_lines=True)
+    monkeypatch.setattr(text_align, "plan_jpeg", lambda _: _plan(score=config.OCR_SHARP_GOOD))
+    asyncio.run(rig.run(jpeg))
+    frame = rig.debug[0]
+    assert frame["t"] == "ocr" and (frame["w"], frame["h"]) == (2048, 1536)
+    assert frame["boxes"] == [[205, 256, 1280, 410]]
+    assert frame["phase"] == "captured" and frame["capture"] is True
 
 
 def test_pending_question_reports_what_the_next_turn_answers():

@@ -1,4 +1,4 @@
-"""Làn C — Navigation Realtime (§11): JPEG -> hazard model -> luật mức -> JSON.
+"""Làn C — Navigation Realtime (§11): JPEG -> hazard model -> luật mức -> cảnh báo.
 
 Đường nóng nhất của hệ thống (mục tiêu khung -> bíp <= 300 ms), nên:
 - chỉ xử lý khung MỚI NHẤT (`_Mailbox`), khung cũ bị đè chứ không xếp hàng;
@@ -23,8 +23,9 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 
 import config
 from lanes.ocr_live import _Mailbox, receive_frames
-from live import ego_motion, hazard, protocol
+from live import ego_motion, hazard, hazard_audio, hazard_label, protocol
 from live.session import LiveSession, OutboxLine, sessions
+from live.ws_adapter import LiveSocket
 from pipeline import image_quality, speech, usage_sessions
 
 logger = logging.getLogger("blind_assist")
@@ -41,22 +42,46 @@ def _decode(jpeg: bytes) -> np.ndarray | None:
     return cv2.imdecode(np.frombuffer(jpeg, dtype=np.uint8), cv2.IMREAD_COLOR)
 
 
+def _ego_meter() -> ego_motion.EgoMeter | ego_motion.AreaEgoMeter | None:
+    if config.HAZARD_LOGIC == "predict":
+        return ego_motion.EgoMeter()
+    if config.HAZARD_LOGIC == "area" and config.HAZARD_AREA_V2 and config.HAZARD_EARLY_WARNING == "adaptive":
+        return ego_motion.AreaEgoMeter()
+    return None
+
+
 def process_frame(
     det, tracker: hazard.HazardTracker, jpeg: bytes, t: float | None = None,
-    meter: "ego_motion.EgoMeter | None" = None,
+    meter: ego_motion.EgoMeter | ego_motion.AreaEgoMeter | None = None,
 ) -> tuple[hazard.Hazard, list[hazard.Detection], tuple[int, int]]:
     """-> (hazard, detections của khung, (rộng, cao) ảnh đã giải mã); hazard.levels là mức từng detection.
 
-    `t` = mốc thời gian lúc nhận khung (cho Kalman của predict), `meter` = đo chuyển động đầu (chỉ khi predict).
+    `t` là mốc nhận khung. Mỗi phiên giữ một bộ đo chuyển động riêng.
     """
     bgr = _decode(jpeg)
     if bgr is None:
+        if isinstance(meter, ego_motion.AreaEgoMeter):
+            meter.reset()
         return hazard.Hazard(0, image_rejection=image_quality.SCENE_UNCLEAR), [], (0, 0)
     size = (bgr.shape[1], bgr.shape[0])
     # Khung mờ/tối vẫn chạy YOLO và luật cảnh báo: bỏ khung làm tụt recall vật cản (Obstacle-Dataset 76,7 % -> 75,5 %)
     # mà không bớt bíp nào trong replay 11/12. Cổng chỉ dùng để báo "đang không nhìn rõ".
-    reason = image_quality.scene_reject_reason(cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY))
-    ego = meter.measure(bgr) if meter is not None else None
+    gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+    reason = image_quality.scene_reject_reason(gray)
+    if isinstance(meter, ego_motion.AreaEgoMeter):
+        if reason is not None:
+            meter.reset()
+            ego = ego_motion.Ego(0.0, 0.0, False)
+        else:
+            try:
+                ego = meter.measure(gray, t)
+            except cv2.error:
+                # Đo nền là tín hiệu bổ sung, lỗi không được ngắt cảnh báo.
+                meter.reset()
+                ego = ego_motion.Ego(0.0, 0.0, False)
+                logger.warning("Không đo được chuyển động nền ở khung này")
+    else:
+        ego = meter.measure(bgr) if meter is not None else None
     detections = det.detect(bgr)
     result = tracker.assess(detections, t, ego)
     result.image_rejection = reason
@@ -66,10 +91,13 @@ def process_frame(
 def _det_frame(result: hazard.Hazard, detections: list[hazard.Detection], size: tuple[int, int], sent: bool) -> dict:
     """Khung debug `det` cho trang demo: hộp chuẩn hoá 0..1 + mức từng hộp."""
     levels = result.levels or [0] * len(detections)
+    names = getattr(result, "names", None)
+    if names is None:
+        names = [d.kind for d in detections]
     return {
         "t": "det", "w": size[0], "h": size[1],
-        "boxes": [{"kind": d.kind, "score": round(d.score, 3), "box": [round(v, 4) for v in d.box], "level": lvl}
-                  for d, lvl in zip(detections, levels)],
+        "boxes": [{"kind": name, "score": round(d.score, 3), "box": [round(v, 4) for v in d.box], "level": lvl}
+                  for d, lvl, name in zip(detections, levels, names) if name is not None],
         "hazard": {"level": result.level, "dir": result.dir, "kind": result.kind} if result.level else None,
         "sent": sent,
     }
@@ -81,7 +109,7 @@ _VISIBILITY_NOTICE = "Cảnh báo đang không nhìn rõ phía trước."
 _VISIBILITY_AFTER_S = 3.0
 _VISIBILITY_REPEAT_S = 30.0
 _VISIBILITY_FRAME_GAP_S = 1.5
-NAV_AUTO_OFF = "Đã tự tắt chế độ di chuyển an toàn sau 30 phút."
+NAV_AUTO_OFF = "Đã tự tắt cảnh báo vật cản sau 30 phút."
 STATIC_SPEECH = (_VISIBILITY_NOTICE, NAV_AUTO_OFF)
 
 
@@ -90,11 +118,27 @@ class _Visibility:
         self._since: float | None = None
         self._last_frame = -float("inf")
         self._last_notice = -float("inf")
+        self._last_clear = -float("inf")
+
+    def no_frame(self, opened: float, now: float) -> OutboxLine | None:
+        """Socket còn mở nhưng camera chưa gửi ảnh hoặc đã ngừng gửi."""
+        if now - max(opened, self._last_frame) < _VISIBILITY_AFTER_S:
+            return None
+        if now - self._last_notice < _VISIBILITY_REPEAT_S:
+            return None
+        self._last_notice = now
+        last_clear = self._last_clear
+        return OutboxLine(
+            _VISIBILITY_NOTICE,
+            current=lambda: self._last_clear == last_clear,
+            expires_at=now + _VISIBILITY_REPEAT_S,
+        )
 
     def observe(self, rejected: bool, arrived: float) -> OutboxLine | None:
         gap = arrived - self._last_frame
         self._last_frame = arrived
         if not rejected:
+            self._last_clear = arrived
             self._since = None
             return None
         if self._since is None or gap > _VISIBILITY_FRAME_GAP_S:
@@ -150,7 +194,7 @@ async def _speak_outbox(ws: WebSocket, session: LiveSession, clock: _HazardClock
             await asyncio.sleep(0.05)
             continue
         # Trên `/v2/session`: một kênh audio có thứ tự — chờ câu trả lời/kết quả đang phát xong (khoá FIFO),
-        # rồi nói trọn câu. Khung JSON hazard không qua khoá nên vẫn tới ngay.
+        # rồi nói trọn câu. Cảnh báo không qua khoá nên vẫn tới ngay.
         async with getattr(ws, "audio_lock", None) or contextlib.nullcontext():
             if not clock.quiet():  # trong lúc chờ khoá có hazard mức >= 2
                 retry = text
@@ -173,6 +217,14 @@ async def _speak_outbox(ws: WebSocket, session: LiveSession, clock: _HazardClock
                         item.sent.set()
 
 
+async def _send_hazard(ws: WebSocket | LiveSocket, alert: hazard.Hazard) -> None:
+    if isinstance(ws, LiveSocket):
+        # Sự kiện nội bộ: /v2/session mở cửa sổ yên lặng rồi đổi thành clip âm thanh, không gửi JSON tới kính.
+        await ws.send_text(protocol.hazard(alert.level, alert.dir, alert.kind))
+    else:
+        await hazard_audio.send(ws, alert.level, alert.dir, alert.kind)
+
+
 async def run(ws: WebSocket, session: LiveSession) -> None:
     box = _Mailbox()
     receiver = asyncio.create_task(receive_frames(ws, box, session))
@@ -180,8 +232,11 @@ async def run(ws: WebSocket, session: LiveSession) -> None:
     talker = asyncio.create_task(_speak_outbox(ws, session, clock))
     debug = getattr(ws, "debug", None)  # chỉ có trên LiveSocket của phiên bật debug (demo)
     tracker, anti = hazard.make_tracker(), hazard.make_anti()
+    labels = hazard_label.make()
+    if labels is not None:
+        tracker.verify_labels = True
     visibility = _Visibility()
-    meter = ego_motion.EgoMeter() if config.HAZARD_LOGIC == "predict" else None
+    meter = _ego_meter()
     loop = asyncio.get_running_loop()
     slots = _slots.get(loop)
     if slots is None:
@@ -205,6 +260,9 @@ async def run(ws: WebSocket, session: LiveSession) -> None:
                 session.closed.set()
                 break
             if not await box.ready(0.5):
+                if not box.closed and not session.closed.is_set():
+                    if notice := visibility.no_frame(opened, time.monotonic()):
+                        session.outbox.put(notice)
                 continue
             started = time.perf_counter()
             # Chờ worker trước khi lấy JPEG để khung đến trong lúc chờ được ưu tiên.
@@ -212,6 +270,8 @@ async def run(ws: WebSocket, session: LiveSession) -> None:
                 frame = box.pop()
                 if frame is None or det is None or box.closed or session.closed.is_set():
                     continue
+                if labels is not None:
+                    tracker.label_wait_s = labels.hold_s(box.taken_at)
                 ctx = contextvars.copy_context()
                 result, detections, size = await loop.run_in_executor(
                     _FRAME_POOL, ctx.run, process_frame, det, tracker, frame, box.taken_at, meter)
@@ -221,17 +281,21 @@ async def run(ws: WebSocket, session: LiveSession) -> None:
             rejected = result.image_rejection is not None
             if notice := visibility.observe(rejected, box.taken_at):
                 session.outbox.put(notice)
-            if result.level >= _HIGH_LEVEL:
-                clock.mark()  # TRƯỚC khi gửi: audio outbox phải dừng ngay, hazard đi trước
             alert = anti.decide(result)
+            # Vật mới lộ ra có thể được xác nhận lúc chọn bíp dù mức diện tích còn thấp.
+            if result.level >= _HIGH_LEVEL or (alert is not None and alert.level >= _HIGH_LEVEL):
+                clock.mark()  # TRƯỚC khi gửi: audio outbox phải dừng ngay, hazard đi trước
             if alert is not None:
-                await ws.send_text(protocol.hazard(alert.level, alert.dir, alert.kind))
+                await _send_hazard(ws, alert)
                 logger.info("hazard level=%d dir=%s kind=%s", alert.level, alert.dir, alert.kind)
                 usage_sessions.alert_for(session.device, alert.level)  # chỉ cảnh báo đã phát (sau chống làm phiền)
             if debug is not None and size[0]:  # SAU hazard, không chờ gửi; JPEG hỏng (0x0) thì bỏ khung
                 if alert is not None:
                     alert.levels = result.levels
+                    alert.names = getattr(result, "names", None)
                 debug({**_det_frame(alert or result, detections, size, alert is not None), protocol.DEBUG_JPEG: frame})
+            if labels is not None:
+                labels.offer(frame, result, box.taken_at)
             frames += 1
             total_ms += (time.perf_counter() - started) * 1000
         # "Tắt cảnh báo": báo kính tắt camera live. Không xét `box.closed`: kính vẫn stream nên luồng nhận
@@ -243,6 +307,8 @@ async def run(ws: WebSocket, session: LiveSession) -> None:
     finally:
         receiver.cancel()
         talker.cancel()
+        if labels is not None:
+            await labels.close()
         sessions.release(session)
         if frames:
             logger.info("Nav live: %d khung, xử lý trung bình %.1f ms", frames, total_ms / frames)

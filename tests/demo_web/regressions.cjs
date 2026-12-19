@@ -287,6 +287,38 @@ test("U6/V2: hazard đứng riêng, det bổ sung ảnh và không bíp hai lầ
   assert.match(text(client, "hazard-status"), /Mức 3.*ô tô.*bên phải/);
 });
 
+test("Cảnh báo 0x05 cắt lời, thay clip cũ và đợi nhả nút", async () => {
+  const client = boot("client");
+  const audio = (kind) => client.run(`session.onBinary(Uint8Array.of(${kind}, ...new Uint8Array(256)))`);
+  client.json({ t: "reply", turn: "r1", audio: {} });
+  audio(2);
+  assert.equal(client.sounds.starts.length, 1);
+  audio(5);
+  assert.equal(client.sounds.stops, 1);
+  assert.equal(client.sounds.starts[1], client.now.ms / 1000);
+  audio(2); // Khối còn tới của câu vừa bị ngắt.
+  assert.equal(client.sounds.starts.length, 2);
+  audio(5);
+  assert.equal(client.sounds.stops, 2);
+  client.json({ t: "reply_end", turn: "r1" });
+  client.run("held = true");
+  audio(5);
+  audio(5);
+  assert.equal(client.sounds.starts.length, 3);
+  client.run("pressEnd()");
+  assert.equal(client.sounds.starts.length, 4);
+  await client.advance(100);
+  assert.deepEqual(client.sent.filter((f) => f.t === "played"), [{ t: "played", turn: "r1", aborted: true }]);
+
+  const observer = boot("app");
+  observer.run("session.onBinary(Uint8Array.of(5, ...new Uint8Array(256)))");
+  jpeg(observer, 4, "alert");
+  observer.json({ t: "det", sent: true, hazard: { level: 3, dir: "center", kind: "car" }, boxes: [] });
+  await observer.flush();
+  assert.equal(observer.$("hlog").children.length, 1);
+  assert.match(observer.$("hlog").querySelector("img").src, /alert/);
+});
+
 test("U7: cam, mode và end giữ vòng đời live cùng các cờ điện thoại", async () => {
   const b = boot("app");
   b.json({ t: "mode", obstacle: true, music: true, navigating: true });
@@ -630,4 +662,34 @@ test("Cue trong lượt hiện chữ tiếng Việt, tên lệnh điện thoại
   assert.doesNotMatch(b.$("timeline").textContent, /system_busy|no_speech|phone_pending/);
   b.json({ t: "trace", turn: "a", lane: "D", intent: "call_answer" });
   assert.match(b.$("ph-tasks").textContent, /Nghe máy/);
+});
+
+test("Camera cảnh báo thử VGA, giảm khi nghẽn và giữ cỡ ảnh OCR", async () => {
+  const b = boot("client");
+  b.json({ t: "hello_ok", session: "s" });
+  b.run('globalThis.navigator = { connection: {} }; media.cam = {}; $("video").videoWidth = 1280; $("video").videoHeight = 720');
+  const widths = [];
+  const make = b.document.createElement;
+  b.document.createElement = (tag) => {
+    const el = make(tag);
+    if (tag === "canvas") el.toBlob = (cb) => {
+      widths.push(el.width);
+      cb(new Blob([Buffer.alloc(12000)]));
+    };
+    return el;
+  };
+  const start = (mode) => b.json({ t: "cam", mode, size: "qvga", fps: 15, quality: 15 });
+  start("nav");
+  await b.run("liveTx.tick()");
+  await b.run("session.ws.bufferedAmount = 26000; liveTx.tick()");
+  await b.run("session.ws.bufferedAmount = 0; liveTx.tick()");
+  b.now.ms += 5100;
+  await b.run("liveTx.tick()");
+  start("ocr");
+  await b.run("liveTx.tick()");
+  b.run("navigator.connection.saveData = true");
+  start("nav");
+  await b.run("liveTx.tick()");
+  assert.deepEqual(widths, [640, 320, 640, 320, 320]);
+  assert.equal(b.sent.filter((f) => f.type === 4).length, 5);
 });

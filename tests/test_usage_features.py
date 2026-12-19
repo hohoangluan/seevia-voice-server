@@ -1,4 +1,4 @@
-"""Thống kê các chức năng còn lại (Task 13): tiền (`money_decided`/`money_uncertain`, chụp lại ghép tác vụ), chat
+"""Thống kê các chức năng còn lại (Task 13): tiền (`money_decided`/`money_uncertain`), chat
 (`needs_web_decided` + `needs_web:<chủ đề>`), tìm đồ/mô tả/hỏi ảnh ("không thấy" -> failed), nhạc, phủ intent, riêng tư.
 """
 
@@ -11,16 +11,15 @@ import pytest
 
 import config
 import schemas
-from handlers import read_money
 from lanes import general
 from pipeline import final_router, image_quality, intent_early, usage_turn
 from pipeline.intent_early import Decision
 from pipeline.reply import Reply
 from pipeline.usage_tasks import tracker
 from services import usage
-from tests.test_money_retry import _Box, _drive, _fast, _jpeg, _patch_read
+from tests.test_reading_quality import jpeg as _jpeg
 
-DEV = "dev-money"  # = thiết bị phiên live giả `_Box` của test_money_retry
+DEV = "dev-money"
 
 
 @pytest.fixture
@@ -56,7 +55,7 @@ class _Warmer:
 
 def _ctx(single_shot=True):
     async def image():
-        jpeg = _jpeg(sharp=True)
+        jpeg = _jpeg(800)
         return SimpleNamespace(jpeg=jpeg, llm_jpeg=lambda: jpeg)
 
     ctx = final_router.TurnContext(DEV, "usage-feature", _Warmer(), None)
@@ -82,13 +81,13 @@ async def _drain(speech):
     return list(speech)
 
 
-def _money(monkeypatch, label, prob, top=None, single_shot=True):
-    async def fake(messages):
-        return label, prob, top if top is not None else [(label, prob)]
+def _money(monkeypatch, answer):
+    async def generated(intent, text, image, **_):
+        assert intent == "money"
+        yield answer
 
-    monkeypatch.setattr(read_money, "choose_ranked", fake)
-    ctx = _ctx(single_shot)
-    return lambda: final_router._lane_b(ctx, Decision("money"), "đọc tiền")
+    monkeypatch.setattr(general, "answer", generated)
+    return lambda: final_router._lane_b(_ctx(), Decision("money"), "đọc tiền")
 
 
 def _finished(events, attempt_id):
@@ -98,74 +97,30 @@ def _finished(events, attempt_id):
 
 # ── tiền ─────────────────────────────────────────────────────────────────────────────────────
 
-def test_money_uncertain_signal_and_retake_merge(monkeypatch, events):
-    first, reply = _turn(_money(monkeypatch, "50 nghìn đồng", 0.9, [("50 nghìn đồng", 0.9), ("500 nghìn đồng", 0.05)]))
-    assert list(reply.speech) == [read_money.STEP_BACK]
-    assert _signals(events, first) == [("money_decided", ""), ("money_uncertain", "step_back")]
-    assert _finished(events, first)["status"] == "uncertain"
-    assert _of(events, "task_finished") == []  # câu hướng dẫn: tác vụ còn mở chờ chụp lại
-
-    second, _ = _turn(_money(monkeypatch, "50 nghìn đồng", 0.9999))
-    assert _signals(events, second) == [("money_decided", "")]
-    assert _finished(events, second)["status"] == "success"
-    (start1,) = _of(events, "attempt_started", attempt_id=first)
-    (start2,) = _of(events, "attempt_started", attempt_id=second)
-    assert start1["task_id"] == start2["task_id"]  # chụp lại = cùng tác vụ, hai lượt
-    (task,) = _of(events, "task_finished")
-    assert task["status"] == "success"
-
-
-def test_money_no_money_is_failed_and_model_error_is_technical(monkeypatch, events):
-    attempt, _ = _turn(_money(monkeypatch, "không có tiền", 0.9))
-    fin = _finished(events, attempt)
-    assert (fin["status"], fin["error_code"]) == ("failed", "NO_MONEY")
-    assert _signals(events, attempt) == [("money_decided", "")]
-
-    async def broken(messages):
-        raise RuntimeError("mất mạng")
-
-    monkeypatch.setattr(read_money, "choose_ranked", broken)
-    ctx = _ctx()
-    attempt, _ = _turn(lambda: final_router._lane_b(ctx, Decision("money"), "đọc tiền"))
-    fin = _finished(events, attempt)
-    assert (fin["status"], fin["error_code"]) == ("technical_error", "MODEL_ERROR")
-    assert _signals(events, attempt) == []  # không có kết quả nhận diện: không vào mẫu số tỷ lệ uncertain
-
-
-@pytest.mark.parametrize("retry_label,status", [("50 nghìn đồng", "success"), ("không rõ", "uncertain")])
-def test_money_retry_live_decides_attempt(monkeypatch, events, retry_label, status):
-    # Lượt có WS: đọc chưa chắc -> câu hướng dẫn + phiên live đọc lại; lượt chốt theo lần đọc lại.
-    attempt, reply = _turn(_money(monkeypatch, "50 nghìn đồng", 0.9, single_shot=False), consume=False)
-    assert reply.live == "ocr"
-    usage_turn.played(attempt, None, {})
-    assert _of(events, "attempt_finished", attempt_id=attempt) == []  # còn chờ phiên live
-
-    _fast(monkeypatch)
-    _patch_read(monkeypatch, label=retry_label, prob=0.9999)
-    box = _Box(monkeypatch)
-    box.session.params["usage_attempt"] = attempt
-    asyncio.run(_drive(box, [(0.4, _jpeg(sharp=True))]))
+@pytest.mark.parametrize("answer,status,signals", [
+    ("40 nghìn đồng. Hai tờ 10 nghìn, một tờ 20 nghìn.", "success", [("money_decided", "")]),
+    ("Chưa đọc được tờ nào, bạn đưa lại gần hơn nhé.", "failed", [("money_decided", ""), ("money_uncertain", "UNREADABLE")]),
+    ("Không thấy tiền.", "failed", [("money_decided", ""), ("money_uncertain", "UNREADABLE")]),
+])
+def test_money_answer_is_judged_without_recording_the_amount(monkeypatch, events, answer, status, signals):
+    attempt, reply = _turn(_money(monkeypatch, answer))
+    assert reply.live is None
     assert _finished(events, attempt)["status"] == status
-    assert _signals(events, attempt) == [("money_decided", ""), ("money_uncertain", "come_closer")]
-    assert (_of(events, "task_finished") == []) == (status == "uncertain")
-
-
-def test_money_retry_closed_before_reading_is_cancelled(monkeypatch, events):
-    attempt, _ = _turn(_money(monkeypatch, "50 nghìn đồng", 0.9, single_shot=False))
-    _fast(monkeypatch)
-    box = _Box(monkeypatch)
-    box.session.params["usage_attempt"] = attempt
-    box.session.closed.set()
-    asyncio.run(_drive(box, []))
-    assert _finished(events, attempt)["status"] == "cancelled"
-
-
-def test_no_money_amount_in_events(monkeypatch, events):
-    _turn(_money(monkeypatch, "500 nghìn đồng", 0.9999))
-    _turn(_money(monkeypatch, "20 nghìn đồng", 0.9, [("20 nghìn đồng", 0.9), ("200 nghìn đồng", 0.1)]))
+    assert _signals(events, attempt) == signals
     dumped = json.dumps(events, ensure_ascii=False)
-    for secret in ("nghìn", "đồng", "500000", "20000", "500 ", "20 "):
-        assert secret not in dumped
+    assert "nghìn" not in dumped and "tờ" not in dumped
+
+
+def test_unreadable_money_photo_never_reaches_the_model(monkeypatch, events):
+    monkeypatch.setattr(general, "answer", lambda *a, **k: pytest.fail("Ảnh hỏng không được gửi tới model"))
+    ctx = _ctx()
+
+    async def image():
+        return SimpleNamespace(jpeg=b"bad jpeg")
+
+    ctx.image = image
+    attempt, _ = _turn(lambda: final_router._lane_b(ctx, Decision("money"), "đọc tiền"))
+    assert _finished(events, attempt)["status"] == "rejected_image"
 
 
 # ── chat ─────────────────────────────────────────────────────────────────────────────────────

@@ -384,7 +384,11 @@ class StreamingTranscriber:
 
     def song_confidence(self, title: str) -> float | None:
         """Return the weakest token confidence inside the contiguous spoken title."""
-        wanted = [word.key for word in stt_dual.words_of(title.replace(" - ", " của "))]
+        return self.span_confidence(title.replace(" - ", " của "))
+
+    def span_confidence(self, phrase: str) -> float | None:
+        """Weakest word in a contiguous phrase from one scored hypothesis."""
+        wanted = [word.key for word in stt_dual.words_of(phrase)]
         if not wanted:
             return None
         scores = []

@@ -1,3 +1,4 @@
+import contextvars
 import json
 import logging
 import threading
@@ -173,6 +174,10 @@ def get_request_status(request_id: str) -> dict:
     return resp.json().get("data", {})
 
 
+# Mã lỗi của lần lấy vị trí vừa xong trong cùng ngữ cảnh ("" = không rõ hoặc không lỗi).
+location_error: contextvars.ContextVar[str] = contextvars.ContextVar("location_error", default="")
+
+
 def get_device_location(timeout_seconds: float = 12.0) -> dict | None:
     """Toạ độ hiện tại của điện thoại, hoặc `None` khi không lấy được.
 
@@ -181,6 +186,7 @@ def get_device_location(timeout_seconds: float = 12.0) -> dict | None:
     thêm cho câu trả lời, hỏng thì trả lời không có vị trí vẫn hơn là không
     trả lời gì.
     """
+    location_error.set("")
     try:
         resp = call_service_api("api/v1/service/location/get", {})
         request_id = resp.get("data", {}).get("request_id", "")
@@ -192,7 +198,9 @@ def get_device_location(timeout_seconds: float = 12.0) -> dict | None:
 
     data = wait_for_result(request_id, timeout_seconds=timeout_seconds)
     if not data or data.get("request_state") != "succeeded":
-        logger.info("Vị trí không sẵn sàng: %s", (data or {}).get("error"))
+        error = (data or {}).get("error")
+        logger.info("Vị trí không sẵn sàng: %s", error)
+        location_error.set(str(error.get("code") or "") if isinstance(error, dict) else "")
         return None
     return data.get("result") or None
 

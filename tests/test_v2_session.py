@@ -5,7 +5,6 @@ import time
 
 import pytest
 from fastapi.testclient import TestClient
-from starlette.websockets import WebSocketDisconnect
 
 import config
 from app import app
@@ -69,6 +68,29 @@ def test_bad_token_closes_4401(world):  # noqa: F811
         _hello(ws, token="sai-token")
         msg = ws.receive()
         assert msg["type"] == "websocket.close" and msg["code"] == 4401
+
+
+def test_hello_ok_turn_image_only_for_declared_camera(world, monkeypatch):  # noqa: F811
+    """Kính OV3660 khai `camera` nhận cỡ ảnh lượt phẳng trong hello_ok; kính cũ không nhận gì mới."""
+    monkeypatch.setattr(config, "TURN_IMAGE_SIZE", "qxga")
+    with client.websocket_connect("/v2/session") as ws:
+        _hello(ws, camera={"sensor": "ov2640", "max": "uxga"})
+        ok = json.loads(ws.receive_text())
+        assert ok["turn_size"] == "uxga" and ok["turn_quality"] == config.TURN_IMAGE_QUALITY
+        assert ok["turn_images"] == config.TURN_IMAGE_MAX
+    with client.websocket_connect("/v2/session") as ws:
+        _hello(ws)
+        ok = json.loads(ws.receive_text())
+        assert "turn_size" not in ok and "turn_quality" not in ok and "turn_images" not in ok
+
+
+def test_hello_ok_turn_size_clamped_to_svga(world, monkeypatch):  # noqa: F811
+    """Kính XIAO khai `max: svga` (16/12): turn_size không vượt SVGA dù server muốn XGA."""
+    monkeypatch.setattr(config, "TURN_IMAGE_SIZE", "xga")
+    with client.websocket_connect("/v2/session") as ws:
+        _hello(ws, camera={"sensor": "ov2640", "max": "svga"}, urgent_audio=True)
+        ok = json.loads(ws.receive_text())
+        assert ok["turn_size"] == "svga"
 
 
 def test_turn_roundtrip_chat(world):  # noqa: F811
@@ -237,7 +259,7 @@ def test_alert_cues_follow_final_transcript_despite_early_guess(world, monkeypat
         while not (any(f["t"] == "end" for f in frames) and any(f["t"] == "reply_end" for f in frames)):
             msg = ws.receive()
             if msg.get("text") is None:
-                continue  # khối audio câu "Đã tắt chế độ di chuyển an toàn."
+                continue  # khối audio câu "Đã tắt cảnh báo vật cản."
             frames.append(json.loads(msg["text"]))
             if frames[-1]["t"] == "reply":
                 assert frames[-1]["cues"] == []
@@ -465,7 +487,7 @@ def test_nav_outbox_and_turn_reply_never_interleave_on_the_audio_channel(world, 
         # câu nav đang xếp hàng ngay trước lượt chat tiếp theo
         sessions.active("ws-i4").outbox.put("Đã mở lộ trình trên điện thoại.")
         _send_turn(ws, "C1")
-        frames, in_window, outside = [], 0, 0
+        in_window, outside = 0, 0
         inside = False
         while True:
             msg = ws.receive()

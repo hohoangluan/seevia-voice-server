@@ -1,6 +1,7 @@
 """Sổ phát xong SMS và thông báo ứng dụng đọc từ điện thoại."""
 
 import json
+import re
 import sqlite3
 import time
 from contextlib import closing
@@ -10,9 +11,28 @@ from pathlib import Path
 import config
 
 
-# Câu đọc tin (đúng nguyên văn spec): "{name} nhắn: {text}"
-def speech(name: str, text: str) -> str:
-    return f"{name or 'Người thân'} nhắn: {text}"
+_NUMBER = re.compile(r"\+?[0-9]{3,15}")
+
+
+def sender_name(sender: str) -> str:
+    """Tên danh bạ hoặc tên thương hiệu đọc nguyên. Số lạ đọc từng chữ số, đầu số Việt Nam đọc bắt đầu bằng 0."""
+    digits = re.sub(r"[ ().-]", "", sender or "")
+    if not _NUMBER.fullmatch(digits):
+        return sender or "Người gửi không rõ"
+    digits = re.sub(r"^\+84", "0", digits).lstrip("+")
+    head = len(digits) % 3 or 3
+    groups = [digits[:head], *(digits[i:i + 3] for i in range(head, len(digits), 3))]
+    if len(digits) == 10:
+        groups = [digits[:4], digits[4:7], digits[7:]]
+    return "Số " + ", ".join(" ".join(group) for group in groups)
+
+
+def speech(sender: str, text: str, app: str | None = None, title: str | None = None, group: bool = False) -> str:
+    """Câu đọc một tin (người dùng chốt 17/12): "em iu vừa nhắn tin với nội dung: ..."."""
+    if app and sender == app:  # thông báo của chính ứng dụng, không có người nhắn
+        return f"{app}: {title}. {text}" if title and title != app else f"{app}: {text}"
+    where = f"trong nhóm {app}" if app and group else f"trên {app}" if app else "tin"
+    return f"{sender_name(sender)} vừa nhắn {where} với nội dung: {text}"
 
 
 class SmsUtterance(str):

@@ -1,6 +1,5 @@
 import json
 import pytest
-from unittest.mock import patch, MagicMock
 
 import config
 from services import visioncare_client
@@ -153,14 +152,20 @@ def test_contact_call_refuses_without_a_name(monkeypatch):
     assert "gọi cho ai" in out.lower()
 
 
-def test_emergency_call_speaks_whether_the_sms_went_out(monkeypatch):
-    calls = _stub_flow(monkeypatch, {"contact": "***768", "sms_sent": True})
+@pytest.mark.parametrize("sent, expected", [
+    (True, "đã gửi tin nhắn khẩn cấp"),
+    (False, "chưa gửi được tin nhắn khẩn cấp"),
+    (None, "chưa rõ tin nhắn khẩn cấp đã gửi chưa"),
+])
+def test_emergency_call_speaks_whether_the_sms_went_out(monkeypatch, sent, expected):
+    calls = _stub_flow(monkeypatch, {"contact": "***768", "sms_sent": sent})
 
     out = "".join(phone.handle_emergency(b"", "", {}))
 
     assert calls[0][0] == "api/v1/service/emergency/call"
     assert "khẩn cấp" in out
-    assert "đã gửi tin nhắn vị trí" in out
+    assert expected in out
+    assert "vị trí" not in out
 
 
 def test_emergency_never_carries_a_number_from_speech(monkeypatch):

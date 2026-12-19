@@ -59,7 +59,8 @@ INDEPENDENT = frozenset({"emergency_call"})
 # ("không thấy rõ", "không đọc được"); "không thấy vật cản / không thấy ai" là một câu trả lời thật, vẫn `success`.
 _UNREADABLE = re.compile(r"^(?:tôi |mình )?(?:không|chưa) (?:thể )?(?:nhìn|thấy|đọc|xác định)(?: được)?(?: rõ| được)")
 _JUDGED = {"ask": (_UNREADABLE, "UNREADABLE"),
-           "space": (_UNREADABLE, "UNREADABLE"), "hazard": (_UNREADABLE, "UNREADABLE")}
+           "space": (_UNREADABLE, "UNREADABLE"), "hazard": (_UNREADABLE, "UNREADABLE"),
+           "money": (re.compile(_UNREADABLE.pattern + r"|^(?:tôi |mình )?không thấy (?:có )?(?:tờ )?tiền"), "UNREADABLE")}
 JUDGED_INTENTS = frozenset(_JUDGED)
 # Lượt chờ `played` tối đa trước khi biết độ dài audio (chặn trên; `audio_sent` thu hẹp lại).
 _INITIAL_PLAYBACK_WAIT_S = 180.0

@@ -86,8 +86,7 @@ def now_iso() -> str:
 def _format_version(sha: str) -> str:
     return (
         f"{sha}+stt_dual={int(bool(getattr(config, 'STT_DUAL', False)))},"
-        f"hazard={getattr(config, 'HAZARD_LOGIC', 'area')},"
-        f"money={getattr(config, 'MONEY_MODE', 'choice')}"
+        f"hazard={getattr(config, 'HAZARD_LOGIC', 'area')}"
     )
 
 
@@ -95,7 +94,7 @@ _UNWARMED_VERSION = _format_version("unknown")
 
 
 def component_version() -> str:
-    """`<git sha>+stt_dual=..,hazard=..,money=..` — tính một lần (so lỗi/độ trễ giữa các phiên bản)."""
+    """`<git sha>+stt_dual=..,hazard=..` — tính một lần (so lỗi/độ trễ giữa các phiên bản)."""
     global _version
     if _version is None:
         try:

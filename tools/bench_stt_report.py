@@ -138,7 +138,6 @@ def main() -> None:
     args = ap.parse_args()
     cache = Path(args.cache)
     rows = load_manifest(cache, ("cmd", "vietmed"))
-    by_id = {r["id"]: r for r in rows}
     cmd_rows = [r for r in rows if r["set"] == "cmd"]
     vm_rows = [r for r in rows if r["set"] == "vietmed"]
     results = {c: load_results(cache, c) for c in args.cfgs}

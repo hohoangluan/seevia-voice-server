@@ -600,7 +600,7 @@ def synthesize_text_stream(text_chunks: Iterable[str]) -> Iterator[bytes]:
         finally:
             put(done)
 
-    thread = device_ctx.run_in_thread(worker, name="tts-pipeline")
+    device_ctx.run_in_thread(worker, name="tts-pipeline")
 
     try:
         while True:

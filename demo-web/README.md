@@ -69,7 +69,7 @@ python demo-web/serve.py --upstream http://127.0.0.1:18990        # http://local
 
 - **Bảng giám sát không cần cờ gì phía kính.** `WS /v2/observe` cho server biết đây là người xem: server gửi bản sao mọi thứ
   kính gửi/nhận cùng khung `trace`/`say`/`det`/`ocr`/`mode` mà kính **không phải khai `debug`**. Người xem không thay phiên
-  của kính (không bị `4000`) và không điều khiển được gì. Đặc tả khung ở `docs/FIRMWARE_ENDPOINTS.md` mục 15.
+  của kính (không bị `4000`) và không điều khiển được gì. Đặc tả khung ở `docs/reference/GLASSES_PROTOCOL.md` mục 15.
 - **Cấu hình sẵn, mở là chạy.** `serve.py` đọc `VISIONCARE_DEVICE_CLIENT_TOKEN` và `VISIONCARE_DEVICE_ID` (biến môi
   trường > `.env` của repo > `--token`/`--device`; mã kính mặc định `glasses-123` như `config.py`). Token **không bao giờ xuống
   trình duyệt**: proxy tự gắn `Authorization: Bearer <token>` vào WebSocket `/api/v2/observe` và `/api/v2/session` của trang

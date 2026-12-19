@@ -25,7 +25,6 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from bench_lane_a import EVAL, VZ, cam_jpeg  # noqa: E402,F401
 from bench import common  # noqa: E402
 from bench import llm_common as L  # noqa: E402
-from bench import vqa_vizwiz as V  # noqa: E402
 
 REFUSE = re.compile(r"không thấy rõ|không thấy|chưa thấy|không nhìn thấy|không có trong ảnh", re.I)
 

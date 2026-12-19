@@ -12,7 +12,6 @@ Ra:    tools/board_audio/<intent>.wav  (+ in ra STT nghe lại được gì)
 import os
 import sys
 
-import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 

@@ -9,7 +9,6 @@ import json
 from types import SimpleNamespace
 from unittest.mock import Mock
 
-import pytest
 
 import config
 from lanes import nav_live
@@ -244,3 +243,50 @@ def test_nav_runs_while_default_executor_is_busy(monkeypatch):
             await asyncio.wait_for(runner, 2)
 
     asyncio.run(scenario())
+
+
+def test_no_frames_warns_at_start_and_after_loss_then_invalidates_on_recovery(monkeypatch):
+    visibility = nav_live._Visibility()
+    now = 100.0
+    monkeypatch.setattr(live_session, "time", SimpleNamespace(monotonic=lambda: now))
+    assert visibility.no_frame(100, 102.9) is None
+    now = 103.0
+    first = visibility.no_frame(100, now)
+    assert first is not None and first.valid()
+    assert visibility.no_frame(100, 105) is None
+    visibility.observe(False, 106)
+    visibility.observe(True, 107)
+    assert not first.valid()
+    visibility.observe(False, 140)
+    assert visibility.no_frame(100, 141) is None
+    now = 143.0
+    second = visibility.no_frame(100, now)
+    assert second is not None and second.valid()
+    visibility.observe(False, 144)
+    assert not second.valid()
+
+
+def test_open_socket_without_camera_frames_announces_loss_without_hazard(monkeypatch):
+    ws, session, texts = _setup(monkeypatch)
+    monkeypatch.setattr(nav_live, "_VISIBILITY_AFTER_S", 0)
+    heard = []
+
+    async def run():
+        spoken = asyncio.Event()
+
+        async def audio(lines):
+            heard.extend(lines)
+            spoken.set()
+            yield b"notice"
+
+        monkeypatch.setattr(nav_live.speech, "adpcm_stream", audio)
+        runner = asyncio.create_task(nav_live.run(ws, session))
+        try:
+            await asyncio.wait_for(spoken.wait(), 2)
+        finally:
+            ws.feed_disconnect()
+            await asyncio.wait_for(runner, 2)
+
+    asyncio.run(run())
+    assert heard == [nav_live._VISIBILITY_NOTICE]
+    assert [t["t"] for t in texts] == ["cam"]

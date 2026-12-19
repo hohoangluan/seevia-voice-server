@@ -176,19 +176,38 @@ def match_iou(
     """Gán tham lam theo IoU giảm dần, cùng nhóm, IoU >= IOU_MIN. -> [(chỉ số track, chỉ số detection)]."""
     if not tracks or not dets:
         return []
-    tb = np.array([tr.box for tr in tracks], dtype=np.float64)
-    db = np.array([d.box for d in dets], dtype=np.float64)
-    if box_shift_x:
-        tb[:, [0, 2]] += box_shift_x
-    iw = np.minimum(tb[:, None, 2], db[None, :, 2]) - np.maximum(tb[:, None, 0], db[None, :, 0])
-    ih = np.minimum(tb[:, None, 3], db[None, :, 3]) - np.maximum(tb[:, None, 1], db[None, :, 1])
-    inter = np.clip(iw, 0, None) * np.clip(ih, 0, None)
-    area_t = (tb[:, 2] - tb[:, 0]) * (tb[:, 3] - tb[:, 1])
-    area_d = (db[:, 2] - db[:, 0]) * (db[:, 3] - db[:, 1])
-    union = area_t[:, None] + area_d[None, :] - inter
-    iou = np.where(union > 1e-12, inter / np.maximum(union, 1e-12), 0.0)
-    rows, cols = np.nonzero(iou >= IOU_MIN)
-    order = sorted(zip(iou[rows, cols].tolist(), rows.tolist(), cols.tolist()), reverse=True)
+    # Phần lớn khung có ít cặp hộp. Tính trực tiếp, tránh cấp phát ma trận nhỏ.
+    if len(tracks) * len(dets) <= 24:
+        order = []
+        for i, tr in enumerate(tracks):
+            x0, y0, x1, y1 = tr.box
+            x0, x1 = x0 + box_shift_x, x1 + box_shift_x
+            area = (x1 - x0) * (y1 - y0)
+            for j, det in enumerate(dets):
+                if tr.group != det.group:
+                    continue
+                a, b, c, d = det.box
+                if x0 >= c or x1 <= a or y0 >= d or y1 <= b:
+                    continue
+                inter = (min(x1, c) - max(x0, a)) * (min(y1, d) - max(y0, b))
+                union = area + (c - a) * (d - b) - inter
+                if union > 1e-12 and (iou := inter / union) >= IOU_MIN:
+                    order.append((iou, i, j))
+        order.sort(reverse=True)
+    else:
+        tb = np.array([tr.box for tr in tracks], dtype=np.float64)
+        db = np.array([d.box for d in dets], dtype=np.float64)
+        if box_shift_x:
+            tb[:, [0, 2]] += box_shift_x
+        iw = np.minimum(tb[:, None, 2], db[None, :, 2]) - np.maximum(tb[:, None, 0], db[None, :, 0])
+        ih = np.minimum(tb[:, None, 3], db[None, :, 3]) - np.maximum(tb[:, None, 1], db[None, :, 1])
+        inter = np.clip(iw, 0, None) * np.clip(ih, 0, None)
+        area_t = (tb[:, 2] - tb[:, 0]) * (tb[:, 3] - tb[:, 1])
+        area_d = (db[:, 2] - db[:, 0]) * (db[:, 3] - db[:, 1])
+        union = area_t[:, None] + area_d[None, :] - inter
+        iou = np.where(union > 1e-12, inter / np.maximum(union, 1e-12), 0.0)
+        rows, cols = np.nonzero(iou >= IOU_MIN)
+        order = sorted(zip(iou[rows, cols].tolist(), rows.tolist(), cols.tolist()), reverse=True)
     pairs, used_t, used_d = [], set(), set()
     for _, i, j in order:
         if i in used_t or j in used_d or tracks[i].group != dets[j].group:

@@ -423,16 +423,17 @@ def test_short_answer_still_spoken():
     assert _collect(general.short_first_sentence(_chunks("Dạ"))) == ["Dạ\n"]
 
 
-def test_ask_and_space_share_the_image_prompt():
-    """Hai intent ảnh dùng cùng hướng dẫn, với câu hỏi cụ thể đi cùng ảnh."""
+def test_ask_and_space_use_distinct_tasks_with_a_shared_image_prefix():
     from handlers import ask_image, describe_space
     assert "ask" in general.VISION_INTENTS and intent_early.LANE["ask"] == "A"
-    msgs = general.messages("ask", "Cái áo này màu gì", b"jpeg")
-    content = msgs[1]["content"]
-    text = content if isinstance(content, str) else " ".join(p.get("text", "") for p in content if isinstance(p, dict))
-    assert ask_image._PROMPT == describe_space._PROMPT
-    assert ask_image._PROMPT in text and "Cái áo này màu gì" in text
-    assert "Xung quanh có gì?" in text
+    ask = general.messages("ask", "Cái áo này màu gì", b"jpeg", open_prompt=True)
+    space = general.messages("space", "Xung quanh có gì?", b"jpeg", open_prompt=True)
+    assert ask_image.ASK_TASK in ask[-1]["content"][-1]["text"]
+    assert "Cái áo này màu gì" in ask[-1]["content"][-1]["text"]
+    assert describe_space.SPACE_TASK in space[-1]["content"][-1]["text"]
+    assert ask[-1]["content"][0] == space[-1]["content"][0]
+    legacy = general.messages("ask", "Cái áo này màu gì", b"jpeg", open_prompt=False)
+    assert ask_image._PROMPT in legacy[-1]["content"][-1]["text"]
     assert general.prefix_messages("ask", b"jpeg") == general.prefix_messages("space", b"jpeg")  # prewarm dùng chung
 
 
@@ -763,13 +764,6 @@ def test_keyword_raw_mode():
     assert keyword_rule("đọc toa thuốc này") == ("ocr", "specialized")
     assert keyword_rule("đọc giúp tôi") == ("ocr", "read")
 
-
-def test_timeout_prefers_uxga_fallback():
-    from lanes import ocr_live
-
-    assert ocr_live.pick_image(None, b"uxga", b"vga") == b"uxga"
-    assert ocr_live.pick_image(b"new", b"uxga", b"vga") == b"new"
-    assert ocr_live.pick_image(None, None, b"vga") == b"vga"
 
 def test_choice_format_confidence_and_aux_calls(monkeypatch):
     """Task 4c: intent là một nhãn; confidence = xác suất nhãn; chỉ chat/ocr mới hỏi thêm một lượt."""
@@ -1106,7 +1100,7 @@ def test_nav_run_hazard_goes_first_and_silences_outbox(monkeypatch):
         task = asyncio.create_task(nav_live.run(ws, session))
         await ws.inbox.put({"type": "websocket.receive", "bytes": bytes([1]) + _jpeg(320, 240)})
         for _ in range(300):
-            if any(k == "t" and '"hazard"' in v for k, v in ws.sent):
+            if any(k == "b" or (k == "t" and '"hazard"' in v) for k, v in ws.sent):
                 break
             await asyncio.sleep(0.01)
         session.outbox.put("Đã mở lộ trình.")  # tới SAU hazard, trong 1,5 s im lặng
@@ -1117,8 +1111,10 @@ def test_nav_run_hazard_goes_first_and_silences_outbox(monkeypatch):
         return ws.sent
 
     sent = asyncio.run(go())
-    assert any(k == "t" and '"hazard"' in v and '"level": 3' in v for k, v in sent)
-    assert not any(k == "b" for k, _ in sent)
+    from live import hazard_audio, protocol
+
+    expected = ("b", protocol.audio(hazard_audio.clip(3, "center", "motorbike")))  # không có JSON hazard
+    assert [item for item in sent if item[0] == "b" or '"hazard"' in item[1]] == [expected]
 
 
 def test_live_old_cue_version_speaks_cue(monkeypatch):

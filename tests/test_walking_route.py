@@ -64,3 +64,46 @@ def test_start_outside_the_mapped_walkway_waits_for_entry_without_rerouting():
     assert nav.update((10.7706, 106.7)) == ("off_route", None)
     assert nav.update(route.points[0]) == ("on_route", None)
     assert nav.update(origin) == ("off_route", None)
+
+
+def test_uncertain_fix_does_not_consume_turn_or_claim_arrival():
+    a, b, c = (106.7, 10.77), (106.701, 10.77), (106.701, 10.769)
+    route = Route.from_osrm({"routes": [{"legs": [{"steps": [
+        _step([a, b], "depart"), _step([b, c], "turn", "right", "Lê Lợi")
+    ]}]}]})
+    nav = Guidance(route)
+    assert "GPS" in nav.update(b[::-1], accuracy_m=15)[1]
+    assert nav.update(b[::-1], accuracy_m=15) == ("on_route", None)
+    assert nav.progress == 0 and nav.next_turn == 0
+    assert "Rẽ phải" in nav.update(b[::-1], accuracy_m=5)[1]
+    assert "tới nơi" not in nav.next_instruction()[0]
+    assert "GPS" in nav.update(c[::-1], accuracy_m=19)[1]
+    assert nav.update(c[::-1], accuracy_m=4)[0] == "arrived"
+
+
+def test_end_of_snapped_route_can_be_far_from_chosen_place():
+    from types import SimpleNamespace
+    from live import walking
+
+    fix = SimpleNamespace(lat=10.77, lng=106.70)
+    status, message = walking._arrival(fix, (10.77, 106.7005))
+    assert status == "unavailable" and "55 mét" in message
+    assert "tới nơi" not in message
+    assert walking._arrival(fix, (10.77, 106.7)) == ("arrived", walking.ARRIVED)
+
+
+def test_routes_reject_invalid_coordinates():
+    import pytest
+    for xy in ((106.7, float("nan")), (181, 10), (-180, -91)):
+        with pytest.raises(ValueError):
+            Route.from_osrm({"routes": [{"legs": [{"steps": [_step([xy], "depart")]}]}]})
+
+
+def test_notice_before_walking_if_the_route_ends_far_from_destination():
+    from live.walking import _endpoint_notice
+
+    start, road = (106.70, 10.77), (106.701, 10.77)
+    route = Route.from_osrm({"routes": [{"legs": [{"steps": [_step([start, road], "depart")]}]}]})
+    assert _endpoint_notice(route, (10.77, 106.7011)) is None
+    line = _endpoint_notice(route, (10.77, 106.70155))
+    assert "60 mét" in line and "tên cổng" in line

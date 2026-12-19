@@ -167,3 +167,78 @@ def test_weather_search_gets_phone_location_first(monkeypatch):
 
     asyncio.run(go())
     assert queries == ["Thời tiết hôm nay thế nào Phường Bến Thành, Quận 1"]
+
+
+# 16/12: Terra chọn đúng tên nhưng câu có từ đệm quanh tên -> trước đây luôn hỏi "Ý bạn là … phải không?" (21/64 đúng).
+FAMILY = {name: ("***123",) for name in ("mẹ", "bà", "long", "út", "vợ", "vợ tôi", "bác hùng", "bà ngoại")}
+
+
+def _fake_tool(monkeypatch, contact, heard, text=None):
+    async def tool(messages, tool):
+        args = {"contact": contact, "contact_heard": heard, "candidates": []}
+        if "text" in tool["function"]["parameters"]["properties"]:
+            args["text"] = text or ""
+        return args
+
+    monkeypatch.setattr(phone.llm, "complete_tool", tool)
+
+
+@pytest.mark.parametrize("spoken, heard", [
+    ("Gọi cho mẹ giúp con với", "mẹ"),
+    ("Gọi vào số của long", "long"),
+    ("Gọi cho vợ để tôi nói chuyện", "vợ"),
+])
+def test_call_name_framed_by_fillers_is_called_directly(monkeypatch, spoken, heard):
+    _fake_tool(monkeypatch, heard, heard)
+    found = asyncio.run(phone.extract_phone_contact("contact_call", spoken, FAMILY))
+    assert found.get("contact_name") == heard
+
+
+@pytest.mark.parametrize("spoken, contact", [
+    ("Gọi cho bà ngoại Hai Lựu giúp tôi", "bà ngoại"),  # người lạ có tên bắt đầu bằng tên danh bạ
+    ("Gọi út anh", "út"),
+    ("Gọi mẹ à nhầm cho bà cố", "bà"),
+])
+def test_longer_stranger_name_is_still_asked(monkeypatch, spoken, contact):
+    _fake_tool(monkeypatch, contact, contact)
+    found = asyncio.run(phone.extract_phone_contact("contact_call", spoken, FAMILY))
+    assert "contact_name" not in found
+
+
+@pytest.mark.parametrize("spoken, contact, body", [
+    ("Nhắn cho mẹ con sắp về", "mẹ", "con sắp về"),
+    ("Nhắn hộ tớ cho bà cháu ăn cơm rồi ạ", "bà", "cháu ăn cơm rồi ạ"),
+    ("Gửi cho mẹ lời nhắn con khỏe đừng lo nghe", "mẹ", "con khỏe đừng lo nghe"),
+    ("Ờ nhắn cho mẹ con sắp về nhá", "mẹ", "con sắp về nhá"),
+    ("Nhắn cho mẹ à không cho bà cháu tới rồi", "bà", "cháu tới rồi"),
+])
+def test_sms_clear_name_boundary_is_sent_without_asking(monkeypatch, spoken, contact, body):
+    _fake_tool(monkeypatch, contact, contact, body)
+    found = asyncio.run(phone.extract_phone_contact("message_send", spoken, FAMILY))
+    assert found.get("contact_name") == contact and found.get("text") == body
+
+
+@pytest.mark.parametrize("spoken, contact", [
+    ("Báo qua tin nhắn cho út anh về trễ nghen", "út"),  # "út Anh" cũng là tên
+    ("Nhắn cho vợ tôi về muộn", "vợ"),                  # danh bạ có "vợ tôi": ranh giới không rõ
+])
+def test_sms_ambiguous_name_boundary_is_asked(monkeypatch, spoken, contact):
+    _fake_tool(monkeypatch, contact, contact)
+    found = asyncio.run(phone.extract_phone_contact("message_send", spoken, FAMILY))
+    assert "contact_name" not in found and found["candidates"] == (contact,)
+
+
+@pytest.mark.parametrize("spoken, contact", [
+    ("Tôi cần gửi tin tới bác hùng", "bác hùng"),
+    ("À gửi tin cho mẹ hộ tôi", "mẹ"),
+])
+def test_bodiless_sms_takes_name_then_asks_body(monkeypatch, spoken, contact):
+    _fake_tool(monkeypatch, contact, contact)
+    found = asyncio.run(phone.extract_phone_contact("message_send", spoken, FAMILY))
+    assert found.get("contact_name") == contact and not found.get("text")
+
+
+def test_sms_body_that_is_only_filler_is_dropped(monkeypatch):
+    _fake_tool(monkeypatch, "bác hùng", "bác hùng")
+    found = asyncio.run(phone.extract_phone_contact("message_send", "Gửi cho bác hùng một tin nhắn", FAMILY))
+    assert found.get("contact_name") == "bác hùng" and not found.get("text")

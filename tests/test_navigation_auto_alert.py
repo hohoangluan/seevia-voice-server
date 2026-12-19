@@ -42,7 +42,7 @@ def test_navigation_results_drive_alert_ownership(monkeypatch):
             assert not any("Đã bật cảnh báo" in line for line in await perform(
                 navigation.handle_start, {"request_state": "failed"}))
             assert sessions.active(session.device) is None
-            assert (await perform(navigation.handle_start, start))[-1] == "Đã bật chế độ di chuyển an toàn."
+            assert (await perform(navigation.handle_start, start))[-1] == "Đã bật cảnh báo vật cản."
             assert sessions.active(session.device).mode == "nav"
             await perform(navigation.handle_stop, stop)
             assert sessions.active(session.device) is None
@@ -65,7 +65,7 @@ def test_navigation_results_drive_alert_ownership(monkeypatch):
             sessions.release(manual)
 
             monkeypatch.setattr("live.hazard.detector", lambda: None)
-            assert (await perform(navigation.handle_start, start))[-1] == "Chưa bật được chế độ di chuyển an toàn."
+            assert (await perform(navigation.handle_start, start))[-1] == "Chưa bật được cảnh báo vật cản."
             assert sessions.active(session.device) is None
 
             monkeypatch.setattr(config, "NAV_AUTO_ALERT", False)

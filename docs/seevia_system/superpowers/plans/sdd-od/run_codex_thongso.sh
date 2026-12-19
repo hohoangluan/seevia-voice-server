@@ -1,4 +1,0 @@
-#!/usr/bin/env bash
-cd "/data/work/luanhh/local/SeeVia_system/evaluations"
-timeout 1h "/home/vannk/.vscode-server/extensions/openai.chatgpt-26.1007.21434-linux-x64/bin/linux-x86_64/codex" exec -m gpt-6-luna -s workspace-write --skip-git-repo-check --add-dir "/data/work/luanhh/local/SeeVia_system/docs/superpowers/plans/sdd-od" -C "/data/work/luanhh/local/SeeVia_system/evaluations" -o "/data/work/luanhh/local/SeeVia_system/docs/superpowers/plans/sdd-od/codex-thongso-last.txt" "Đọc và làm theo /data/work/luanhh/local/SeeVia_system/docs/superpowers/plans/sdd-od/codex-thongso-brief.md. Không hỏi lại." < /dev/null > "/data/work/luanhh/local/SeeVia_system/docs/superpowers/plans/sdd-od/codex-thongso.log" 2>&1
-echo "HẾT exit $?" >> "/data/work/luanhh/local/SeeVia_system/docs/superpowers/plans/sdd-od/codex-thongso.log"

@@ -48,3 +48,6 @@ results/
 
 # Hash token riêng từng kính (mẫu: data/device_tokens.example.json)
 data/device_tokens.json
+
+# Design-tool scratch
+.impeccable/

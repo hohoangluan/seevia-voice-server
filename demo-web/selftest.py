@@ -21,6 +21,7 @@ from websockets.asyncio.client import connect
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, ".."))
+sys.path.insert(0, str(os.path.join(HERE, "..")) + "/src")  # code lives in src/
 from pipeline import adpcm  # noqa: E402
 from live.protocol import FRAME_URGENT_AUDIO  # noqa: E402
 

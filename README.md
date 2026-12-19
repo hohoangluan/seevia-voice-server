@@ -37,13 +37,13 @@ One spoken turn is routed to one of four lanes:
 
 ## Engineering highlights
 
-- **Speculative execution.** While the user is still talking, partial transcripts feed an early intent guess and warm up the likely lane. The answer is only played if the final intent confirms it ([`pipeline/intent_early.py`](pipeline/intent_early.py), [`pipeline/final_router.py`](pipeline/final_router.py)).
-- **Streaming everything.** Audio arrives as ADPCM while the button is held, STT is pseudo-streaming with VAD, and TTS output goes back in chunks as sentences complete ([`pipeline/turn.py`](pipeline/turn.py), [`pipeline/speech.py`](pipeline/speech.py)).
-- **Honest phone actions.** The app server answers `202` meaning *recorded*, not *done*. The server speaks success only after the phone reports it, and never claims a song is playing before the phone confirms the track ([`handlers/action_flow.py`](handlers/action_flow.py)).
-- **Obstacle logic that does not depend on frame rate.** Approach and confirmation are measured in milliseconds with tolerance, so changing fps does not add false alarms ([`live/hazard_area.py`](live/hazard_area.py)).
-- **Speech-recognition repair.** Mis-heard commands are rescued by phonetic matching without diacritics and confirmed back to the user ([`pipeline/hearfix.py`](pipeline/hearfix.py)).
-- **Device security.** Per-device hashed tokens, one live session per device, size caps and rate limits on every glasses endpoint ([`pipeline/guard.py`](pipeline/guard.py)).
-- **Replayable turns.** Every turn stores audio, images, events and logs; `python -m tools.turn_audit <turn-id>` re-runs VAD/STT on the recording ([`pipeline/turn_audit.py`](pipeline/turn_audit.py)).
+- **Speculative execution.** While the user is still talking, partial transcripts feed an early intent guess and warm up the likely lane. The answer is only played if the final intent confirms it ([`pipeline/intent_early.py`](src/pipeline/intent_early.py), [`pipeline/final_router.py`](src/pipeline/final_router.py)).
+- **Streaming everything.** Audio arrives as ADPCM while the button is held, STT is pseudo-streaming with VAD, and TTS output goes back in chunks as sentences complete ([`pipeline/turn.py`](src/pipeline/turn.py), [`pipeline/speech.py`](src/pipeline/speech.py)).
+- **Honest phone actions.** The app server answers `202` meaning *recorded*, not *done*. The server speaks success only after the phone reports it, and never claims a song is playing before the phone confirms the track ([`handlers/action_flow.py`](src/handlers/action_flow.py)).
+- **Obstacle logic that does not depend on frame rate.** Approach and confirmation are measured in milliseconds with tolerance, so changing fps does not add false alarms ([`live/hazard_area.py`](src/live/hazard_area.py)).
+- **Speech-recognition repair.** Mis-heard commands are rescued by phonetic matching without diacritics and confirmed back to the user ([`pipeline/hearfix.py`](src/pipeline/hearfix.py)).
+- **Device security.** Per-device hashed tokens, one live session per device, size caps and rate limits on every glasses endpoint ([`pipeline/guard.py`](src/pipeline/guard.py)).
+- **Replayable turns.** Every turn stores audio, images, events and logs; `python -m tools.turn_audit <turn-id>` re-runs VAD/STT on the recording ([`pipeline/turn_audit.py`](src/pipeline/turn_audit.py)).
 - **Measured, not guessed.** Benchmarks for STT, intent, hazard detection, OCR and money reading live in [`evaluations/`](evaluations/) and [`docs/benchmarks/`](docs/benchmarks/); the model and threshold choices in the docs cite those runs.
 
 ## Models
@@ -69,7 +69,7 @@ pip install -r requirements.txt
 
 cp .env.example .env          # fill in provider keys and device tokens; config.py is the full list of settings
 
-./run.sh                      # start on :18888 in the background (and the browser demo on :18443)
+./run.sh                      # sets PYTHONPATH=src and starts on :18888 in the background (and the browser demo on :18443)
 ./run.sh log                  # follow the log
 ./run.sh stop
 ```
@@ -77,8 +77,10 @@ cp .env.example .env          # fill in provider keys and device tokens; config.
 Run the tests (no GPU needed):
 
 ```bash
-CUDA_VISIBLE_DEVICES= python -m pytest -q
+CUDA_VISIBLE_DEVICES= python -m pytest -q      # pyproject.toml puts src/ on the path
 ```
+
+Scripts in `tools/` and `evaluations/` add `src/` themselves; for a Python shell use `PYTHONPATH=src python`.
 
 A browser page that plays the part of the glasses (microphone, camera, live monitor) is in [`demo-web/`](demo-web/). Do not point it at a device id that real glasses are using: a new session replaces the old one.
 
@@ -97,14 +99,16 @@ The wire format is specified in [`docs/reference/GLASSES_PROTOCOL.md`](docs/refe
 ## Repository layout
 
 ```
-app.py, config.py, schemas.py   FastAPI app, all settings (env), shared constants
-pipeline/                       turn flow, STT, VAD, intent, routing, TTS, device guard, audit
-lanes/                          the four lanes (general, reading, obstacle, phone)
-handlers/                       one handler per user intent (ocr, money, music, navigation, calls…)
-live/                           live-frame work: hazard detection, text alignment, object finding, sessions
-models/                         clients and wrappers for LLM, STT, TTS, OCR, detectors (weights not in git)
-services/                       app-server client and callback registry
-assets/, data/                  audio cues and phrases, lexicons, POI and test fixtures
+src/                            all server code (flat modules, put on PYTHONPATH by run.sh and pytest)
+  app.py, config.py, schemas.py   FastAPI app, every setting (environment), shared constants
+  pipeline/                     turn flow, STT, VAD, intent, routing, TTS, device guard, audit
+  lanes/                        the four lanes (general, reading, obstacle, phone)
+  handlers/                     one handler per user intent (ocr, money, music, navigation, calls…)
+  live/                         live-frame work: hazard detection, text alignment, object finding, sessions
+  models/                       clients and wrappers for LLM, VLM, search, ONNX sessions
+  services/                     app-server client, callback registry, POI lookup, usage events
+models/                         model weights (not in git); put sherpa/ONNX files here
+assets/, data/                  audio cues and phrases; lexicons, intent data, test fixtures
 demo-web/                       browser stand-in for the glasses, live monitor
 tools/                          benchmarks, dataset builders, load tests, turn audit
 evaluations/                    evaluation harness, training scripts and reports

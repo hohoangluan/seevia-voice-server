@@ -30,6 +30,7 @@ import numpy as np
 
 PROJ = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJ))
+sys.path.insert(0, str(str(PROJ)) + "/src")  # code lives in src/
 
 # Bước lượng tử hoá của onnxruntime ghi cả model fp32 (~1.1GB) kèm external data
 # ra thư mục tạm của hệ thống, mặc định nằm trên ổ C. Máy này ổ C còn 7GB nên nó

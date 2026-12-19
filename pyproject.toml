@@ -1,0 +1,13 @@
+[project]
+name = "seevia-voice-server"
+description = "Real-time voice and vision backend for SeeVia AI glasses"
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+# Code lives in src/ (flat modules: app, config, pipeline, lanes, handlers, live, models, services).
+# "." keeps tools/ and tests/ importable.
+pythonpath = ["src", "."]
+testpaths = ["tests", "evaluations/bench/test_hazard.py"]
+
+[tool.ruff]
+src = ["src", "."]

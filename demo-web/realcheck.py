@@ -21,6 +21,7 @@ from websockets.asyncio.client import connect
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, ".."))
+sys.path.insert(0, str(os.path.join(HERE, "..")) + "/src")  # code lives in src/
 
 CHUNK_S = 0.1
 
@@ -117,6 +118,7 @@ async def main():
     token = args.token if args.token is not None else os.environ.get("VISIONCARE_DEVICE_CLIENT_TOKEN", "")
     if not token:
         sys.path.insert(0, os.path.join(HERE, ".."))
+        sys.path.insert(0, str(os.path.join(HERE, "..")) + "/src")  # code lives in src/
         import config  # noqa: PLC0415 - đọc .env như server, không in
         token = config.VISIONCARE_DEVICE_CLIENT_TOKEN
     ws_url = args.url.replace("http", "ws", 1) + ("/v2/session" if args.direct else "/api/v2/session")

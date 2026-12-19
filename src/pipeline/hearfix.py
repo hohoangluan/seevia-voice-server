@@ -28,7 +28,7 @@ import config
 
 logger = logging.getLogger("blind_assist")
 
-MODEL_PATH = Path(__file__).resolve().parent.parent / "data" / "intent" / "hearfix.npz"
+MODEL_PATH = Path(__file__).resolve().parents[2] / "data" / "intent" / "hearfix.npz"
 
 # Lệnh chạy luôn khi khớp mạnh: không tác dụng phụ ra ngoài, hoặc là lệnh dừng/tắt đảo ngược được.
 ACT_INTENTS = frozenset({

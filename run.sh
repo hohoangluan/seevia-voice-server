@@ -50,12 +50,13 @@ if [ -z "${GPU:-}" ]; then
 fi
 
 mkdir -p storage
+export PYTHONPATH="$PWD/src${PYTHONPATH:+:$PYTHONPATH}"   # code lives in src/
 echo "Bật server trên GPU $GPU, cổng $PORT, venv $VENV, log: $LOG"
 # Giữ log của tiến trình cũ để còn đối chiếu lỗi sau khi bật lại.
 if [ -s "$LOG" ]; then
   mv "$LOG" "$LOG.$(date +%Y%m%d-%H%M%S)" || exit 1
 fi
-CUDA_VISIBLE_DEVICES=$GPU ONNX_DEVICE=cuda nohup "$PY" -m uvicorn app:app \
+CUDA_VISIBLE_DEVICES=$GPU ONNX_DEVICE=cuda nohup "$PY" -m uvicorn app:app --app-dir src \
   --host 127.0.0.1 --port "$PORT" --loop uvloop --http httptools --ws-max-size 2100000 > "$LOG" 2>&1 &
 pid=$!
 

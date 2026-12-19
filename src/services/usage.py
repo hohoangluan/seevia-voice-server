@@ -100,7 +100,7 @@ def component_version() -> str:
         try:
             sha = subprocess.run(
                 ["git", "rev-parse", "--short", "HEAD"],
-                cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                cwd=os.path.dirname(os.path.abspath(__file__)),
                 capture_output=True, text=True, timeout=2, check=False,
             ).stdout.strip() or "unknown"
         except (OSError, subprocess.SubprocessError):

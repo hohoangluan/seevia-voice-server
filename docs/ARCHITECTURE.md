@@ -55,10 +55,10 @@ The latency that matters is **time to first audio**: from `turn_end` to the firs
 
 ## 3. Intent and routing
 
-1. **Keyword rules** ([`pipeline/intent_early.py`](../pipeline/intent_early.py)) catch unambiguous commands in a few milliseconds. More specific rules run before general ones.
+1. **Keyword rules** ([`pipeline/intent_early.py`](../src/pipeline/intent_early.py)) catch unambiguous commands in a few milliseconds. More specific rules run before general ones.
 2. Otherwise an **intent model** classifies the text into six base labels (`ask`, `read`, `go`, `contact`, `music`, `find`) and flags whether it continues the previous turn.
-3. **Speech-recognition repair** ([`pipeline/hearfix.py`](../pipeline/hearfix.py)) rescues commands that were heard slightly wrong, and asks back ("I heard …") when unsure.
-4. [`pipeline/final_router.py`](../pipeline/final_router.py) maps the final intent to a lane. Work started speculatively for a different lane is dropped.
+3. **Speech-recognition repair** ([`pipeline/hearfix.py`](../src/pipeline/hearfix.py)) rescues commands that were heard slightly wrong, and asks back ("I heard …") when unsure.
+4. [`pipeline/final_router.py`](../src/pipeline/final_router.py) maps the final intent to a lane. Work started speculatively for a different lane is dropped.
 
 Harmless commands run immediately; only calls, texts, SOS and ride confirmation ask the user to confirm.
 
@@ -66,10 +66,10 @@ Harmless commands run immediately; only calls, texts, SOS and ride confirmation 
 
 | Lane | Intents | What happens | Main files |
 |---|---|---|---|
-| **A** conversation and scene | chat, ask, describe space, find | LLM with the turn photo or the newest live frame, optional web search, then TTS | [`lanes/general.py`](../lanes/general.py), [`lanes/find_live.py`](../lanes/find_live.py) |
-| **B** reading | text, money | align the camera on live frames, request a sharp still or a burst, the model reads and rates its confidence; repeated empty frames → "no text found" | [`lanes/ocr_live.py`](../lanes/ocr_live.py), [`handlers/read_money.py`](../handlers/read_money.py) |
-| **C** obstacle warning | alert on / off | low-resolution live frames → YOLO11n → level rules → warning clip; self-disables after 30 minutes | [`lanes/nav_live.py`](../lanes/nav_live.py), [`live/hazard.py`](../live/hazard.py) |
-| **D** phone actions | call, text, read messages, SOS, music, walking directions, location | extract parameters → read back with a cancel window → app server → wait for the real result → speak it | [`lanes/phone.py`](../lanes/phone.py), [`handlers/`](../handlers/) |
+| **A** conversation and scene | chat, ask, describe space, find | LLM with the turn photo or the newest live frame, optional web search, then TTS | [`lanes/general.py`](../src/lanes/general.py), [`lanes/find_live.py`](../src/lanes/find_live.py) |
+| **B** reading | text, money | align the camera on live frames, request a sharp still or a burst, the model reads and rates its confidence; repeated empty frames → "no text found" | [`lanes/ocr_live.py`](../src/lanes/ocr_live.py), [`handlers/read_money.py`](../src/handlers/read_money.py) |
+| **C** obstacle warning | alert on / off | low-resolution live frames → YOLO11n → level rules → warning clip; self-disables after 30 minutes | [`lanes/nav_live.py`](../src/lanes/nav_live.py), [`live/hazard.py`](../src/live/hazard.py) |
+| **D** phone actions | call, text, read messages, SOS, music, walking directions, location | extract parameters → read back with a cancel window → app server → wait for the real result → speak it | [`lanes/phone.py`](../src/lanes/phone.py), [`handlers/`](../src/handlers/) |
 
 ### Lane D: acting on the phone
 

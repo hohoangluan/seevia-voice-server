@@ -14,6 +14,7 @@ import time
 from PIL import Image, ImageOps
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(str(Path(__file__).resolve().parents[1])) + "/src")  # code lives in src/
 from live.find_detector import Box, Detector, unambiguous_box
 
 LABELS = ("bottle", "cup", "bowl", "spoon", "fork", "chair", "book", "clock", "cell phone", "scissors")

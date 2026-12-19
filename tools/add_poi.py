@@ -12,6 +12,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(str(Path(__file__).resolve().parents[1])) + "/src")  # code lives in src/
 from services.poi import CUSTOM_PATH
 
 _PAIR = r"(-?\d{1,3}\.\d+)\s*,\s*(-?\d{1,3}\.\d+)"

@@ -170,7 +170,7 @@ def generate_chime_pcm(duration: float = 1.5, sample_rate: int = 16000) -> bytes
 
 def generate_warm_melodic_pcm() -> bytes:
     """Đọc warm_melodic.wav và resample về 16kHz PCM mono."""
-    wav_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "assets", "audio", "warm_melodic.wav")
+    wav_path = os.path.join(config._ROOT, "assets", "audio", "warm_melodic.wav")
     if not os.path.exists(wav_path):
         return generate_chime_pcm()
     try:

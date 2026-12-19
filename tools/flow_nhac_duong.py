@@ -9,6 +9,7 @@ import sys
 import uuid
 
 sys.path.insert(0, ".")
+sys.path.insert(0, str(".") + "/src")  # code lives in src/
 
 import config  # noqa: E402
 from handlers import action_flow  # noqa: E402

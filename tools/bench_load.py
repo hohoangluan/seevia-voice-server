@@ -4,7 +4,7 @@ Mỗi kính chạy M lượt cách nhau 2-5 s (sau khi lượt trước trả l�
 `--mix`. Dùng lại `one_turn_ws` của `bench_live.py` nên số đo cùng định nghĩa: nhả nút -> khối
 audio đầu, `starve` = tổng ms đứt tiếng nếu loa phát ngay khi có byte đầu.
 
-    V2_DEBUG_STATS=1 ... uvicorn app:app --port 18894      # server bật endpoint đếm Gemma
+    V2_DEBUG_STATS=1 ... uvicorn app:app --app-dir src --port 18894      # server bật endpoint đếm Gemma
     python tools/bench_load.py --base http://127.0.0.1:18894 --glasses 4 --turns 6 \
         --mix chat:4,space:2,ocr:2,call:1,nav:1 --street tools/street.jpg --out /tmp/load4.json
 
@@ -24,6 +24,7 @@ import httpx
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
+sys.path.insert(0, str(ROOT) + "/src")  # code lives in src/
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 
 import bench_live  # noqa: E402

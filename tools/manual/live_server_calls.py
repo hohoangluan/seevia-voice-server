@@ -10,6 +10,7 @@ if hasattr(sys.stdout, "reconfigure"):
 
 import os
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+sys.path.insert(0, str(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))) + "/src")  # code lives in src/
 import config
 from services import visioncare_client
 from handlers import navigation, phone, music

@@ -29,7 +29,7 @@ _QUEUE_MAX = 8  # runner chỉ giữ khung mới nhất (_Mailbox); đầy thì 
 
 @cache
 def _shutter() -> bytes:
-    wav = Path(__file__).resolve().parents[1] / "assets/cues/shutter.wav"
+    wav = Path(__file__).resolve().parents[2] / "assets/cues/shutter.wav"
     pcm, _, _ = adpcm.decode_wav(wav.read_bytes())
     return adpcm.encode_blocks(pcm.astype("<i2", copy=False).tobytes())
 

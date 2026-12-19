@@ -38,7 +38,7 @@ _GAP = bytes(2 * int(0.03 * adpcm.SAMPLE_RATE))
 
 def _beep(urgent: bool) -> bytes:
     if not urgent:
-        wav = Path(__file__).resolve().parents[1] / "assets/cues/hazard_1.wav"
+        wav = Path(__file__).resolve().parents[2] / "assets/cues/hazard_1.wav"
         pcm, rate, _ = adpcm.decode_wav(wav.read_bytes())
         return pcm[:int(0.08 * rate)].astype("<i2").tobytes()
     # Một nhịp 80 ms, cao dần để phân biệt mức 3 với bíp cố định.

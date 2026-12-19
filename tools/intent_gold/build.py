@@ -41,6 +41,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]  # VH
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+    sys.path.insert(0, str(str(ROOT)) + "/src")  # code lives in src/
 
 from models.clef.client import INTERNAL_LABELS as LABELS  # noqa: E402
 from tools.convert_intent_gold import convert  # noqa: E402

@@ -571,7 +571,7 @@ def test_cf_config_preset():
     for key in ("LLM_STRUCTURED", "LLM_LOGPROBS", "LLM_TOOLS", "LLM_PREWARM", "LLM_PROBE_URL", "LLM_CF_MODEL"):
         env.pop(key, None)
     out = subprocess.run(
-        [sys.executable, "-c", "import config as c; print(c.LLM_BASE_URLS[0], c.LLM_MODEL, c.LLM_API_KEY == 'tok', "
+        [sys.executable, "-c", "import sys; sys.path.insert(0, 'src'); import config as c; print(c.LLM_BASE_URLS[0], c.LLM_MODEL, c.LLM_API_KEY == 'tok', "
          "c.LLM_STRUCTURED, c.LLM_LOGPROBS, c.LLM_TOOLS, c.LLM_PREWARM, bool(c.LLM_PROBE_URL))"],
         env=env, capture_output=True, text=True, check=True, cwd=os.path.dirname(os.path.dirname(__file__)),
     ).stdout.split()
@@ -588,7 +588,7 @@ def test_aistudio_alt_preset():
            "LLM_ALT_BASE_URLS": "http://localhost:20128/v1", "LLM_ALT_MODEL": "ag/gemini-3.1-flash-lite"}
     env.pop("LLM_AISTUDIO_MODEL", None)
     out = subprocess.run(
-        [sys.executable, "-c", "import config as c; print(c.LLM_ALT_BASE_URLS[0], c.LLM_ALT_MODEL, c.LLM_ALT_API_KEY == 'k1')"],
+        [sys.executable, "-c", "import sys; sys.path.insert(0, 'src'); import config as c; print(c.LLM_ALT_BASE_URLS[0], c.LLM_ALT_MODEL, c.LLM_ALT_API_KEY == 'k1')"],
         env=env, capture_output=True, text=True, check=True, cwd=os.path.dirname(os.path.dirname(__file__)),
     ).stdout.split()
     assert out == ["https://generativelanguage.googleapis.com/v1beta/openai", "gemini-3.1-flash-lite", "True"]

@@ -4,7 +4,8 @@ from dotenv import load_dotenv
 
 # `.env` ở gốc dự án là chỗ chính (mẫu: .env.example); `models/.env` giữ lại cho
 # cấu hình cũ. load_dotenv không ghi đè biến đã có, nên file nạp trước thắng.
-_ROOT = os.path.dirname(__file__)
+# Repository root (this file lives in <root>/src): .env, models/ (weights), certs/, assets/ and data/ sit there.
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 load_dotenv(os.path.join(_ROOT, ".env"))
 load_dotenv(os.path.join(_ROOT, "models", ".env"))
 
@@ -15,7 +16,7 @@ def get(name: str, default: str = "") -> str:
 
 # Model download caches (HuggingFace/torch/PaddleX) mặc định nằm ở
 # %USERPROFILE% (ổ C). Trỏ về đây (trong project, ổ D) để không ăn ổ C.
-_CACHE_ROOT = get("MODEL_CACHE_DIR", os.path.join(os.path.dirname(__file__), "models", ".cache"))
+_CACHE_ROOT = get("MODEL_CACHE_DIR", os.path.join(_ROOT, "models", ".cache"))
 os.environ.setdefault("HF_HOME", os.path.join(_CACHE_ROOT, "huggingface"))
 os.environ.setdefault("TORCH_HOME", os.path.join(_CACHE_ROOT, "torch"))
 # Không đặt HF_HUB_OFFLINE ở đây: lần chạy đầu vieneu phải tải model/voices từ

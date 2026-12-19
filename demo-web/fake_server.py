@@ -30,6 +30,7 @@ from websockets.asyncio.server import serve
 from websockets.exceptions import ConnectionClosed
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+sys.path.insert(0, str(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")) + "/src")  # code lives in src/
 from pipeline import adpcm  # noqa: E402  (cùng bộ mã hoá ADPCM với server thật)
 from live import hazard_audio, protocol  # noqa: E402
 from live.text_align import target_region  # noqa: E402

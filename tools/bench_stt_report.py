@@ -25,6 +25,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(str(ROOT)) + "/src")  # code lives in src/
 
 from tools.bench_stt_cmd import load_manifest  # noqa: E402
 from tools.bench_stt_compare import edit_distance  # noqa: E402

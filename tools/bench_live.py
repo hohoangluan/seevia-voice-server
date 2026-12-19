@@ -24,6 +24,7 @@ import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
+sys.path.insert(0, str(ROOT) + "/src")  # code lives in src/
 
 COMMANDS = {
     "chat": "Kể cho tôi một câu chuyện cười ngắn.",

@@ -23,6 +23,7 @@ import numpy as np
 
 PROJ = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJ))
+sys.path.insert(0, str(str(PROJ)) + "/src")  # code lives in src/
 
 DATA_DIR = PROJ / "data" / "intent"
 OUT_DIR = PROJ / "models" / "intent_encoder"

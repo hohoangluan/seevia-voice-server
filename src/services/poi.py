@@ -9,8 +9,8 @@ from pathlib import Path
 
 from pipeline.hearfix import fold
 
-INDEX_PATH = Path(__file__).resolve().parents[1] / "models/poi/vietnam.sqlite"
-CUSTOM_PATH = Path(__file__).resolve().parents[1] / "data/custom_places.tsv"
+INDEX_PATH = Path(__file__).resolve().parents[2] / "models/poi/vietnam.sqlite"
+CUSTOM_PATH = Path(__file__).resolve().parents[2] / "data/custom_places.tsv"
 _RADIUS_M = 100
 NEAREST_RADIUS_M = 300
 _PREFERENCE_M = 15

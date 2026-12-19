@@ -57,7 +57,7 @@ _warned_shared = False
 
 def tokens_path() -> str:
     path = config.VISIONCARE_DEVICE_TOKENS
-    return path if not path or os.path.isabs(path) else os.path.join(os.path.dirname(config.__file__), path)
+    return path if not path or os.path.isabs(path) else os.path.join(config._ROOT, path)
 
 
 def _load_tokens(path: str) -> tuple[tuple[str, bytes], ...]:

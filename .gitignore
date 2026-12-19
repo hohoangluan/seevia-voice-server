@@ -15,16 +15,9 @@ storage/*
 logs/
 certs/
 
-# Model: chỉ giữ code (models/ocr, models/vlm), bỏ trọng số và cache
-models/*
-!models/.gitkeep
-!models/ocr/
-!models/vlm/
-!models/llm/
-!models/clef/
-!models/search/
-!models/net.py
-!models/onnx_session.py
+# Trọng số model nằm ở models/ (gốc repo) và bị bỏ; code model nằm ở src/models/ và được theo dõi
+/models/*
+!/models/.gitkeep
 checkpoints/
 # Ảnh checkpoint 1.5GB, không thuộc mã nguồn.
 checkpoints.zip

@@ -37,6 +37,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(str(ROOT)) + "/src")  # code lives in src/
 
 SEEVIA = ROOT.parent  # SeeVia_system (worktree và checkout chính cùng nằm dưới đây)
 AB = SEEVIA / "app-demo-backend" / "server"
@@ -170,7 +171,7 @@ class Stack:
                    VISIONCARE_CLIENT_TOKEN=public_token, VISIONCARE_DEVICE_ID="e2e-wrong-default",  # khác id kính: lệnh mất device_ctx sẽ rơi vào id này và hỏng
                    VISIONCARE_DEVICE_CLIENT_TOKEN=self.device_token, VISIONCARE_CALLBACK_TOKEN=cb_token)
         self.vh_log.unlink(missing_ok=True)
-        p = self._spawn([PY, "-m", "uvicorn", "app:app", "--host", "127.0.0.1", "--port", str(a.vh_port),
+        p = self._spawn([PY, "-m", "uvicorn", "app:app", "--app-dir", "src", "--host", "127.0.0.1", "--port", str(a.vh_port),
                          "--ws-max-size", "2100000"],
                         env, ROOT, self.vh_log, a.vh_port)
         wait_http(f"http://127.0.0.1:{a.vh_port}/health", 420, "VH", p)

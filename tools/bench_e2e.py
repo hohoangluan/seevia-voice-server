@@ -28,6 +28,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, str(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))) + "/src")  # code lives in src/
 
 from pipeline import adpcm  # noqa: E402
 from tools.make_board_audio import COMMANDS, OUT_DIR  # noqa: E402

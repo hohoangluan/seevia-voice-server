@@ -1,5 +1,6 @@
 import sys, os, json, random, re, wave, collections
 sys.path.insert(0, ".")
+sys.path.insert(0, str(".") + "/src")  # code lives in src/
 import numpy as np
 from pipeline import stt, vad
 BENCH = "/data/work/luanhh/local/SeeVia_system/stt-bench-cache"

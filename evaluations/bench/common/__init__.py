@@ -23,7 +23,7 @@ RESULTS = os.path.join(EVAL_DIR, "results")
 REPORTS = os.path.join(EVAL_DIR, "reports")
 # evaluations/ nằm TRONG repo VH (bản commit) hoặc cạnh VH (SeeVia_system/evaluations, bản đang chạy pipeline)
 _PARENT = os.path.dirname(EVAL_DIR)
-VH_DIR = _PARENT if os.path.exists(os.path.join(_PARENT, "config.py")) else os.path.join(_PARENT, "visioncare-host-demo")
+VH_DIR = _PARENT if os.path.exists(os.path.join(_PARENT, "src", "config.py")) else os.path.join(_PARENT, "visioncare-host-demo")
 # Đo một nhánh VH khác (worktree) mà không đổi bản đang chạy: SEEVIA_VH_DIR=/đường/dẫn/worktree
 VH_DIR = os.environ.get("SEEVIA_VH_DIR") or VH_DIR
 
@@ -66,6 +66,7 @@ def setup(gpu: bool = True) -> None:
     _GPU_AT_START = _gpus()
     if VH_DIR not in sys.path:
         sys.path.insert(0, VH_DIR)
+        sys.path.insert(0, str(VH_DIR) + "/src")  # code lives in src/
     random.seed(0)
     np.random.seed(0)
 

@@ -27,6 +27,7 @@ from pathlib import Path
 
 PROJ = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJ))
+sys.path.insert(0, str(str(PROJ)) + "/src")  # code lives in src/
 
 import config  # noqa: E402
 from models import vlm  # noqa: E402

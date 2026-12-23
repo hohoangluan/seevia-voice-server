@@ -131,3 +131,9 @@ Most deep-dive documents are written in Vietnamese, the language of the product 
 ## Status
 
 A working research prototype, run against real glasses and a real phone. It is not a production service: there is a single-node deployment, no horizontal scaling, and the phone side is Android only.
+
+## License
+
+Original project source code and project-authored documentation are licensed under the [Apache License 2.0](LICENSE) to the extent the respective copyright holders have granted those rights and unless separately specified. Copyright and attribution notices must be preserved as required by the license; see [NOTICE](NOTICE).
+
+Third-party dependencies, model weights, external datasets, audio assets and provider services remain subject to their respective terms; this license does not grant rights to those materials.
